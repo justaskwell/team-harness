@@ -142,6 +142,10 @@ def flows(base, server, fixture):
     readme.write_text("Shared edit\n")
     a.git("commit","-qam","Two files")
     old_head = a.git("rev-parse", "HEAD")
+    a.env["TMPDIR"] = str(readme)
+    assert a.th("diff")["scope"] == "shared_paths"
+    assert a.th("status")["scope"] == "shared_paths"
+    del a.env["TMPDIR"]
     a.th("publish",exit_code=2)
     a.th("publish","README.md",".local","--dry-run",exit_code=2)
     details = a.th("publish", "README.md", "--dry-run")
@@ -251,6 +255,9 @@ def flows(base, server, fixture):
     assert (b.root/".agents/skills/demo/binary").read_bytes() == b"\0\xff"
     # Avoid overwrite. Subsequent edits and committed conflicts stay visible.
     before = a.git("rev-parse","HEAD")
+    plan = a.th("sync", "--dry-run")
+    assert plan["head"] == before and plan["has_personal_commits"]
+    assert any("recovery ref" in warning for warning in plan["warnings"])
     a.th("sync",exit_code=4)
     assert a.git("rev-parse","HEAD") == before and readme.read_text()=="Unstaged edit\n"
     readme.write_text("Staged edit\n")

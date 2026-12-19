@@ -2,10 +2,10 @@ use clap::ArgMatches;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    io::{Read, Seek},
+    io::{self, Read},
     path::Path,
-    process::{Command, ExitStatus, Stdio},
-    time::Duration,
+    process::{Command, ExitStatus, Output, Stdio},
+    time::{Duration, Instant},
 };
 use wait_timeout::ChildExt;
 
@@ -116,38 +116,67 @@ pub fn page(m: &ArgMatches, mut items: Vec<Value>) -> Result<Value> {
     let slice = items.drain(start..end).collect::<Vec<_>>();
     Ok(json!({"items":slice,"total_items":total,"next_cursor":next}))
 }
-pub fn capture(cmd: &mut Command, seconds: u64) -> Result<(ExitStatus, Vec<u8>)> {
+// A read-only agent can use pipes even when no temporary directory is writable.
+// Drain both streams while waiting, retaining only the requested prefix.
+fn drain(
+    mut stream: impl Read + Send + 'static,
+    limit: u64,
+) -> std::sync::mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut read = || {
+            let mut bytes = Vec::new();
+            stream.by_ref().take(limit).read_to_end(&mut bytes)?;
+            io::copy(&mut stream, &mut io::sink())?;
+            Ok(bytes)
+        };
+        let _ = send.send(read());
+    });
+    receive
+}
+
+pub fn output(cmd: &mut Command, seconds: u64, limit: u64) -> Result<Output> {
     use std::os::unix::process::CommandExt;
-    let mut out = tempfile::tempfile()?;
+    let timeout = || {
+        Error::new(
+            1,
+            "COMMAND_TIMEOUT",
+            "Local command exceeded its time budget",
+        )
+    };
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let remaining = || deadline.saturating_duration_since(Instant::now());
     let mut child = cmd
         .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(out.try_clone()?)
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()?;
-    let Some(status) = child.wait_timeout(Duration::from_secs(seconds))? else {
+    let out = drain(child.stdout.take().expect("piped stdout"), limit);
+    let err = drain(child.stderr.take().expect("piped stderr"), 8192);
+    let Some(status) = child.wait_timeout(remaining())? else {
         if let Some(group) = rustix::process::Pid::from_raw(child.id().cast_signed()) {
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
         }
         let _ = child.kill();
         let _ = child.wait();
-        return Err(Error::new(
-            1,
-            "COMMAND_TIMEOUT",
-            "Local command exceeded its time budget",
-        ));
+        return Err(timeout());
     };
-    out.rewind()?;
-    let mut data = Vec::new();
-    out.take(16 * 1024 * 1024 + 1).read_to_end(&mut data)?;
-    if data.len() > 16 * 1024 * 1024 {
+    Ok(Output {
+        status,
+        stdout: out.recv_timeout(remaining()).map_err(|_| timeout())??,
+        stderr: err.recv_timeout(remaining()).map_err(|_| timeout())??,
+    })
+}
+pub fn capture(cmd: &mut Command, seconds: u64) -> Result<(ExitStatus, Vec<u8>)> {
+    let result = output(cmd.stdin(Stdio::null()), seconds, 16 * 1024 * 1024 + 1)?;
+    if result.stdout.len() > 16 * 1024 * 1024 {
         return Err(Error::new(
             1,
             "OUTPUT_LIMIT",
             "Narrow the query to fewer files",
         ));
     }
-    Ok((status, data))
+    Ok((result.status, result.stdout))
 }
 fn git_output(cmd: &mut Command) -> Result<String> {
     let (status, data) = capture(cmd, 90)?;

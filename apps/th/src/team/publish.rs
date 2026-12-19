@@ -107,9 +107,7 @@ impl Preview {
         let personal = self.head != self.base;
         let mut warnings = self.warnings.clone();
         if personal {
-            warnings.push(
-                "After publication, local alignment keeps the old HEAD under a recovery ref and folds any remaining committed changes into one new personal commit.".into(),
-            );
+            warnings.push(super::PERSONAL_HISTORY.into());
         }
         Ok(json!({
             "preview_id": self.id()?, "message": self.message,

@@ -1,4 +1,5 @@
 """Black-box local CLI and installer tests. No external network or real home."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -67,6 +68,12 @@ def project_errors(root, repo):
 
 def local():
     root = home / "personal"
+    for command, a, b in [("sync", "--dry-run", "--to"), ("publish", "--all", "--confirm")]:
+        conflict = run(CLI, command, a, b + "=private-value", "--json", code=2)
+        assert "private-value" not in conflict
+        error = json.loads(conflict)
+        assert error["code"] == "ARGUMENT_CONFLICT"
+        assert set(error["data"]["conflicts"]) == {a, b}
     assert th("status", "--for", "update")["blockers"][0]["code"] == "UNMANAGED_INSTALL"
     first = th("init", root)
     assert first["mode"] == "personal" and first["created"] and not (root / "rules").exists()
@@ -136,6 +143,18 @@ echo '{"id":23,"full_name":"sample/login","description":"login service","default
     run("git", "remote", "add", "origin", "https://github.com/sample/login.git", cwd=repo)
     assert th("repo", "ensure", "sample/login", cwd=root)["branch"] == "main"
     assert th("status", cwd=repo)["local_id"] == first["local_id"]
+    # A read-only agent has an existing lock file and no writable scratch area.
+    lock = root / ".local/team-harness/operation.lock"
+    lock.chmod(0o400)
+    ro = {"cwd": repo, "TMPDIR": str(root / "repositories.yaml")}
+    assert th("repo", "search", "login", **ro)["items"][0]["branch"] == "main"
+    assert th("doctor", **ro)["git"]
+    with lock.open() as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        busy = json.loads(run(CLI, "repo", "list", "--json", code=4, **ro))
+        assert busy["code"] == "BUSY"
+    assert lock.stat().st_mode & 0o777 == 0o400
+    lock.chmod(0o600)
     (repo / "draft").write_text("keep")
     project_errors(root, repo)
     th("repo", "sync", "sample/login", code=4, cwd=root)

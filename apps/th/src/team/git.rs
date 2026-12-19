@@ -4,17 +4,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha1::{Digest, Sha1};
 use std::fmt::Write as _;
-use std::os::unix::process::CommandExt;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{Read, Seek, Write},
+    io::{Seek, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    time::Duration,
 };
-use wait_timeout::ChildExt;
 
 pub(super) const BASE: &str = "refs/team/base";
 pub(super) const PUBLISHED: &str = "refs/team/published";
@@ -36,35 +34,16 @@ pub(super) fn input(command: &mut Command, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 pub(super) fn run(cmd: &mut Command) -> Result<Output> {
-    let mut out = tempfile::tempfile()?;
-    let mut err = tempfile::tempfile()?;
-    let mut child = cmd
-        .process_group(0)
-        .stdout(out.try_clone()?)
-        .stderr(err.try_clone()?)
-        .spawn()?;
-    let Some(status) = child.wait_timeout(Duration::from_secs(90))? else {
-        if let Some(group) = rustix::process::Pid::from_raw(child.id().cast_signed()) {
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    crate::runtime::output(cmd, 90, u64::MAX).map_err(|e| {
+        if e.code == "COMMAND_TIMEOUT" {
+            Error::new(
+                1,
+                "GIT_TIMEOUT",
+                "Git timed out. Check saved state before retrying.",
+            )
+        } else {
+            e
         }
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(Error::new(
-            1,
-            "GIT_TIMEOUT",
-            "Git timed out. Check saved state before retrying.",
-        ));
-    };
-    out.rewind()?;
-    err.rewind()?;
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    out.read_to_end(&mut stdout)?;
-    err.take(8192).read_to_end(&mut stderr)?;
-    Ok(Output {
-        status,
-        stdout,
-        stderr,
     })
 }
 pub(super) fn checked(cmd: &mut Command) -> Result<Vec<u8>> {

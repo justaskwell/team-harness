@@ -15,6 +15,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const PERSONAL_HISTORY: &str = "When aligning with the team version, th keeps the old HEAD under a recovery ref and folds any remaining committed changes into one new personal commit. Personal commit IDs and messages can change.";
+
 struct Team<'a> {
     root: &'a Path,
     state: PathBuf,
@@ -107,8 +109,20 @@ impl Team<'_> {
             let known = target
                 .as_ref()
                 .is_ok_and(|t| Some(&t.head) == published.as_ref());
-            let mut info = json!({"base":base,"target":target.as_ref().ok().map(|v| &v.head),"downloaded":published,
-                "verified":self.reference(VERIFIED)?,"differences_known":known,"would_adopt":known.then_some(base!=published)});
+            let head = self.reference("HEAD")?;
+            let personal = head.is_some() && head != base;
+            let incoming = target
+                .as_ref()
+                .is_ok_and(|t| Some(&t.head) != base.as_ref());
+            let mut info = json!({
+                "base": base, "head": head, "has_personal_commits": personal,
+                "target": target.as_ref().ok().map(|v| &v.head), "downloaded": published,
+                "verified": self.reference(VERIFIED)?, "differences_known": known,
+                "would_adopt": known.then_some(base != published),
+            });
+            if personal && incoming {
+                info["warnings"] = json!([PERSONAL_HISTORY]);
+            }
             if let Err(err) = target {
                 info["remote_error"] = json!(err.code);
             }

@@ -94,6 +94,12 @@ fn execute(m: &ArgMatches) -> Result<Value> {
         team::run(op, m, &w.root, &w.team()?, interactive)?
     };
     if result.is_object() {
+        if w.binding["mode"] == "team"
+            && matches!(op, "status" | "diff")
+            && result.get("items").is_some()
+        {
+            result["scope"] = json!("shared_paths");
+        }
         result["workspace"] = json!(w.root);
         result["local_id"] = w.binding["local_id"].clone();
     }
@@ -178,6 +184,9 @@ fn main() -> ExitCode {
         Err(e) if !machine || e.exit_code() == 0 => {
             let _ = e.print();
             return ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2));
+        }
+        Err(e) if e.kind() == clap::error::ErrorKind::ArgumentConflict => {
+            Err(cli::argument_conflict(&e))
         }
         Err(_) => Err(Error::input(
             "INVALID_ARGUMENT",

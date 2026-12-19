@@ -242,6 +242,31 @@ fn effect(op: &str) -> &'static str {
         _ => "inspect",
     }
 }
+// Report only declared flags. Rendered parser errors can contain private user input.
+pub fn argument_conflict(error: &clap::Error) -> Error {
+    use clap::error::ContextKind::{InvalidArg, PriorArg};
+    let root = cli();
+    let mut flags = Vec::new();
+    for context in [InvalidArg, PriorArg] {
+        let Some(value) = error.get(context) else {
+            continue;
+        };
+        for word in value.to_string().split_whitespace() {
+            let Some(name) = word.strip_prefix("--") else {
+                continue;
+            };
+            if root
+                .get_subcommands()
+                .flat_map(Command::get_arguments)
+                .any(|arg| arg.get_long() == Some(name))
+            {
+                flags.push(word.to_owned());
+            }
+        }
+    }
+    Error::input("ARGUMENT_CONFLICT", "Choose one of the conflicting options. Check th schema <operation> --json for valid combinations.")
+        .data(json!({"conflicts":flags}))
+}
 fn describe(c: &Command, id: &str, index: bool) -> Value {
     let mut v = json!({"id":id,"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
     "interaction":match id {

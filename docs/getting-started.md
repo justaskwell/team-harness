@@ -56,7 +56,7 @@ Owners manage invitations and roles. Editors and Owners can publish. Viewers can
 
 ## Review and adopt changes
 
-Use `th sync --dry-run` to inspect the next step or `th sync` to fetch and adopt. In JSON, `would_adopt: null` means the comparison is incomplete. Check `remote_error` for an access or connectivity problem. If the target is available but has yet to be downloaded, fetch it for review. To review an exact commit before adopting it, use the following sequence. Supply the full commit ID reported by the fetch.
+Use `th sync --dry-run` to inspect the next step or `th sync` to fetch and adopt. In JSON, `would_adopt: null` means the comparison is incomplete. Check `remote_error` for an access or connectivity problem. If the target is available but has yet to be downloaded, fetch it for review. Choose one sync mode per call. To review an exact commit before adopting it, use the following sequence. Supply the full commit ID reported by the fetch.
 
 ```sh
 th sync --fetch-only
@@ -65,7 +65,7 @@ th sync --to "$COMMIT"
 th status
 ```
 
-The client uses the adopted team commit as the base. It folds any remaining committed personal changes into one local commit and preserves the staging and working layers separately when they can be reconciled. Inspect conflicts before trying again. An incomplete Git transfer cannot advance the adopted version.
+Team `th status` and `th diff` report changes within the shared resource paths (`scope` is `shared_paths`). Use `git status` to check other local files as well. The client uses the adopted team commit as the base. It folds any remaining committed personal changes into one local commit and preserves the staging and working layers separately when they can be reconciled. Inspect conflicts before trying again. An incomplete Git transfer cannot advance the adopted version.
 
 ## Share a tested change
 

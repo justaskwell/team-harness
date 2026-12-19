@@ -47,6 +47,9 @@ pub fn lock(file: &Path) -> Result<File> {
         .mode(0o600)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
         .open(file)?;
+    exclusive(f)
+}
+fn exclusive(f: File) -> Result<File> {
     f.try_lock().map_err(|_| {
         Error::new(
             4,
@@ -158,7 +161,20 @@ impl Workspace {
         Ok(t)
     }
     pub fn locked(&self) -> Result<File> {
-        let l = lock(&self.root.join(STATE).join("operation.lock"))?;
+        // Inspection takes the same exclusive lock as a writer. Opening an
+        // initialized lock file does not require write access to the checkout.
+        let path = self.root.join(STATE).join("operation.lock");
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        let l = match File::options()
+            .read(true)
+            .custom_flags(flags.bits().cast_signed())
+            .open(&path)
+        {
+            Ok(f) if f.metadata()?.is_file() => exclusive(f)?,
+            Ok(_) => return Err(conflict()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => lock(&path)?,
+            Err(e) => return Err(e.into()),
+        };
         if read_binding(&self.root)? != self.binding {
             return Err(conflict());
         }
