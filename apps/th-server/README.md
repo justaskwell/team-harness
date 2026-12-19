@@ -22,6 +22,6 @@ Handler errors use JSON fields `name`, `message` and `data`. A transport rejecti
 
 ## MCP and packaging
 
-Cell exposes the health operation as `team_harness_health`. The package includes the [OpenAPI description](_cell/openapi.json) and [health skill](_cell/SKILL.md). This skill describes the service health check only.
+Cell exposes the health operation as `team_harness_health`. The package includes the [OpenAPI description](_cell/openapi.json) and [`team-harness-health` Skill](_cell/SKILL.md) for this check. The [planned `th` Skill](../../README.md#how-the-first-release-will-work) will help coding agents use the native client.
 
 From the root, `make smoke` exercises the HTTP cases and the MCP operation against `make dev`. Use `make build-server` for the component and `make pack` for the archive. The [build guide](../../CONTRIBUTING.md#workspace) explains the two targets and shared checks.
