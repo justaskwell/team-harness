@@ -1,48 +1,99 @@
-# Run the development build
-
-You can check the native executable and the local Wasm service independently. Run these commands from the repository root. Use synthetic data only. No team, deployment or GitHub credential for resource storage is needed.
+# Using Team Harness
 
 ## Check the CLI
 
-Install Git and [rustup](https://rustup.rs/). Let rustup select the [pinned Rust toolchain](../rust-toolchain.toml). The first build requires access to the public dependency sources.
+Start with Git, a configured Git identity and [rustup](https://rustup.rs/). Team adoption needs Git with `merge-tree --write-tree --merge-base`. Use the [pinned toolchain](../rust-toolchain.toml) from the checkout. The first build downloads dependencies.
 
 ```sh
 cargo build --locked --release -p th
-./target/release/th --version
-./target/release/th --help
+export PATH="$PWD/target/release:$PATH"
+th --version
+th schema --index --json
+th doctor --json
 ```
 
-Expect `th 0.1.0` and help listing the version and help options. This is the package version of the development build. You can stop here if you only need the native executable.
+The PATH change lasts for this shell. The [client Skill](../skills/th/SKILL.md) works with the built binary. Point your coding agent to it or install the `skills/th` folder in a free slot under `~/.agents/skills/`. Preserve an existing entry. Start a fresh agent session and ask which copy it found.
 
-## Try the checkout with a coding agent
+## Start offline
 
-Open the repository in your coding agent and ask it to inspect the local build.
+Use a new or empty directory. With no `--team`, initialization always creates a personal workspace.
 
-> Build the native CLI from this checkout. Report the version and commands it advertises. Leave my installed tools and agent settings unchanged.
+```sh
+th init "$HOME/my-harness"
+cd "$HOME/my-harness"
+th status
+th skill list
+th workspace list
+```
 
-The agent should run the executable under `target/release/` and report the same results as the terminal check above. This lets you distinguish the checkout from another program named `th` on your path. The official `th` Skill and installer are part of the [planned first release](../README.md#how-the-first-release-will-work). This check uses neither.
+Ask your agent to add a Skill to `.agents/skills/check-release-notes/SKILL.md`. Include YAML front matter with a name and description. Add a reference or a script next to the Skill if needed. Run a passing example and a failing example before keeping the change.
+
+```sh
+th skill search release
+th skill show check-release-notes
+th diff
+```
+
+Use Git to commit changes locally. Keep everyday guidance in `AGENTS.md`. For a code project, `th repo add owner/name` records a GitHub project in `repositories.yaml`. Read the catalog with `th repo list` or `th repo search <keyword>`. Use `th repo ensure owner/name` to obtain a checkout and `th repo sync owner/name` for an explicit update. These operations use your own GitHub CLI and Git access. Removing a catalog entry leaves the checkout on disk.
+
+## Connect to a team
+
+Get the HTTPS service URL from the team operator. In a private terminal run `th login` and enter the URL or private invitation when prompted. Confirm the destination, then authorize Google in the browser. Verify the requested team and role before accepting an invitation. Keep the URL fragment, browser callback and credentials private.
+
+Login needs a browser on the same machine, an available loopback port 13315 and a working system credential store. On Linux install `xdg-open` and `secret-tool` and start a Secret Service session. Use the team alias from the login result.
+
+```sh
+th whoami --team example
+th init "$HOME/team-work" --team example
+cd "$HOME/team-work"
+th member list
+th status
+```
+
+Owners manage invitations and roles. Editors and Owners can publish. Viewers can read and make private edits. Use `th member --help` for membership operations. `th logout --team example` ends the shared local connection's session. Membership and local files remain.
+
+## Review and adopt changes
+
+Use `th sync --dry-run` to inspect the next step or `th sync` to fetch and adopt. To review an exact commit before adopting it, use the following sequence. Supply the full commit ID reported by the fetch.
+
+```sh
+th sync --fetch-only
+th diff --incoming
+th sync --to "$COMMIT"
+th status
+```
+
+The client uses the adopted team commit as the base. It folds any remaining committed personal changes into one local commit and preserves the staging and working layers separately when they can be reconciled. Inspect conflicts before trying again. An incomplete Git transfer cannot advance the adopted version.
+
+## Share a tested change
+
+Run `th publish` in a terminal to choose files. Explicit paths select files or directories. `--all` selects every eligible change. Eligible paths are `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml` and files under `.agents/skills/<name>/`. Review deletions and supporting files. Use `--staged` or `--worktree` to disambiguate differing versions.
+
+An agent can prepare a preview without submitting it.
+
+```sh
+th status --for publish --json
+th diff --json
+th publish .agents/skills/check-release-notes --dry-run -m "Check release notes" --json
+```
+
+Review the preview ID, team, message, exact changes and remaining files. Only after approval, set `PREVIEW_ID` to the reviewed ID and confirm it. Never substitute a regenerated ID silently.
+
+```sh
+th publish --confirm "$PREVIEW_ID" --json
+th status --json
+```
+
+If the result is uncertain, use [receipt recovery](troubleshooting.md#an-interrupted-publication). Have another member fetch, review and test the change in a clean session.
 
 ## Check the local service
 
-Install GNU Make and put the [Cell CLI v0.9.0](https://github.com/opncool/cell-sdk/releases/tag/v0.9.0) executable on your path. The [workspace manifest](../Cargo.toml) uses the public [Cell SDK v0.9.0](https://github.com/opncool/cell-sdk/tree/v0.9.0). Check the selected CLI and start a local session.
+Install [Cell CLI v0.9.0](https://github.com/opncool/cell-sdk/releases/tag/v0.9.0). The [Cargo workspace](../Cargo.toml) uses the matching public SDK. From the checkout run `make cell-check` and `make dev`. In a second terminal run `make smoke` from the same checkout. Expect HTTP health, method rejection, unknown-path and MCP health checks. Stop the session with Ctrl-C.
 
-```sh
-make cell-check
-make dev
-```
+Use `make integration` for a two-member local exercise and `make pack` for `apps/th-server/.cell/artifacts/team-harness.tar.gz`. Neither command deploys anything. See the [operator guide](../apps/th-server/README.md) for identity, storage and service configuration.
 
-Keep the first terminal open. In a second terminal at the same repository root, run
+## Managed installations
 
-```sh
-make smoke
-```
+The [standalone launcher](../skills/th/scripts/th.sh) requires an available release for first use. Once assets are published, use `sh skills/th/scripts/install.sh --agents codex` for a managed client and Skill link or `--agents none` for the CLI only. The installer checks the platform archive against its release checksum. It preserves independent Skills and leaves shell profiles alone. Invoke `~/.th/bin/th` directly or add its directory to PATH.
 
-Expect a successful health response, a method rejection, an unknown-path response and a successful MCP health invocation. [Service details](../apps/th-server/README.md) explain each check. Stop the first terminal with Ctrl-C.
-
-## Create a local archive
-
-```sh
-make pack
-```
-
-The archive is written to `apps/th-server/.cell/artifacts/team-harness.tar.gz`. Packaging does not deploy the service. Use [troubleshooting](troubleshooting.md) if a step fails.
+Eligible managed operations can prepare an update in the background at most once an hour. A later launch activates the prepared CLI and Skill together. Use `TH_AUTO_UPDATE=0` to suppress both steps. CI should use a pinned preinstalled binary. `th update --json` requests an explicit update on a managed installation. It does not sync team resources or code.

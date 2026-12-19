@@ -15,7 +15,7 @@ Keep application entry points independent. The service composes the [history](mo
 
 ## Design commands for coding agents
 
-People and agents use the same executable and permissions. The [development build](docs/getting-started.md#check-the-cli) currently supports help and version queries. Apply these conventions as commands are added.
+People and agents use the same executable and permissions. After changing a command, run `make build-cli` and `python3 scripts/command_reference.py`. Check the [rendered reference](docs/commands.md) and run `python3 scripts/command_reference.py --check` against that binary.
 
 - Keep task guidance in the official `th` Skill. Generate help and the machine-readable command schema from the same definitions. Describe required inputs, effects, prerequisites and recovery options.
 - Provide explicit arguments for interactive choices. With `--non-interactive` or `--json`, return promptly when a decision or personal sign-in is needed. Avoid opening a browser or prompting through a subprocess.
@@ -33,7 +33,10 @@ Run `make verify` at the repository root. It checks the dependency graph, format
 | `make architecture` | Check workspace boundaries and write `target/architecture/module-graph.json` |
 | `make fmt-check` | Check formatting without rewriting files |
 | `make check` | Run native and Wasm Clippy checks |
-| `make test` | Run the workspace tests |
+| `make test` | Run the workspace tests, including real Git, loopback servers and private terminals |
 | `make build` | Build both release targets |
+| `make integration` | Run the separate two-member CLI to service test against a local GitHub adapter |
+| `make package-cli` | Write a platform archive, checksums and standalone Skill under `target/distribution/` |
+| `TH_TEST_LARGE_HISTORY=1 cargo test -p th --locked --test git_flow -- --nocapture` | Exercise 100 and 256 MiB synthetic Git histories locally. Allow several GiB of free space. |
 
 After a service change, keep the HTTP behavior, OpenAPI operation and health guidance consistent. Run [the local smoke checks](docs/getting-started.md#check-the-local-service) and `make pack`. Include the platform, observed result and any remaining limitations in the change description. Use synthetic examples and omit credentials and private project details. See [security reporting](SECURITY.md) for sensitive issues.

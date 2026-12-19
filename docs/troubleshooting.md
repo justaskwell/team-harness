@@ -1,17 +1,37 @@
-# Troubleshooting the development build
+# Troubleshooting
 
-Start at the repository root. These checks apply to the [current development build](../README.md).
+Check the executable, directory and account first. Run `th --version`, `th doctor --json` and `th workspace list --json`. On a shared account, select the intended connection with `th whoami --team <alias>`. Use `th --workspace <root> status --json` to inspect a specific checkout.
 
-| Symptom | Check | Next step |
-| --- | --- | --- |
-| The agent finds a different `th` | Compare the executable it used with `./target/release/th --version` from the checkout | Give it the path to the local build. Leave other installations intact. |
-| The agent finds only a health skill | Inspect the [service skill](../apps/th-server/_cell/SKILL.md) | This skill checks the service. The official client Skill is still in development. Use the [source walkthrough](getting-started.md#try-the-checkout-with-a-coding-agent). |
-| Only help and version appear | Run `./target/release/th --help` | These are the available CLI operations. Team commands are still in development. |
-| Cargo cannot resolve the SDK on a fresh checkout | Check access to the public repository in [Cargo.toml](../Cargo.toml) and to crates.io | Restore dependency access and retry the locked build. A sibling SDK checkout is unnecessary. |
-| Rust reports a missing Wasm target | Run `rustup show active-toolchain` and `rustup target list --installed` from the checkout | Use the [configured toolchain](../rust-toolchain.toml) and install `wasm32-wasip2` for that toolchain. |
-| `make cell-check` reports a missing or different CLI | Inspect the executable path printed by Make | Use `make cell-check CELL=/absolute/path/to/cell` with the matching release. Supply the same override to dev, smoke and pack. |
-| Smoke checks cannot reach a session | Check the first terminal for a build error or a stopped session | Run `make dev` from this checkout and leave it running while invoking `make smoke` from the same checkout. |
-| Direct HTTP access returns 401 | The local service uses private transport | Use the authenticated local Cell invocation through `make smoke`. Keep session credentials private. |
-| A package uses a different name than the Cargo crate | Check [cell.json](../apps/th-server/cell.json) | Look for `team-harness.tar.gz` in the service artifact directory. |
+## Access and sign-in
 
-For an unresolved failure, include the operating system, tool versions, command and a sanitized error. Remove local secrets and sensitive paths from any report.
+| Symptom | Next step |
+| --- | --- |
+| The agent loads the service health Skill | Use the [client Skill](../skills/th/SKILL.md) and check its source with `th skill show th`. |
+| A command reports a personal step | Continue in a private terminal. Use `th login` for a hidden invitation prompt. Never paste the invitation or callback into a conversation. |
+| The credential store is unavailable | On macOS, run `th whoami --team <alias>` interactively. Confirm the executable before granting Keychain access. On Linux, check `/usr/bin/secret-tool` and the desktop Secret Service session. Keep the original home directory. |
+| The identity service is unavailable | Keep local changes. Retry a read once connectivity returns. Cached roles alone cannot establish permission. |
+| A protected request returns 401 or 403 | Verify the account, selected service, current membership and required role. If membership ended, local history remains available. Ask the Owner about rejoining. |
+| A project is inaccessible | Check your own GitHub identity and repository permissions with `gh`. Team membership grants no project credentials. |
+
+## An interrupted publication
+
+1. Run `th status --json` in the original workspace. Look for the saved request and preview IDs. Keep `.local/team-harness/` intact.
+2. Inspect the exact selection with `th status --preview <id> --json`. Check the official result with `th status --request <id> --json` using the original member account. Lookup sends request metadata and follows the official history.
+3. If confirmed, verify the commit and run `th sync` when local alignment remains pending. A teammate may already have published a newer version. If still pending, preserve the original request. Check again before any retry. Only retry a still-authorized, unchanged preview with the original confirmation ID.
+4. If another publication took the same base, review incoming changes and synchronize. Prepare and approve a new preview against the adopted version.
+
+## Sync and conflicts
+
+Use `git status`, `th diff` and `th diff --incoming` to locate overlapping edits. Preserve staged changes, untracked files and the reported recovery ref. Resolve the affected paths locally, then rerun `th sync`. After a truncated download, an intact verified checkpoint may be reused. If a single commit exceeds the deployment's limits, the operator needs to review capacity. An HTTP success status alone says nothing about pack completeness.
+
+## Installation and recovery
+
+- For an unmanaged build, update through the original installation method. For a managed install, inspect `~/.th/current`, `~/.th/bin/th` and `~/.th/update.log`. Check that no installer is active before clearing a stale `.install-lock` directory.
+- To pin or roll back an available release, set `TH_AUTO_UPDATE=0` and use the trusted install script with `--version X.Y.Z`. Verify the binary and linked Skill before resuming work. Keep the last working version if a download or checksum fails.
+- To uninstall, first log out of each connection you want to revoke. Inspect the links. Remove only the managed Skill link pointing at `~/.th/current/skills/th` and the managed installation under `~/.th`. Independently installed Skills, `~/.config/th`, Git checkouts and pending requests are separate. Preserve them unless you intend to retire them.
+
+## Building from source
+
+Check the [toolchain](../rust-toolchain.toml) and access to crates.io and the public Cell SDK. Install `wasm32-wasip2` for the selected toolchain. For local service checks use `make cell-check CELL=/absolute/path/to/cell` and the same override for `dev`, `smoke` and `pack`. Keep the local session running while testing it.
+
+For unresolved failures, supply the platform, tool versions, operation and sanitized error. Follow the [reporting guide](../SECURITY.md).

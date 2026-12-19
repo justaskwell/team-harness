@@ -1,46 +1,33 @@
 # Team Harness
 
-Team Harness is a local-first toolkit for people who work with coding agents. Its goal is to let you describe a task in everyday language, improve the instructions and skills you use and share selected changes with a team.
+Team Harness helps you improve the instructions and skills your coding agent uses. Keep a personal workspace offline, or connect to a team and share just the files that solved a problem. Each workspace has its own Git history.
 
-**Early development.** The native `th` executable currently prints help and version information. A separate WebAssembly service answers a health check over HTTP and MCP. There is no installable release yet. The installer, official `th` Skill, automatic updates and team commands are planned for the first release.
+**Source preview, v0.1.0.** Build the CLI from this checkout. The managed installer and standalone Skill launcher require published release assets. No public binary release is available yet.
 
-## Try it locally
+## Try it
 
-Install [Rust with rustup](https://rustup.rs/) and Git. From the repository root, build the CLI and inspect the commands available in this checkout.
+With Git and [rustup](https://rustup.rs/) installed, run these commands from the checkout.
 
 ```sh
 cargo build --locked --release -p th
-./target/release/th --help
-./target/release/th --version
+export PATH="$PWD/target/release:$PATH"
+th init "$HOME/my-harness"
+th --workspace "$HOME/my-harness" status
 ```
 
-The [toolchain file](rust-toolchain.toml) selects the compiler and components. A first build downloads dependencies. Running the CLI needs no team account or service. The initial client targets are Apple Silicon Macs and x86-64 Linux.
+Open the new workspace in your coding agent. Give it the [th Skill](skills/th/SKILL.md) and ask it to work on a real task. For example, “Turn my release checklist into a reusable Skill. Try it on a passing example and on a release missing its notes. Keep the changes local.”
 
-- [Run the CLI and service locally](docs/getting-started.md)
-- [Inspect the health endpoint and MCP tool](apps/th-server/README.md)
-- [Diagnose local setup failures](docs/troubleshooting.md)
-- [Build, test and contribute](CONTRIBUTING.md)
-- [Report a security concern](SECURITY.md)
+- `AGENTS.md` holds everyday instructions. Put reusable workflows, scripts and examples in `.agents/skills/<name>/`.
+- `repositories.yaml` describes projects. Team members use their own source access. Project-specific instructions stay with the code.
+- `th doctor` shows where your agent can find instructions and skills. `th diff` shows changes. Neither requires a team account.
 
-## How the first release will work
+## Work together
 
-**Start with the `th` Skill.** Once you install it for your coding agent, you can describe what you want to do. The Skill’s launcher will find an existing client or download and verify the native executable on first use. If you prefer a terminal, the CLI package will include the same Skill.
+A team runs one [Cell service](apps/th-server/README.md) backed by a dedicated GitHub branch. Members sign in through Cell, review incoming commits and decide when to adopt them. A member can publish one file from a larger local commit. The service records one reviewed change and its receipt in the team's history. The client keeps the remaining personal changes local.
 
-For example, you might ask your agent to “share my fix to the sign-in diagnostic script and keep my other edits here.” The agent will check your access, find the script and show exactly what would change. Once you approve the preview, it can publish that version and verify the receipt. Your draft changes to `AGENTS.md` stay local. A teammate can inspect the fix and decide when to adopt it.
+People and agents use the same commands. Agents can inspect `th schema --index --json`, check prerequisites and resume interrupted operations. Sign-in happens in a private terminal. A publication requires confirmation of a specific preview.
 
-The agent will use the installed CLI to discover commands, check prerequisites and run authorized steps without interactive prompts. You handle personal sign-in and decide what to share. After an interruption, a new session can check what happened before trying again.
-
-Managed installations will prepare updates in the background and switch the CLI and its bundled Skill together on a later launch. Independently installed Skills keep their own update path. You will also be able to disable automatic updates or request one explicitly. Updating the client leaves team resources and code checkouts alone.
-
-## What a workspace contains
-
-The planned workflow lets you work offline in a personal workspace or join a team. Both kinds of workspace use the same conventions.
-
-- `AGENTS.md` sets everyday expectations and points to relevant skills.
-- Skills package task-specific guidance in `SKILL.md` alongside any references, scripts and examples.
-- `repositories.yaml` describes the code repositories available to explore.
-
-Project-specific instructions stay with the code. Each member uses their own source access. Codex is the first integration target.
+[Walkthrough](docs/getting-started.md) · [Command reference](docs/commands.md) · [Recovery](docs/troubleshooting.md) · [Build and test](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ## License
 

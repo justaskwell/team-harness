@@ -1,0 +1,239 @@
+# Command reference
+
+Generated from `th 0.1.0` with `scripts/command_reference.py`.
+Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
+
+Use `--workspace <directory>` to select an initialized root. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
+
+For a paged result, pass the returned cursor to `--cursor` with the same query. Restart the inspection if its input changes.
+
+## Exit codes
+
+- `0` means ok.
+- `1` means error.
+- `2` means input required or invalid input.
+- `3` means access required.
+- `4` means conflict.
+- `5` means pending.
+- `6` means partial.
+
+Inspect the returned data even on success. A request lookup can describe a pending write.
+
+## Operations
+
+### th schema
+
+Discover installed operations offline.
+
+- `--index` — Return compact operation summaries
+- `<command>` — Operation or group, dotted or space separated
+
+### th update
+
+Check and activate a managed client release.
+
+### th doctor
+
+Inspect agent entry points, Git and local setup.
+
+- `--repo` — Check access to a registered GitHub project
+
+### th init
+
+Start a personal workspace or join a verified team.
+
+- `--team` — Connection alias or ID
+- `<directory>` — New directory or existing workspace
+
+### th workspace list
+
+List local workspaces and bindings.
+
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th login
+
+Verify a connection or sign in privately.
+
+- `<target>` — Service URL (prefer hidden input for invitations)
+- `--application` — Choose one discovered application
+
+### th whoami
+
+Check account and effective role.
+
+- `--team` — Connection alias or ID
+
+### th logout
+
+End a connection session without removing local files.
+
+- `--team` — Connection alias or ID
+
+### th member list
+
+List members and roles.
+
+- `--team` — Connection alias or ID
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th member invite
+
+Create one private invitation as Owner.
+
+- `--team` — Connection alias or ID
+- `--role` — Target role (`editor`, `viewer`)
+
+### th member invitations
+
+List open invitations without credentials.
+
+- `--team` — Connection alias or ID
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th member revoke
+
+Cancel a single invitation.
+
+- `--team` — Connection alias or ID
+- `<invitation>` — Invitation ID
+- `--confirm` — Confirm the exact member or invitation ID
+
+### th member role
+
+Assign Editor or Viewer access.
+
+- `--team` — Connection alias or ID
+- `<member>` — Member ID or unique name
+- `<role>` — Target role (`editor`, `viewer`)
+
+### th member remove
+
+Remove a member and revoke future access.
+
+- `--team` — Connection alias or ID
+- `<member>` — Member ID or unique name
+- `--confirm` — Confirm the exact member or invitation ID
+
+### th member leave
+
+Leave the team and keep local files.
+
+- `--team` — Connection alias or ID
+- `--confirm` — Confirm the exact member or invitation ID
+
+### th publish
+
+Review selected files or send a previously approved snapshot.
+
+- `<paths>` — Files or directories relative to the workspace
+- `--all` — Select all eligible changes
+- `--staged` — Use the index
+- `--worktree` — Use working files
+- `--message, -m` — Publication message
+- `--dry-run` — Preview without applying
+- `--confirm` — Send the exact approved local preview ID
+
+### th status
+
+Inspect versions, unfinished requests or prerequisites.
+
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+- `--preview` — Inspect a frozen preview
+- `--request` — Check a receipt without sending content
+- `--for` — Check prerequisites of one operation
+
+### th diff
+
+Compare local layers or incoming changes.
+
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+- `--incoming` — Compare the downloaded target against the adopted base
+- `<paths>` — Files or directories relative to the workspace
+
+### th sync
+
+Fetch and adopt the team version, keeping personal changes.
+
+- `--dry-run` — Preview without applying
+- `--fetch-only` — Download without adoption
+- `--to` — Adopt a reviewed full commit ID
+
+### th repo list
+
+List registered repositories.
+
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th repo search
+
+Match a name or purpose.
+
+- `<keyword>` — Search text
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th repo status
+
+Inspect existing checkouts without fetching.
+
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th repo show
+
+Show one catalog entry and local state.
+
+- `<repository>` — GitHub owner/repository
+
+### th repo add
+
+Register a GitHub repository in the local catalog.
+
+- `<repository>` — GitHub owner/repository
+
+### th repo remove
+
+Delist a repository locally, retaining its checkout.
+
+- `<repository>` — GitHub owner/repository
+
+### th repo ensure
+
+Clone or reuse the verified project.
+
+- `<repository>` — GitHub owner/repository
+
+### th repo sync
+
+Fast-forward the clean default branch of one project.
+
+- `<repository>` — GitHub owner/repository
+
+### th skill list
+
+List installed and workspace skills.
+
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th skill search
+
+Search names and descriptions.
+
+- `<keyword>` — Search text
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th skill show
+
+Read one skill and list its resources.
+
+- `<name>` — Skill name
+- `--source` — Choose an exact skill directory
