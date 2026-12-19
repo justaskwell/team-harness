@@ -1,0 +1,199 @@
+//! One workspace lock covers local state and Git transactions. Team requests
+//! always use the registered connection, never an endpoint from the checkout.
+mod adopt;
+mod git;
+mod publish;
+mod transport;
+mod view;
+use crate::{Error, Result};
+use clap::ArgMatches;
+use git::{BASE, PUBLISHED, VERIFIED, oid};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+struct Team<'a> {
+    root: &'a Path,
+    state: PathBuf,
+    connection: &'a Value,
+}
+
+fn record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(invalid("Expected a regular operation record"));
+    }
+    let value: Value = serde_json::from_slice(&fs::read(path)?)?;
+    if value["format"] != 1 {
+        return Err(conflict(
+            "INCOMPATIBLE_RECORD",
+            "Use a compatible client to inspect pending work before changing it.",
+        ));
+    }
+    Ok(serde_json::from_value(value)?)
+}
+fn invalid(msg: &str) -> Error {
+    Error::input("INVALID_RESOURCE", msg)
+}
+fn conflict(code: &str, msg: &str) -> Error {
+    Error::new(4, code, msg)
+}
+
+pub fn run(
+    op: &str,
+    m: &ArgMatches,
+    root: &Path,
+    connection: &Value,
+    interactive: bool,
+) -> Result<Value> {
+    let ctx = Team {
+        root,
+        connection,
+        state: root.join(crate::workspace::STATE),
+    };
+    match op {
+        "init" | "sync" => ctx.sync(m, op == "init"),
+        "status" => ctx.status(m),
+        "diff" => ctx.diff(m),
+        "publish" => ctx.publish(m, interactive),
+        _ => Err(invalid("Unknown team operation")),
+    }
+}
+
+impl Team<'_> {
+    fn save_bytes(&self, name: &str, data: &[u8]) -> Result<()> {
+        crate::workspace::write(&self.state.join(name), data)
+    }
+    fn save(&self, name: &str, data: &impl Serialize) -> Result<()> {
+        self.save_bytes(name, &serde_json::to_vec(data)?)
+    }
+    fn workspace(&self) -> Result<&str> {
+        self.connection["workspace_id"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing team ID"))
+    }
+    fn binding(&self) -> Result<Value> {
+        let workspace: Value =
+            serde_json::from_slice(&fs::read(self.state.join("workspace.json"))?)?;
+        let c = self.connection;
+        if c["account_id"].as_str().is_none() || workspace["connection_id"] != c["connection_id"] {
+            return Err(invalid("Check workspace identity"));
+        }
+        Ok(
+            json!({"local_id":workspace["local_id"],"connection_id":c["connection_id"],"workspace_id":self.workspace()?,"account_id":c["account_id"],"server":c["server"]}),
+        )
+    }
+    fn sync(&self, m: &ArgMatches, init: bool) -> Result<Value> {
+        let base = self.reference(BASE)?;
+        let published = self.reference(PUBLISHED)?;
+        if init && base.is_some() && !self.state.join("adoption.json").try_exists()? {
+            return Ok(json!({"adopted":base,"downloaded":published,"changed":false}));
+        }
+        if !init && m.get_flag("dry-run") {
+            let target = self.remote().ok();
+            let known = target
+                .as_ref()
+                .is_some_and(|t| Some(&t.head) == published.as_ref());
+            let mut info = json!({"base":base,"target":target.map(|v|v.head),"downloaded":published,
+                "verified":self.reference(VERIFIED)?,"differences_known":known,"would_adopt":known&&base!=published});
+            if known && let (Some(a), Some(b)) = (&base, &published) {
+                info["incoming"] = json!(self.patch(a, b)?);
+                let v = self.view()?;
+                let t = self.entries(Some(b))?;
+                info["local_overlap"] = json!(
+                    v.paths()
+                        .into_iter()
+                        .filter(|p| t.get(*p) != v.team.get(*p))
+                        .collect::<Vec<_>>()
+                );
+            }
+            return Ok(info);
+        }
+        // Check the state format before even advancing a download checkpoint.
+        self.requests()?;
+        if self.state.join("adoption.json").try_exists()? {
+            record::<Value>(&self.state.join("adoption.json"))?;
+        }
+        let remote = self.remote()?;
+        let fetch_only = !init && m.get_flag("fetch-only");
+        if !init
+            && m.get_one::<String>("to").is_some()
+            && self.state.join("adoption.json").try_exists()?
+        {
+            return Err(conflict(
+                "ALIGNMENT_REQUIRED",
+                "Resume the interrupted adoption with th sync first",
+            ));
+        }
+        if !fetch_only && let Some(resumed) = self.resume_adoption()? {
+            return Ok(resumed);
+        }
+        let reviewed = if init {
+            None
+        } else {
+            m.get_one::<String>("to")
+        };
+        let target = if let Some(id) = reviewed {
+            self.reviewed(oid(id)?, published.as_deref(), base.as_deref())?;
+            id.clone()
+        } else {
+            self.download(&remote)?;
+            if fetch_only {
+                self.save(&format!("review-{}.json",remote.head),&json!({"format":1,"target":remote.head,"binding":self.binding()?,"fingerprint":self.fingerprint()?}))?;
+                return Ok(json!({"target":remote.head,"downloaded":remote.head,"adopted":base}));
+            }
+            remote.head.clone()
+        };
+        for mut request in self.requests()? {
+            if request.pending() {
+                self.recover(&mut request)?;
+                if request.pending() && base.as_ref() != Some(&target) {
+                    return Err(Error::new(
+                        5,
+                        "RECEIPT_PENDING",
+                        "Confirm the original publication before adopting",
+                    )
+                    .data(request.summary()));
+                }
+            }
+        }
+        let receipt = self.unaligned()?;
+        let mut result = self.adopt(&target, receipt.as_ref().map(|(p, id)| (p, id.as_str())))?;
+        result["target"] = json!(target);
+        result["downloaded"] = json!(self.reference(PUBLISHED)?);
+        result["latest"] = if reviewed.is_some() || result["changed"] == true {
+            self.remote()
+                .map_or_else(|_| json!(remote.head), |v| json!(v.head))
+        } else {
+            json!(remote.head)
+        };
+        Ok(result)
+    }
+    fn reviewed(&self, id: &str, published: Option<&str>, base: Option<&str>) -> Result<()> {
+        let Some(last) = published else {
+            return Err(invalid("Run th sync --fetch-only first"));
+        };
+        let path = self.state.join(format!("review-{id}.json"));
+        if !path.try_exists()? {
+            return Err(invalid("Use a commit returned by th sync --fetch-only"));
+        }
+        let review: Value = record(&path)?;
+        if review["target"] != id
+            || review["binding"] != self.binding()?
+            || !self.ancestor(id, last)?
+            || !self.ancestor(
+                base.ok_or_else(|| invalid("Workspace is not initialized"))?,
+                id,
+            )?
+            || review["fingerprint"] != self.fingerprint()?
+        {
+            return Err(conflict(
+                "REVIEW_CHANGED",
+                "Review the latest differences and local work before adoption.",
+            ));
+        }
+        Ok(())
+    }
+}

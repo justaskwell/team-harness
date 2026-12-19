@@ -48,3 +48,12 @@ smoke: cell-check
 
 pack: cell-check
 	"$(CELL)" pack --manifest-dir $(APP)
+
+.PHONY: package-cli integration
+
+package-cli: build-cli
+	$(PYTHON) -B scripts/package_cli.py
+
+integration:
+	cargo build --locked -p th
+	cargo test --locked -p th-server cli_to_service -- --ignored --nocapture

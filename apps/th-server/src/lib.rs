@@ -1,63 +1,119 @@
+//! Cell supplies trusted identity headers. The application binds every protected
+//! request to the deployment's realm, business workspace and current role.
 use cell_sdk::{Method, Request, Response};
+use history::{CONFIG, Cell, Error, INPUT, Repository, Result, Transport};
 use serde_json::json;
 
-fn error(status: u16, name: &str, message: &str) -> Response {
+const SIGN_IN: Error = Error::new(401, "login_required", "Sign in to this team.");
+const DENIED: Error = Error::new(403, "access_denied", "Verify the team membership and role.");
+
+fn error(problem: Error) -> Response {
     Response::json(
-        status,
-        &json!({"name": name, "message": message, "data": null}),
+        problem.status,
+        &json!({
+            "name":problem.name, "message":problem.message, "data":null
+        }),
     )
 }
 
-async fn handle(request: Request) -> Response {
-    match (request.method(), request.path()) {
-        (Method::Get, "/health") => Response::json(
-            200,
-            &json!({
-                "status": "ok",
-                "version": env!("CARGO_PKG_VERSION"),
-            }),
-        ),
-        (_, "/health") => {
-            error(405, "method_not_allowed", "Use GET /health.").with_header("allow", "GET")
-        }
-        _ => error(404, "not_found", "Unknown endpoint."),
+fn authorize<'a>(
+    request: &'a Request,
+    realm: &str,
+    workspace: &str,
+    write: bool,
+) -> Result<&'a str> {
+    let user = request.user().ok_or(SIGN_IN)?;
+    let (id, role) = user.workspace.ok_or(DENIED)?;
+    if user.id.is_empty()
+        || user.application_id.is_empty()
+        || user.realm_id != realm
+        || id != workspace
+        || !(matches!(role, "owner" | "editor") || !write && role == "viewer")
+    {
+        return Err(DENIED);
     }
+    Ok(user.id)
+}
+
+fn variable(key: &str) -> Result<String> {
+    cell_sdk::config::require(key)
+        .ok()
+        .filter(|v| !v.is_empty() && v.trim() == v && !v.chars().any(char::is_control))
+        .ok_or(CONFIG)
+}
+
+async fn route<T: Transport>(
+    request: Request,
+    read: impl Fn(&str) -> Result<String>,
+    transport: T,
+) -> Result<Response> {
+    let method = match request.path() {
+        "/health" | "/v1/info" | "/v1/head" | "/v1/git/workspace/info/refs" => Method::Get,
+        "/v1/git/workspace/git-upload-pack"
+        | "/v1/checkpoints"
+        | "/v1/publishes"
+        | "/v1/publishes/lookup" => Method::Post,
+        _ => return Err(Error::new(404, "not_found", "Unknown endpoint.")),
+    };
+    if request.method() != &method {
+        return Ok(error(Error::new(
+            405,
+            "method_not_allowed",
+            "Check the HTTP method.",
+        ))
+        .with_header("allow", method.as_str()));
+    }
+    if request.query().is_some() && request.path() != "/v1/git/workspace/info/refs" {
+        return Err(INPUT);
+    }
+    match request.path() {
+        "/health" => {
+            return Ok(Response::json(
+                200,
+                &json!({"status":"ok","version":env!("CARGO_PKG_VERSION")}),
+            ));
+        }
+        "/v1/info" => {
+            let space = request.space().filter(|v| !v.is_empty()).ok_or(CONFIG)?;
+            return Ok(Response::json(
+                200,
+                &json!({"space":space,"workspace_id":read("TH_WORKSPACE_ID")?}),
+            ));
+        }
+        _ => {}
+    }
+    request.user().ok_or(SIGN_IN)?;
+    let workspace = read("TH_WORKSPACE_ID")?;
+    let write = request.path() == "/v1/publishes";
+    let user = authorize(&request, &read("TH_REALM_ID")?, &workspace, write)?;
+    let repo = Repository::new(
+        read("TH_GITHUB_REPOSITORY")?,
+        read("TH_GITHUB_BRANCH")?,
+        read("TH_GITHUB_TOKEN")?,
+        workspace,
+        user.to_owned(),
+        transport,
+    )?;
+    match request.path() {
+        "/v1/head" => Ok(Response::json(200, &repo.describe().await?)),
+        "/v1/checkpoints" => history::checkpoints(&repo, request.body()).await,
+        "/v1/git/workspace/info/refs" => history::advertise(&request),
+        "/v1/git/workspace/git-upload-pack" => history::upload(&repo, &request).await,
+        "/v1/publishes" | "/v1/publishes/lookup" => {
+            publish::handle(&repo, request.into_body(), !write).await
+        }
+        _ => Err(INPUT),
+    }
+}
+
+async fn handle(request: Request) -> Response {
+    route(request, variable, Cell)
+        .await
+        .unwrap_or_else(error)
+        .with_header("cache-control", "no-store")
 }
 
 cell_sdk::export!(handle);
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use cell_sdk::Headers;
-    use serde_json::Value;
-
-    fn call(method: Method, path: &str) -> Response {
-        futures::executor::block_on(handle(Request::new(
-            method,
-            path,
-            None,
-            None,
-            Headers::new(),
-            Vec::new(),
-        )))
-    }
-
-    #[test]
-    fn health_reports_the_running_version() {
-        let response = call(Method::Get, "/health");
-        assert_eq!(response.status(), 200);
-        assert_eq!(
-            serde_json::from_slice::<Value>(response.body()).unwrap(),
-            json!({"status": "ok", "version": env!("CARGO_PKG_VERSION")})
-        );
-    }
-
-    #[test]
-    fn distinguishes_unsupported_methods_from_unknown_paths() {
-        let response = call(Method::Post, "/health");
-        assert_eq!(response.status(), 405);
-        assert_eq!(response.headers().get("allow"), Some("GET"));
-        assert_eq!(call(Method::Get, "/unknown").status(), 404);
-    }
-}
+mod tests;

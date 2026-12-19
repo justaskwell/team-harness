@@ -1,0 +1,272 @@
+//! Local-only transport fixture. Run with a debug CLI and disposable homes.
+//! The real service verifies identities and emits requests to the Git adapter.
+use super::*;
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read},
+    net::{TcpListener, TcpStream},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+#[derive(Default)]
+struct State {
+    revoked: AtomicBool,
+    drop_receipt: AtomicBool,
+    stop: AtomicBool,
+    checkpoints: AtomicUsize,
+    cut_pack: AtomicBool,
+    lookups: AtomicUsize,
+}
+
+fn respond(repo: &Fixture, mut conn: TcpStream, state: &State) {
+    conn.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    conn.set_write_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let mut reader = BufReader::new(&conn);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let mut fields = line.split_whitespace();
+    let method = match fields.next() {
+        Some("POST") => Method::Post,
+        Some("GET") => Method::Get,
+        _ => return,
+    };
+    let path = fields.next().unwrap();
+    let mut headers = Headers::new();
+    for line in reader.by_ref().lines().take(128) {
+        let line = line.unwrap();
+        if line.is_empty() {
+            break;
+        }
+        let (k, v) = line.split_once(':').unwrap();
+        if !k.to_ascii_lowercase().starts_with("x-cell-")
+            || matches!(
+                k.to_ascii_lowercase().as_str(),
+                "x-cell-workspace" | "x-cell-session"
+            )
+        {
+            headers.set(k, v.trim().as_bytes().to_vec());
+        }
+    }
+    headers.set("x-cell-space", b"demo".to_vec());
+    let n = headers
+        .get("content-length")
+        .unwrap_or("0")
+        .parse()
+        .unwrap();
+    assert!(n <= 4 * 1024 * 1024);
+    let mut body = vec![0; n];
+    reader.read_exact(&mut body).unwrap();
+    let account = match headers.get("x-cell-session") {
+        Some("binding.alex") => Some(("alex", "editor")),
+        Some("binding.blair") if !state.revoked.load(Ordering::Acquire) => {
+            Some(("blair", "viewer"))
+        }
+        _ => None,
+    };
+    let response = if let Some(resource) = path.strip_prefix("/applications/demo/auth/") {
+        mock_auth(resource, account)
+    } else {
+        if let Some((user, role)) = account
+            && headers.get("x-cell-workspace") == Some("team")
+        {
+            for (k, v) in member(role).iter_utf8() {
+                headers.set(k, v.as_bytes().to_vec());
+            }
+            headers.set("x-cell-user-id", user.as_bytes().to_vec());
+        }
+        let route_path = path.strip_prefix("/service").unwrap();
+        let request = Request::new(method, route_path, None, None, headers, body);
+        block_on(route(request, setting, repo)).unwrap_or_else(error)
+    };
+    eprintln!("{} {}", path, response.status());
+    if path == "/service/v1/checkpoints" && response.status() == 200 {
+        state.checkpoints.fetch_add(1, Ordering::Relaxed);
+    }
+    if path == "/service/v1/publishes/lookup" {
+        state.lookups.fetch_add(1, Ordering::Relaxed);
+    }
+    if path == "/service/v1/publishes"
+        && response.status() == 201
+        && state.drop_receipt.swap(false, Ordering::AcqRel)
+    {
+        // Lose the receipt and advance the official branch beyond both page sizes.
+        for n in 0..66 {
+            repo.git(
+                &["commit", "--allow-empty", "-qm", &format!("Next {n}")],
+                b"",
+            );
+        }
+        return;
+    }
+    let media = response.headers().get("content-type").unwrap();
+    write!(conn,"HTTP/1.1 {} Result\r\nContent-Type: {media}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        response.status(),response.body().len()).unwrap();
+    if response.body().windows(4).any(|part| part == b"PACK")
+        && state.cut_pack.swap(false, Ordering::AcqRel)
+    {
+        conn.write_all(&response.body()[..response.body().len() / 2])
+            .unwrap();
+    } else {
+        conn.write_all(response.body()).unwrap();
+    }
+}
+
+fn mock_auth(resource: &str, account: Option<(&str, &str)>) -> Response {
+    let data = match (resource, account) {
+        ("applications", _) => {
+            json!({"binding_id":"binding","items":[{"entry":"web","provider":"google","id":"app"}]})
+        }
+        ("account", Some((who, _))) => {
+            json!({"account":{"id":who},"session":{"application_id":"app","account_id":who}})
+        }
+        ("workspace", Some((_, role))) => {
+            json!({"status":"active","role":role,"workspace_id":"team","version":1})
+        }
+        _ => return error(DENIED),
+    };
+    Response::json(200, &data)
+}
+
+struct Profile {
+    cli: PathBuf,
+    home: tempfile::TempDir,
+    root: PathBuf,
+    origin: String,
+    user: String,
+}
+
+impl Profile {
+    fn new(user: &str, origin: &str) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".config/th");
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = json!({"teams":{"demo":{
+            "connection_id":"connection","workspace_id":"team","application_id":"app","space":"demo",
+            "account_id":user,"server":format!("{origin}/service/"),"workspaces":{},"binding_id":"binding"
+        }},"personal":{}});
+        fs::write(dir.join("config.json"), cfg.to_string()).unwrap();
+        let cli = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("th");
+        let root = home.path().join("project");
+        Self {
+            cli,
+            home,
+            root,
+            origin: origin.into(),
+            user: user.into(),
+        }
+    }
+
+    fn run(&self, expected: i32, args: &[&str]) -> Value {
+        let output = Command::new(&self.cli)
+            .args(args)
+            .arg("--json")
+            .env_clear()
+            .env("HOME", self.home.path())
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("TH_TEST_CELL_API", &self.origin)
+            .env("TH_TEST_SESSION", format!("binding.{}", self.user))
+            .env("NO_PROXY", "127.0.0.1")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(if self.root.exists() {
+                self.root.as_path()
+            } else {
+                self.home.path()
+            })
+            .stdin(Stdio::null())
+            .output()
+            .expect("cargo build -p th before this test");
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{args:?} {reply}");
+        reply["data"].clone()
+    }
+}
+
+#[test]
+#[ignore = "requires the debug th binary and loopback access"]
+fn cli_to_service() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let origin = format!("http://{addr}");
+    let state = Arc::new(State::default());
+    let server = state.clone();
+    let worker = thread::spawn(move || {
+        let repo = Fixture::new();
+        for conn in listener.incoming() {
+            if server.stop.load(Ordering::Acquire) {
+                break;
+            }
+            respond(&repo, conn.unwrap(), &server);
+        }
+        repo.git(&["fsck", "--strict"], b"");
+        repo.commits.get()
+    });
+    let alex = Profile::new("alex", &origin);
+    let blair = Profile::new("blair", &origin);
+    for who in [&alex, &blair] {
+        who.run(0, &["init", "project", "--team", "demo"]);
+        let account = who.run(0, &["whoami"]);
+        assert_eq!(account["account_id"], who.user);
+    }
+    fs::write(alex.root.join("AGENTS.md"), "Unpublished draft\n").unwrap();
+    let directory = alex.root.join(".agents/skills/task");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(
+        directory.join("SKILL.md"),
+        "---\nname: task\ndescription: A test\n---\n",
+    )
+    .unwrap();
+    fs::write(directory.join("fixture.bin"), [0, 1, 255]).unwrap();
+    let preview = alex.run(
+        0,
+        &[
+            "publish",
+            ".agents/skills/task",
+            "--dry-run",
+            "-m",
+            "Fixture",
+        ],
+    );
+    let confirm = [
+        "publish",
+        "--confirm",
+        preview["preview_id"].as_str().unwrap(),
+    ];
+    state.drop_receipt.store(true, Ordering::Release);
+    alex.run(5, &confirm);
+    let result = alex.run(0, &confirm);
+    assert_eq!(result["tree"], preview["expected_tree"]);
+    assert_eq!(alex.run(0, &confirm)["commit"], result["commit"]);
+    assert_eq!(
+        fs::read_to_string(alex.root.join("AGENTS.md")).unwrap(),
+        "Unpublished draft\n"
+    );
+    assert_eq!(state.lookups.load(Ordering::Acquire), 5);
+    state.cut_pack.store(true, Ordering::Release);
+    blair.run(0, &["sync"]);
+    assert!(!state.cut_pack.load(Ordering::Acquire));
+    assert!(state.checkpoints.load(Ordering::Acquire) >= 2);
+    assert_eq!(
+        fs::read(blair.root.join(".agents/skills/task/fixture.bin")).unwrap(),
+        [0, 1, 255]
+    );
+    assert!(!blair.root.join("AGENTS.md").exists());
+    state.revoked.store(true, Ordering::Release);
+    blair.run(3, &["sync"]);
+    assert!(blair.root.join(".agents/skills/task/SKILL.md").exists());
+    state.stop.store(true, Ordering::Release);
+    drop(TcpStream::connect(addr).unwrap());
+    assert_eq!(worker.join().unwrap(), 1);
+}

@@ -1,0 +1,316 @@
+//! The service supplies a Space and Workspace, never a URL for the identity provider.
+use super::{Error, Result, field, invalid, login_required};
+use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::{header::HeaderValue, redirect};
+use serde_json::{Value, json};
+use std::io::Read;
+use std::time::Duration;
+use url::Url;
+
+pub(super) const ORIGIN: &str = "http://127.0.0.1:13315";
+pub(super) const CALLBACK: &str = "http://127.0.0.1:13315/callback";
+const CELL: &str = "https://api.cell.cool";
+
+pub(super) struct Target {
+    pub server: String,
+    pub invitation: Option<String>,
+    pub local: bool,
+}
+
+fn is_local(url: &Url) -> bool {
+    url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port().is_some()
+}
+
+fn local_api() -> Option<String> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let url = Url::parse(&std::env::var("TH_TEST_CELL_API").ok()?).ok()?;
+    (is_local(&url) && url.as_str() == format!("{}/", url.origin().ascii_serialization()))
+        .then(|| url.origin().ascii_serialization())
+}
+
+pub(super) fn valid_secret(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 512
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
+
+impl Target {
+    pub fn parse(raw: &str) -> Result<Self> {
+        let bad = || {
+            Error::new(
+                2,
+                "INVALID_TEAM_URL",
+                "Use the HTTPS service URL or a private invitation link.",
+            )
+        };
+        if raw.chars().any(char::is_control)
+            || raw.contains(['\\', '?'])
+            || raw.chars().any(char::is_whitespace)
+        {
+            return Err(bad());
+        }
+        let mut url = Url::parse(raw).map_err(|_| bad())?;
+        let local = is_local(&url) && local_api().is_some();
+        if (url.scheme() != "https" && !local)
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.host_str().is_none()
+            || url.path().contains('%')
+            || url.path().contains("//")
+        {
+            return Err(bad());
+        }
+        let invitation = if let Some(fragment) = url.fragment() {
+            let secret = fragment.to_owned();
+            if !valid_secret(&secret) || !url.path().ends_with("/join") {
+                return Err(bad());
+            }
+            let base = url.path().strip_suffix("join").ok_or_else(bad)?.to_owned();
+            url.set_path(&base);
+            url.set_fragment(None);
+            Some(secret)
+        } else {
+            None
+        };
+        if !url.path().ends_with('/') {
+            url.set_path(&format!("{}/", url.path()));
+        }
+        Ok(Self {
+            server: url.into(),
+            invitation,
+            local,
+        })
+    }
+
+    pub fn pinned(c: &Value) -> Result<Self> {
+        let server = field(c, "server")?;
+        let target = Self::parse(server)?;
+        if target.invitation.is_some() || target.server != server {
+            return Err(invalid());
+        }
+        Ok(target)
+    }
+}
+
+pub(super) struct Api {
+    http: Client,
+    base: String,
+    pub space: String,
+    pub workspace: String,
+    pub binding: String,
+    pub app: String,
+}
+
+fn network() -> Error {
+    Error::new(
+        1,
+        "IDENTITY_UNAVAILABLE",
+        "Cannot verify team access. Check connectivity and retry the inspection.",
+    )
+    .data(json!({"verified":false}))
+}
+
+const MAX: u64 = 1024 * 1024;
+
+fn response(builder: RequestBuilder) -> Result<Value> {
+    let response = builder.send().map_err(|_| network())?;
+    match response.status().as_u16() {
+        200 => (),
+        401 => return Err(login_required()),
+        403 => {
+            return Err(Error::new(
+                3,
+                "ACCESS_DENIED",
+                "The account lacks access to this team or action.",
+            ));
+        }
+        409 => {
+            return Err(Error::new(
+                4,
+                "IDENTITY_CONFLICT",
+                "Access or Workspace state has changed. Review before retrying.",
+            ));
+        }
+        400 | 404 | 422 => {
+            return Err(Error::new(
+                2,
+                "IDENTITY_INPUT_REJECTED",
+                "Check the service URL, application, invitation or operation inputs.",
+            ));
+        }
+        202 => {
+            return Err(Error::new(
+                5,
+                "IDENTITY_PENDING",
+                "Inspect the original operation before continuing.",
+            ));
+        }
+        _ => return Err(network()),
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| network())?;
+    if bytes.len() as u64 > MAX {
+        return Err(invalid());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| invalid())
+}
+
+impl Api {
+    pub fn discover(target: &Target, selected: Option<&str>) -> Result<Self> {
+        let mut builder = Client::builder()
+            .timeout(Duration::from_secs(12))
+            .redirect(redirect::Policy::none());
+        let origin = if target.local {
+            builder = builder.no_proxy();
+            local_api().ok_or_else(invalid)?
+        } else {
+            CELL.into()
+        };
+        let http = builder.build().map_err(|_| network())?;
+        let info = response(http.get(format!("{}v1/info", target.server)))?;
+        let space = field(&info, "space")?.to_owned();
+        if info.as_object().is_none_or(|o| o.len() != 2)
+            || space.len() > 63
+            || space.starts_with('-')
+            || space.ends_with('-')
+            || space.contains("--")
+            || !space
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        {
+            return Err(invalid());
+        }
+        let workspace = field(&info, "workspace_id")?.to_owned();
+        let base = format!("{origin}/applications/{space}/auth/");
+        let found = response(
+            http.post(format!("{base}applications"))
+                .header("Origin", ORIGIN)
+                .json(&json!({})),
+        )?;
+        let binding = field(&found, "binding_id")?.to_owned();
+        let matches: Vec<&str> = found["items"]
+            .as_array()
+            .ok_or_else(invalid)?
+            .iter()
+            .filter(|app| app["provider"] == "google" && app["entry"] == "web")
+            .map(|app| field(app, "id"))
+            .collect::<Result<_>>()?;
+        let app = match (selected, &matches[..]) {
+            (Some(id), _) if matches.contains(&id) => id,
+            (None, [only]) => only,
+            _ => {
+                return Err(Error::new(
+                    2,
+                    "APPLICATION_REQUIRED",
+                    "Select a registered Google Web application with --application.",
+                )
+                .data(json!({"applications":matches})));
+            }
+        }
+        .to_owned();
+        Ok(Self {
+            http,
+            base,
+            space,
+            workspace,
+            binding,
+            app,
+        })
+    }
+
+    pub fn verify(c: &Value) -> Result<Self> {
+        let api = Self::discover(&Target::pinned(c)?, Some(field(c, "application_id")?))?;
+        if !api.matches(c) {
+            return Err(Error::new(
+                3,
+                "TEAM_BINDING_CHANGED",
+                "Verify the team and sign in again before continuing.",
+            ));
+        }
+        Ok(api)
+    }
+
+    pub fn matches(&self, c: &Value) -> bool {
+        c["space"] == self.space
+            && c["binding_id"] == self.binding
+            && c["application_id"] == self.app
+            && c["workspace_id"] == self.workspace
+    }
+
+    pub fn call(&self, path: &str, body: &Value, token: Option<&str>) -> Result<Value> {
+        let mut request = self
+            .http
+            .post(format!("{}{path}", self.base))
+            .header("Origin", ORIGIN)
+            .json(body);
+        if let Some(token) = token {
+            if !token
+                .split_once('.')
+                .is_some_and(|(bid, t)| bid == self.binding && valid_secret(t))
+            {
+                return Err(login_required());
+            }
+            let mut value = HeaderValue::from_str(token).map_err(|_| invalid())?;
+            value.set_sensitive(true);
+            request = request.header("X-Cell-Session", value);
+        }
+        response(request)
+    }
+
+    pub fn account(&self, token: &str) -> Result<String> {
+        let data = self.call("account", &json!({}), Some(token))?;
+        let account = field(&data["account"], "id")?;
+        if data["session"]["application_id"] != self.app || data["session"]["account_id"] != account
+        {
+            return Err(invalid());
+        }
+        Ok(account.to_owned())
+    }
+
+    pub fn team(&self, token: &str, body: &Value) -> Result<Value> {
+        self.call("workspace", body, Some(token))
+    }
+
+    pub fn membership(&self, token: &str) -> Result<Value> {
+        let data = self.team(
+            token,
+            &json!({"action":"get","workspace_id":self.workspace}),
+        )?;
+        if data["workspace_id"] != self.workspace
+            || data["status"] != "active"
+            || !matches!(data["role"].as_str(), Some("owner" | "editor" | "viewer"))
+            || data["version"].as_u64().is_none_or(|v| v == 0)
+        {
+            return Err(invalid());
+        }
+        Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_service_paths_preserve_the_base_and_strip_private_fragments() {
+        let target = Target::parse("https://service.example/th/join#i_x").unwrap();
+        assert_eq!(target.server, "https://service.example/th/");
+        assert_eq!(target.invitation.as_deref(), Some("i_x"));
+        for url in [
+            "https://user@service.example/th/",
+            "https://service.example/th/?redirect=other",
+            "https://service.example/th/#i_x",
+            "https://service.example/th/join#",
+            "http://service.example/th/",
+            "file:///private",
+        ] {
+            assert!(Target::parse(url).is_err());
+        }
+    }
+}

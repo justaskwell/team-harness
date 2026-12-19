@@ -3,10 +3,19 @@
   "info": {
     "title": "Team Harness",
     "version": "0.1.0",
-    "description": "Check the Team Harness HTTP handler and read its version."
+    "description": "Team discovery, verified Git history, selective publication and receipt lookup."
   },
-  "servers": [{ "url": ".." }],
-  "security": [{ "CellAccessSecret": [] }],
+  "servers": [
+    {
+      "url": ".."
+    }
+  ],
+  "security": [
+    {
+      "Session": [],
+      "Workspace": []
+    }
+  ],
   "paths": {
     "/health": {
       "get": {
@@ -19,26 +28,699 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["status", "version"],
+                  "required": [
+                    "status",
+                    "version"
+                  ],
                   "properties": {
-                    "status": { "type": "string", "const": "ok" },
-                    "version": { "type": "string" }
+                    "status": {
+                      "type": "string",
+                      "const": "ok"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
                   }
                 }
               }
             }
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/info": {
+      "get": {
+        "operationId": "team_harness_info",
+        "summary": "Discover the Space and business Workspace",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Discovery"
+                }
+              }
+            }
           },
-          "401": { "description": "Missing or invalid Cell access credential." }
+          "default": {
+            "description": "Request rejected or upstream unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/head": {
+      "get": {
+        "operationId": "team_harness_head",
+        "summary": "Read the official branch tip with a member-scoped proof",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Head"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request rejected or upstream unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/checkpoints": {
+      "post": {
+        "operationId": "team_harness_checkpoints",
+        "summary": "Read one verified history page, newest first",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Query"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request rejected or upstream unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/publishes": {
+      "post": {
+        "operationId": "team_harness_publish",
+        "summary": "Publish an approved batch as an Owner or Editor",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Publish"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Official branch updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Outcome unknown. Check the original request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A competing request was verified.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request rejected or upstream unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/publishes/lookup": {
+      "post": {
+        "operationId": "team_harness_lookup",
+        "summary": "Check a publication receipt without resending any file",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Lookup"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Outcome unknown. Check the original request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A competing request was verified.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request rejected or upstream unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/git/workspace/info/refs": {
+      "get": {
+        "operationId": "team_harness_advertise",
+        "summary": "Advertise read-only Git capabilities",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "git-upload-pack"
+              ]
+            }
+          },
+          {
+            "in": "header",
+            "name": "Git-Protocol",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "version=2"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Use a native Git client over HTTP.",
+            "content": {
+              "application/x-git-upload-pack-advertisement": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Authorization or protocol failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/git/workspace/git-upload-pack": {
+      "post": {
+        "operationId": "team_harness_fetch",
+        "summary": "Read verified commits via Git protocol v2",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-git-upload-pack-request": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-TH-History",
+            "description": "Comma-separated official commit proofs from head or checkpoint responses.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Git-Protocol",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "version=2"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Use a native Git client over HTTP.",
+            "content": {
+              "application/x-git-upload-pack-result": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Authorization or protocol failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
         }
       }
     }
   },
   "components": {
     "securitySchemes": {
-      "CellAccessSecret": {
+      "Session": {
         "type": "apiKey",
         "in": "header",
-        "name": "X-Cell-Access-Secret"
+        "name": "X-Cell-Session"
+      },
+      "Workspace": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Cell-Workspace"
+      }
+    },
+    "schemas": {
+      "Failure": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {}
+        },
+        "required": [
+          "name",
+          "message",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "Discovery": {
+        "type": "object",
+        "properties": {
+          "space": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "space",
+          "workspace_id"
+        ],
+        "additionalProperties": false
+      },
+      "Head": {
+        "type": "object",
+        "properties": {
+          "head": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "tree": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "proof": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "head",
+          "tree",
+          "branch",
+          "proof"
+        ],
+        "additionalProperties": false
+      },
+      "Query": {
+        "type": "object",
+        "properties": {
+          "head": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "continuation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "proof": {
+            "type": "string",
+            "description": "Use with a verified head to start at that commit. Omit with continuation."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "Page": {
+        "type": "object",
+        "properties": {
+          "head": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "commits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "sha": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{40}$"
+                },
+                "tree": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{40}$"
+                },
+                "parent": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "proof": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sha",
+                "tree",
+                "parent",
+                "proof"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "continuation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "head",
+          "commits",
+          "continuation"
+        ],
+        "additionalProperties": false
+      },
+      "Lookup": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "base": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "expected_tree": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "message": {
+            "type": "string",
+            "description": "Reviewed message, normalized, 1 to 8192 UTF-8 bytes. Request and Actor trailers are reserved."
+          },
+          "continuation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "base",
+          "expected_tree",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "Publish": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "base": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "expected_tree": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "message": {
+            "type": "string",
+            "description": "Reviewed message, normalized, 1 to 8192 UTF-8 bytes. Request and Actor trailers are reserved."
+          },
+          "scope": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Exact expanded paths. One operation per path."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            }
+          }
+        },
+        "required": [
+          "request_id",
+          "base",
+          "expected_tree",
+          "message",
+          "scope",
+          "files"
+        ],
+        "additionalProperties": false
+      },
+      "Change": {
+        "description": "Specify exactly one payload. Null sha deletes the path. A non-null sha changes only the mode of the same base file.",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "100644",
+              "100755"
+            ]
+          },
+          "content": {
+            "type": "string"
+          },
+          "base64": {
+            "type": "string"
+          },
+          "sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "mode",
+              "content"
+            ]
+          },
+          {
+            "required": [
+              "mode",
+              "base64"
+            ]
+          },
+          {
+            "required": [
+              "sha"
+            ]
+          }
+        ]
+      },
+      "Receipt": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "tree": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          }
+        },
+        "required": [
+          "request_id",
+          "commit",
+          "tree"
+        ],
+        "additionalProperties": false
+      },
+      "Pending": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "head": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "more_history",
+              "base_current",
+              "incomplete_history"
+            ]
+          },
+          "lookup": {
+            "type": "string"
+          },
+          "continuation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "head",
+          "reason",
+          "lookup",
+          "continuation"
+        ],
+        "additionalProperties": false
       }
     }
   }

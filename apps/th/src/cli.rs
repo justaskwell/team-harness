@@ -1,0 +1,348 @@
+use crate::{Error, Result};
+use clap::{Arg, ArgAction, ArgMatches, Command};
+use serde_json::{Value, json};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+fn flag(name: &'static str, help: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .action(ArgAction::SetTrue)
+        .help(help)
+}
+fn opt(name: &'static str, help: &'static str) -> Arg {
+    Arg::new(name).long(name).help(help)
+}
+fn arg(name: &'static str, help: &'static str) -> Arg {
+    Arg::new(name).required(true).help(help)
+}
+fn paths() -> Arg {
+    arg("paths", "Files or directories relative to the workspace")
+        .required(false)
+        .num_args(1..)
+}
+fn command(name: &'static str, about: &'static str) -> Command {
+    Command::new(name).about(about)
+}
+fn scope(c: Command) -> Command {
+    c.arg(opt("team", "Connection alias or ID"))
+}
+fn paged(c: Command) -> Command {
+    c.arg(opt("limit", "Rows per page (default 50)"))
+        .arg(opt("cursor", "Opaque position from the previous page"))
+}
+fn role() -> Arg {
+    arg("role", "Target role").value_parser(["editor", "viewer"])
+}
+fn confirm() -> Arg {
+    opt("confirm", "Confirm the exact member or invitation ID")
+}
+fn member() -> Command {
+    let group = command("member", "Manage the connected team").subcommand_required(true);
+    group.subcommands([
+        paged(scope(command("list", "List members and roles"))),
+        scope(command("invite", "Create one private invitation as Owner"))
+            .arg(role().long("role").required(false).default_value("editor")),
+        paged(scope(command(
+            "invitations",
+            "List open invitations without credentials",
+        ))),
+        scope(command("revoke", "Cancel a single invitation"))
+            .arg(arg("invitation", "Invitation ID"))
+            .arg(confirm()),
+        scope(command("role", "Assign Editor or Viewer access"))
+            .arg(arg("member", "Member ID or unique name"))
+            .arg(role()),
+        scope(command(
+            "remove",
+            "Remove a member and revoke future access",
+        ))
+        .arg(arg("member", "Member ID or unique name"))
+        .arg(confirm()),
+        scope(command("leave", "Leave the team and keep local files")).arg(confirm()),
+    ])
+}
+fn resources() -> [Command; 2] {
+    let repo = command("repo", "Inspect the catalog or manage a single checkout")
+        .subcommand_required(true)
+        .subcommand(paged(command("list", "List registered repositories")))
+        .subcommand(paged(
+            command("search", "Match a name or purpose").arg(arg("keyword", "Search text")),
+        ))
+        .subcommand(paged(command(
+            "status",
+            "Inspect existing checkouts without fetching",
+        )))
+        .subcommands(
+            [
+                ("show", "Show one catalog entry and local state"),
+                ("add", "Register a GitHub repository in the local catalog"),
+                (
+                    "remove",
+                    "Delist a repository locally, retaining its checkout",
+                ),
+                ("ensure", "Clone or reuse the verified project"),
+                (
+                    "sync",
+                    "Fast-forward the clean default branch of one project",
+                ),
+            ]
+            .map(|(name, about)| {
+                command(name, about).arg(arg("repository", "GitHub owner/repository"))
+            }),
+        );
+    let skill = command("skill", "Find local skills without executing them")
+        .subcommand_required(true)
+        .subcommand(paged(command(
+            "list",
+            "List installed and workspace skills",
+        )))
+        .subcommand(paged(
+            command("search", "Search names and descriptions").arg(arg("keyword", "Search text")),
+        ))
+        .subcommand(
+            command("show", "Read one skill and list its resources")
+                .arg(arg("name", "Skill name"))
+                .arg(opt("source", "Choose an exact skill directory")),
+        );
+    [repo, skill]
+}
+fn dry() -> Arg {
+    flag("dry-run", "Preview without applying")
+}
+fn publish() -> Command {
+    let confirmation = opt("confirm", "Send the exact approved local preview ID")
+        .conflicts_with_all(["paths", "all", "staged", "worktree", "message", "dry-run"]);
+    command("publish", "Review selected files or send a previously approved snapshot")
+        .arg(paths())
+        .arg(flag("all", "Select all eligible changes").conflicts_with("paths"))
+        .arg(flag("staged", "Use the index").conflicts_with("worktree"))
+        .arg(flag("worktree", "Use working files"))
+        .arg(opt("message", "Publication message").short('m'))
+        .arg(dry())
+        .arg(confirmation)
+        .after_help("Example: th publish AGENTS.md --dry-run --json\nAfter approval: th publish --confirm <preview-id> --json\nCheck pending results with th status --request <request-id>.")
+}
+fn status() -> Command {
+    paged(command(
+        "status",
+        "Inspect versions, unfinished requests or prerequisites",
+    ))
+    .arg(
+        opt("preview", "Inspect a frozen preview")
+            .conflicts_with_all(["request", "for", "limit", "cursor"]),
+    )
+    .arg(
+        opt("request", "Check a receipt without sending content")
+            .conflicts_with_all(["for", "limit", "cursor"]),
+    )
+    .arg(opt("for", "Check prerequisites of one operation").conflicts_with_all(["limit", "cursor"]))
+}
+fn sync() -> Command {
+    command(
+        "sync",
+        "Fetch and adopt the team version, keeping personal changes",
+    )
+    .arg(dry().conflicts_with_all(["fetch-only", "to"]))
+    .arg(flag("fetch-only", "Download without adoption").conflicts_with("to"))
+    .arg(opt("to", "Adopt a reviewed full commit ID"))
+}
+pub fn cli() -> Command {
+    let discover = command("schema", "Discover installed operations offline")
+        .arg(flag("index", "Return compact operation summaries"))
+        .arg(
+            Arg::new("command")
+                .num_args(1..)
+                .help("Operation or group, dotted or space separated"),
+        );
+    let workspaces = command("workspace", "Locate registered workspaces")
+        .subcommand_required(true)
+        .subcommand(paged(command("list", "List local workspaces and bindings")));
+    let login = command("login", "Verify a connection or sign in privately")
+        .arg(Arg::new("target").help("Service URL (prefer hidden input for invitations)"))
+        .arg(opt("application", "Choose one discovered application"));
+    let init = scope(command(
+        "init",
+        "Start a personal workspace or join a verified team",
+    ))
+    .arg(arg("directory", "New directory or existing workspace"));
+    let diff = paged(command("diff", "Compare local layers or incoming changes"))
+        .arg(flag(
+            "incoming",
+            "Compare the downloaded target against the adopted base",
+        ))
+        .arg(paths());
+    let check = command("doctor", "Inspect agent entry points, Git and local setup")
+        .arg(opt("repo", "Check access to a registered GitHub project"));
+    let main = Command::new("th")
+        .version(VERSION)
+        .about(env!("CARGO_PKG_DESCRIPTION"))
+        .disable_help_subcommand(true)
+        .arg_required_else_help(true)
+        .subcommand_required(true)
+        .arg(opt("workspace", "Select an existing workspace by directory").global(true))
+        .arg(flag("json", "Write one JSON result and never prompt").global(true))
+        .arg(flag("non-interactive", "Never prompt or open a browser").global(true));
+    main.subcommands([
+        discover,
+        command("update", "Check and activate a managed client release"),
+        check,
+        init,
+        workspaces,
+        login,
+        scope(command("whoami", "Check account and effective role")),
+        scope(command(
+            "logout",
+            "End a connection session without removing local files",
+        )),
+        member(),
+        publish(),
+        status(),
+        diff,
+        sync(),
+    ])
+    .subcommands(resources())
+    .after_help(concat!(
+        "Start locally: th init ~/my-harness\nInspect: th doctor --json\n",
+        "Discover: th schema --index --json\n",
+        "Exit codes: 0 ok, 1 failure, 2 input, 3 access, 4 conflict, 5 pending, 6 partial."
+    ))
+}
+pub fn leaf(mut m: &ArgMatches) -> (String, &ArgMatches) {
+    let mut parts = Vec::new();
+    while let Some((name, sub)) = m.subcommand() {
+        parts.push(name);
+        m = sub;
+    }
+    (parts.join("."), m)
+}
+
+pub fn authority(op: &str) -> &'static str {
+    match op {
+        "publish" => "editor",
+        "member.invite" | "member.invitations" | "member.revoke" | "member.remove"
+        | "member.role" => "owner",
+        "sync" | "member.list" | "member.leave" => "member",
+        "repo.add" | "repo.ensure" | "repo.sync" => "project",
+        "whoami" | "logout" => "connection",
+        _ => "local",
+    }
+}
+fn effect(op: &str) -> &'static str {
+    match op {
+        "publish" => "freeze a local preview or publish the approved version",
+        "sync" => "download or adopt a team version",
+        "member.invite" | "member.revoke" | "member.remove" | "member.leave" | "member.role" => {
+            "change team access"
+        }
+        "login" | "logout" => "manage a local and remote session",
+        "init" => "create or register a workspace",
+        "repo.ensure" | "repo.sync" => "write a project checkout",
+        "repo.add" | "repo.remove" => "edit the local catalog",
+        "update" => "replace the managed client and bundled Skill",
+        _ => "inspect",
+    }
+}
+fn describe(c: &Command, id: &str, index: bool) -> Value {
+    let mut v = json!({"id":id,"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
+    "interaction":match id {
+    "login"|"member.invite"=>"private user action may be required",
+    "member.leave"|"member.remove"|"member.revoke"|"publish"=>"explicit confirmation",
+    _=>"unattended"
+    }});
+    if !index {
+        v["arguments"] = c.get_arguments().filter(|a| !a.is_hide_set()).map(|a| {
+            json!({
+                "id": a.get_id().as_str(), "flag": a.get_long(), "short": a.get_short(),
+                "required": a.is_required_set(), "takes_value": a.get_action().takes_values(),
+                "multiple": a.get_num_args().is_some_and(|n| n.max_values()>1),
+                "allowed": a.get_possible_values().iter().map(clap::builder::PossibleValue::get_name).collect::<Vec<_>>(),
+                "defaults": a.get_default_values().iter().map(|v| v.to_string_lossy()).collect::<Vec<_>>(),
+                "conflicts": c.get_arg_conflicts_with(a).iter().map(|v| v.get_id().as_str()).collect::<Vec<_>>(),
+                "description": a.get_help().map(ToString::to_string)
+            })
+        }).collect();
+        if id == "publish" {
+            v["unattended_forms"] = json!([
+                {"required":["dry-run"],"select_one":["all","paths"],"effect":"freeze"},
+                {"required":["confirm"],"effect":"publish approved snapshot"}
+            ]);
+        }
+        v["recovery"] = json!(match id {
+            "publish" => "Inspect the original request with status --request before retrying.",
+            "sync" =>
+                "Inspect status and resume from the last verified state in the same workspace.",
+            "member.invite" | "member.revoke" =>
+                "Verify member invitations before trying another write.",
+            "member.leave" | "member.role" | "member.remove" =>
+                "Read back membership before another change.",
+            "login" => "Use a personal terminal for authorization. Check whoami before retrying.",
+            "update" => "Check the active version before trying the official installer.",
+            _ => "Check the target, inputs and reported blockers before retrying.",
+        });
+        v["output"] = json!(match id {
+            "publish" =>
+                "preview_id and selection or request_id and receipt. Inspect pending requests before retrying.",
+            "status" => "versions, changes, preview, receipt or operation blockers",
+            "login" | "whoami" => "account, connection and role or required personal step",
+            "sync" => "target, adoption and preserved changes",
+            _ if c.get_arguments().any(|a| a.get_id() == "cursor") =>
+                "items, total_items and next_cursor",
+            _ => "status and operation data or code, message and data on failure",
+        });
+    }
+    v
+}
+fn operations(c: &Command, prefix: &str, items: &mut Vec<Value>, index: bool) {
+    for child in c.get_subcommands().filter(|c| !c.is_hide_set()) {
+        let name = child.get_name();
+        let id = if prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{prefix}.{name}")
+        };
+        if child.has_subcommands() {
+            operations(child, &id, items, index);
+        } else {
+            items.push(describe(child, &id, index));
+        }
+    }
+}
+pub fn schema(m: &ArgMatches) -> Result<Value> {
+    let id = m
+        .get_many::<String>("command")
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(".");
+    let mut root = cli();
+    root.build();
+    let mut rows = Vec::new();
+    operations(&root, "", &mut rows, m.get_flag("index"));
+    rows.retain(|r| {
+        id.is_empty()
+            || r["id"] == id
+            || r["id"]
+                .as_str()
+                .is_some_and(|n| n.starts_with(&format!("{id}.")))
+    });
+    if rows.is_empty() {
+        return Err(Error::input("UNKNOWN_OPERATION", "Use th schema --index"));
+    }
+    Ok(
+        json!({"cli_version":VERSION,"schema_version":1,"operations":rows,
+ "exit_codes":["ok","error","input_required or invalid_input","access_required","conflict","pending","partial"]}),
+    )
+}
+pub fn known(id: &str) -> bool {
+    let mut root = cli();
+    root.build();
+    let mut cmd = &root;
+    for part in id.split('.') {
+        let Some(next) = cmd.find_subcommand(part) else {
+            return false;
+        };
+        cmd = next;
+    }
+    !cmd.has_subcommands() && !cmd.is_hide_set()
+}

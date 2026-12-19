@@ -1,5 +1,12 @@
 {
   "name": "team-harness",
-  "auth": "private",
-  "execution": { "mode": "ephemeral" }
+  "auth": "public",
+  "execution": { "mode": "ephemeral" },
+  "limits": {
+    "memory_mib": 32,
+    "cpu_ms": 200,
+    "wall_ms": 10000,
+    "max_body_bytes": 4194304,
+    "max_stream_bytes": 33554432
+  }
 }

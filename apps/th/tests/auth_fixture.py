@@ -1,0 +1,336 @@
+"""Run the actual CLI against isolated Cell-shaped identity and Git fixtures."""
+import errno
+import json
+import os
+import pty
+import select
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from git_fixture import GitFixture
+
+WORKSPACE = "ws-harness"
+AUTH = "/applications/harness/auth/"
+ORIGIN = "http://127.0.0.1:13315"
+USERS = ("alex", "blair")
+TH = str(Path(sys.argv[1]).resolve())
+
+
+def session(name):
+    return f"binding.synthetic-{name}"
+
+
+class State:
+    def __init__(self):
+        self.members = {"alex": "owner"}
+        self.version = 1
+        self.invites = {}
+        self.writes = []
+        self.revoked = set()
+        self.binding = "binding"
+        self.apps = ["app"]
+        self.drop = None
+        self.failures = []
+        self.git = None
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, data=None):
+        body = json.dumps(data or {}).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        try:
+            self.route()
+        except Exception as error:
+            self.server.state.failures.append(error)
+            self.reply(500)
+
+    do_POST = do_GET
+
+    def route(self):
+        st = self.server.state
+        token = self.headers.get("X-Cell-Session")
+        user = next((x for x in USERS if session(x) == token), None)
+        if self.path == "/th/v1/info":
+            assert self.command == "GET" and token is None
+            return self.reply(200, dict(space="harness", workspace_id=WORKSPACE))
+        if self.path.startswith("/th/v1/"):
+            if user not in st.members or token in st.revoked:
+                return self.reply(403)
+            assert self.headers["X-Cell-Workspace"] == WORKSPACE
+            if self.path == "/th/v1/publishes" and st.members[user] == "viewer":
+                return self.reply(403)
+            assert st.git and st.git.handle(self, user)
+            return
+        assert self.path.startswith(AUTH) and self.command == "POST"
+        assert self.headers["Origin"] == ORIGIN
+        action = self.path[len(AUTH):]
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if action == "applications":
+            assert body == {} and token is None
+            apps = [dict(provider="google", entry="web", id=x, client_id="different")
+                    for x in st.apps]
+            return self.reply(200, dict(binding_id=st.binding, items=apps))
+        if not user or token in st.revoked:
+            return self.reply(401, dict(message="sensitive internal diagnostics"))
+        if action == "account":
+            return self.reply(200, dict(account=dict(id=user),
+                                        session=dict(account_id=user, application_id="app")))
+        if action == "revoke":
+            st.revoked.add(token)
+            return self.reply(200, dict(status="confirmed", revoked=True,
+                                        operation_id=body["operation_id"]))
+        assert action == "workspace" and body["workspace_id"] == WORKSPACE
+        self.workspace(st, user, body)
+
+    def workspace(self, st, user, body):
+        role = st.members.get(user)
+        action = body["action"]
+        if action == "get" and role:
+            return self.reply(200, dict(workspace_id=WORKSPACE, role=role,
+                                        status="active", version=st.version))
+        if action in ("preview", "accept"):
+            record = st.invites.get(body["secret"])
+            if not record or record["status"] != "pending":
+                return self.reply(409)
+            if action == "preview":
+                return self.reply(200, dict(workspace_id=WORKSPACE, workspace_name="Example",
+                                            invite_id=record["id"], role=record["role"],
+                                            expires_at=record["expires_at"], status="active"))
+            assert record["id"] == body["invite_id"] and not role
+            st.members[user] = record["role"]
+            record["status"] = "used"
+            return self.write_receipt(st, body)
+        if not role or (action != "members" and action != "leave" and role != "owner"):
+            return self.reply(403)
+        if action in ("members", "invite_history"):
+            if action == "members":
+                items = [dict(account_id=uid, display_name="same", role=r,
+                              workspace_id=WORKSPACE, joined_at="2026-08-19T00:00:00Z")
+                         for uid, r in sorted(st.members.items())]
+            else:
+                items = list(st.invites.values())
+            start, size = body["page_index"], body["page_size"]
+            assert 1 <= size <= 100
+            return self.reply(200, dict(items=items[start*size:(start+1)*size], page_index=start,
+                                        page_size=size, total_items=len(items),
+                                        total_pages=(len(items)+size-1)//size))
+        assert body["expected_version"] == st.version
+        if action == "invite":
+            secret = "i_" + uuid4().hex
+            invitation = dict(id=str(uuid4()), role=body["role"], status="pending",
+                              workspace_id=WORKSPACE, expires_at="2099-01-01T00:00:00Z")
+            st.invites[secret] = invitation
+            return self.write_receipt(st, body, invite=invitation, secret=secret)
+        if action == "revoke":
+            [item] = [v for v in st.invites.values() if v["id"] == body["invite_id"]]
+            item["status"] = "revoked"
+        elif action == "change":
+            st.members[body["account_id"]] = body["role"]
+        elif action in ("remove", "leave"):
+            del st.members[user if action == "leave" else body["account_id"]]
+        else:
+            raise AssertionError(action)
+        self.write_receipt(st, body)
+
+    def write_receipt(self, st, body, **fields):
+        operation = UUID(body["operation_id"])
+        assert operation not in st.writes
+        st.writes.append(operation)
+        st.version += 1
+        if body["action"] == st.drop:
+            st.drop = None
+            self.close_connection = True
+            return
+        self.reply(200, dict(workspace_id=WORKSPACE, version=st.version, **fields))
+
+
+class Member:
+    def __init__(self, name, base, home):
+        self.home = home / name
+        self.home.mkdir()
+        self.team = base + "/th/"
+        self.env = dict(PATH=os.environ["PATH"], HOME=str(self.home), TH_AUTO_UPDATE="0",
+                        TH_TEST_SESSION=session(name), TH_TEST_CELL_API=base,
+                        GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                        GIT_AUTHOR_NAME=name, GIT_COMMITTER_NAME=name,
+                        GIT_AUTHOR_EMAIL=name+"@example.org", GIT_COMMITTER_EMAIL=name+"@example.org",
+                        NO_PROXY="127.0.0.1")
+
+    def run(self, *args, code=0):
+        result = subprocess.run([TH, *args, "--json"], cwd=self.home, env=self.env,
+                                capture_output=True, stdin=subprocess.DEVNULL, timeout=20)
+        assert b"synthetic-" not in result.stdout + result.stderr
+        assert b"sensitive internal" not in result.stdout + result.stderr
+        value = json.loads(result.stdout)
+        assert result.returncode == code, (args[0], result.returncode, value.get("code"))
+        return value["data"] if code == 0 else value
+
+    def terminal(self, *args, replies=(), code=0):
+        # Give the child a private controlling tty without changing our own.
+        master, slave = pty.openpty()
+        attach = ("import fcntl,os,sys,termios;"
+                  "fcntl.ioctl(0,termios.TIOCSCTTY,0);os.execv(sys.argv[1],sys.argv[1:])")
+        child = subprocess.Popen([sys.executable, "-c", attach, TH, *args],
+                                 cwd=self.home, env=self.env, start_new_session=True,
+                                 stdin=slave, stdout=slave, stderr=slave)
+        os.close(slave)
+        pending = list(replies)
+        buf = bytearray()
+        deadline = time.monotonic() + 20
+        try:
+            while time.monotonic() < deadline:
+                if not select.select([master], [], [], 0.15)[0]:
+                    if child.poll() is not None:
+                        break
+                    continue
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if pending and buf.endswith(pending[0][0]):
+                    _, reply = pending.pop(0)
+                    os.write(master, (reply+"\n").encode())
+            assert child.wait(timeout=1) == code and not pending, (args[0], child.returncode)
+            return buf.decode()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            os.close(master)
+
+    def login(self, link, accept=None, code=0):
+        steps = [(b"known team): ", link), (b"[y/N] ", "y")]
+        if accept is not None:
+            steps.append((b"[y/N] ", accept))
+        output = self.terminal("login", replies=steps, code=code)
+        assert "join#" not in output and "synthetic-" not in output
+
+    def work(self, *args, code=0):
+        return self.run("--workspace", "work", *args, code=code)
+
+    def invite(self, role):
+        out = self.terminal("member", "invite", "--role", role)
+        [link] = [line for line in out.splitlines() if line.startswith(self.team+"join#")]
+        return link
+
+    def check_storage(self, secrets):
+        config = (self.home/".config/th/config.json").read_text()
+        assert "synthetic-" not in config and not any(secret in config for secret in secrets)
+
+
+def scenario(root, st, base):
+    st.git = GitFixture(root)
+    a, b = [Member(name, base, root) for name in USERS]
+    assert a.run("login", a.team, code=3)["code"] == "LOGIN_REQUIRED"
+    st.apps.append("second")
+    assert a.run("login", a.team, code=2)["code"] == "APPLICATION_REQUIRED"
+    assert a.run("login", a.team, "--application", "app", code=3)["code"] == "LOGIN_REQUIRED"
+    st.apps.pop()
+    a.login(a.team)
+    assert a.run("whoami")["role"] == "owner"
+    st.binding = "changed"
+    assert a.run("whoami", code=3)["code"] == "TEAM_BINDING_CHANGED"
+    st.binding = "binding"
+    assert a.run("member", "invite", code=2)["code"] == "PRIVATE_TERMINAL_REQUIRED"
+    assert not st.invites
+    st.drop = "invite"
+    a.terminal("member", "invite", code=5)
+    a.terminal("member", "invite", code=5)
+    [lost] = a.run("member", "invitations")["items"]
+    assert len(st.invites) == 1
+    a.run("member", "revoke", lost["id"], "--confirm", "wrong", code=2)
+    st.drop = "revoke"
+    a.run("member", "revoke", lost["id"], "--confirm", lost["id"])
+    assert not a.run("member", "invitations")["items"]
+    link = a.invite("viewer")
+    b.login(link, "n", 2)
+    assert "blair" not in st.members
+    st.drop = "accept"
+    b.login(link, "y")
+    assert b.run("whoami")["role"] == "viewer"
+    b.run("member", "role", "alex", "viewer", code=3)
+    a.run("member", "role", "same", "editor", code=2)
+    a.run("member", "role", "alex", "editor", code=3)
+    a.run("member", "leave", "--confirm", "alex", code=3)
+    for profile in (a, b):
+        profile.run("init", "work", "--team", "harness")
+    assert not b.work("status", "--for", "publish")["prerequisites_met"]
+    draft = b.home / "work/AGENTS.md"
+    draft.write_text("A private working draft.\n")
+    script = b.home / "work/.agents/skills/diagnose/SKILL.md"
+    script.parent.mkdir(parents=True)
+    text = "---\nname: diagnose\ndescription: Diagnose timeouts.\n---\n\n# Inspect the failing request\n"
+    script.write_text(text)
+    preview = b.work("publish", ".agents/skills/diagnose", "--dry-run", "-m", "Add diagnostics")
+    b.work("publish", "--confirm", preview["preview_id"], code=3)
+    assert st.git.sends == 0
+    # Force a real second Cell page during role verification after the write.
+    extras = {f"test-{i}": "viewer" for i in range(100)}
+    st.members.update(extras)
+    a.run("member", "role", "blair", "editor")
+    assert a.run("member", "list", "--limit", "1")["total_items"] == 102
+    for extra in extras:
+        del st.members[extra]
+    assert b.work("status", "--for", "publish")["prerequisites_met"]
+    receipt = b.work("publish", "--confirm", preview["preview_id"])
+    assert receipt["commit"] == st.git.git("rev-parse", "HEAD")
+    assert st.git.sends == 1 and draft.read_text() == "A private working draft.\n"
+    a.work("sync")
+    assert (a.home / "work/.agents/skills/diagnose/SKILL.md").read_text() == text
+    assert (a.home / "work/AGENTS.md").read_text() == "Use the team skills.\n"
+    assert a.work("skill", "show", "diagnose")
+    spare = a.invite("viewer")
+    b.login(spare)
+    assert b.run("whoami")["role"] == "editor" and len(a.run("member", "invitations")["items"]) == 1
+    first = a.run("member", "list", "--limit", "1")
+    second = a.run("member", "list", "--limit", "1", "--cursor", first["next_cursor"])
+    assert first["items"][0]["member_id"] != second["items"][0]["member_id"]
+    a.run("member", "remove", "blair", "--confirm", "blair")
+    assert b.run("whoami", code=3)["code"] == "ACCESS_DENIED"
+    b.work("sync", code=3)
+    assert draft.read_text() == "A private working draft.\n" and script.read_text() == text
+    b.login(spare, "y")
+    b.run("member", "leave", "--confirm", "blair")
+    assert "blair" not in st.members
+    assert a.run("logout")["remote_confirmed"]
+    assert a.run("whoami", code=3)["code"] == "LOGIN_REQUIRED"
+    for profile in (a, b):
+        profile.check_storage(st.invites)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as work, HTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.state = State()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            scenario(Path(work), server.state, f"http://127.0.0.1:{server.server_port}")
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+            if server.state.failures:
+                raise server.state.failures[0]
+
+
+if __name__ == "__main__":
+    main()

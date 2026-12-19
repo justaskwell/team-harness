@@ -1,0 +1,4 @@
+interface:
+  display_name: "th"
+  short_description: "Use Team Harness to manage and share agent skills"
+  default_prompt: "Use $th to inspect my Team Harness setup and explain what remains local."

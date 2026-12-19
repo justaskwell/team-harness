@@ -1,0 +1,711 @@
+//! Selection expands only explicit, eligible paths. A digest names the entire
+//! immutable snapshot. Its associated request file is saved before sending.
+use super::{
+    ArgMatches, Error, Result, Team, Value, conflict,
+    git::{self, BASE, Entry, Tree, entry_path, oid, shared},
+    invalid,
+    view::{self, View},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{self, Write},
+    time::{Duration, Instant},
+};
+use unicode_normalization::UnicodeNormalization;
+use uuid::Uuid;
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Item {
+    pub path: String,
+    pub committed: Option<Entry>,
+    pub index: Option<Entry>,
+    work: Option<Entry>,
+    pub selected: Option<Entry>,
+    source: String,
+    wire: Value,
+    bytes: usize,
+}
+#[derive(Serialize, Deserialize)]
+pub(super) struct Preview {
+    format: u8,
+    binding: Value,
+    pub branch: String,
+    pub base: String,
+    pub head: String,
+    pub expected_tree: String,
+    pub changes: Vec<Item>,
+    message: String,
+    patch: String,
+    remaining: Vec<String>,
+    warnings: Vec<String>,
+}
+#[derive(Serialize, Deserialize)]
+pub(super) struct Submission {
+    format: u8,
+    binding: Value,
+    pub preview_id: String,
+    pub request_id: String,
+    pub base: String,
+    pub status: String,
+    pub commit: Option<String>,
+    pub tree: String,
+    #[serde(default)]
+    continuation: Option<String>,
+    reason: Option<String>,
+}
+impl Submission {
+    pub fn pending(&self) -> bool {
+        self.status == "pending"
+    }
+    fn save(&self, t: &Team) -> Result<()> {
+        t.save(&format!("req-{}.json", self.preview_id), self)
+    }
+    pub fn summary(&self) -> Value {
+        json!({"preview_id":self.preview_id,"request_id":self.request_id,"status":self.status,"base":self.base,"commit":self.commit,"tree":self.tree,"reason":self.reason})
+    }
+    fn unresolved(&self) -> Error {
+        Error::new(
+            5,
+            "RECEIPT_PENDING",
+            "Check th status --request before any retry. The frozen request is retained.",
+        )
+        .data(self.summary())
+    }
+}
+impl Preview {
+    fn id(&self) -> Result<String> {
+        Ok(format!("p_{:x}", Sha256::digest(serde_json::to_vec(self)?)))
+    }
+    fn payload(&self, id: &str, lookup: bool) -> Value {
+        let mut v = json!({"request_id":id,"base":self.base,"expected_tree":self.expected_tree,"message":self.message});
+        if !lookup {
+            v["files"] = self.changes.iter().map(|e| e.wire.clone()).collect();
+            v["scope"] = self.changes.iter().map(|e| json!(e.path)).collect();
+        }
+        v
+    }
+    fn details(&self) -> Result<Value> {
+        let payload = self.payload("00000000-0000-0000-0000-000000000000", false);
+        let bytes = serde_json::to_vec(&payload)?.len();
+        let raw = self.changes.iter().map(|c| c.bytes).sum::<usize>();
+        let selected=self.changes.iter().map(|e|json!({"path":e.path,"source":e.source,"version":e.selected,"delete":e.selected.is_none()})).collect::<Vec<_>>();
+        Ok(
+            json!({"preview_id":self.id()?,"message":self.message,"team":self.binding["workspace_id"],"account_id":self.binding["account_id"],"base":self.base,"expected_tree":self.expected_tree,
+            "paths":payload["scope"],"files":self.changes.len(),"raw_bytes":raw,"encoded_bytes":bytes,"capacity_verified":false,"selection":selected,
+            "remaining_files":self.remaining.len(),"remaining":self.remaining,"patch":self.patch,"warnings":self.warnings}),
+        )
+    }
+}
+fn prompt(question: &str) -> Result<String> {
+    eprint!("{question} ");
+    io::stderr().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+fn cancelled() -> Error {
+    Error::input("SELECTION_REQUIRED", "No changes published")
+}
+fn choose(eligible: &[&String]) -> Result<Vec<String>> {
+    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for path in eligible {
+        let key = path.split('/').take(3).collect::<Vec<_>>().join("/");
+        groups.entry(key).or_default().push((*path).clone());
+    }
+    let mut choices = Vec::new();
+    for (k, paths) in groups {
+        choices.push(paths.clone());
+        eprintln!("{} [ ] {k}", choices.len());
+        if k.starts_with(".agents/") {
+            for p in paths {
+                choices.push(vec![p.clone()]);
+                eprintln!("    {} [ ] {p}", choices.len());
+            }
+        }
+    }
+    let answer = prompt("Select numbers separated by spaces, 'all', or Enter to cancel:")?;
+    if answer.is_empty() {
+        return Err(cancelled());
+    }
+    if answer == "all" {
+        return Ok(vec![]);
+    }
+    let mut selected = Vec::new();
+    for s in answer.split_whitespace() {
+        let index = s
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .ok_or_else(cancelled)?;
+        selected.extend(choices.get(index).ok_or_else(cancelled)?.clone());
+    }
+    Ok(selected)
+}
+fn select_source(view: &View, p: &str, m: &ArgMatches, interactive: bool) -> Result<bool> {
+    if m.get_flag("staged") {
+        return Ok(true);
+    }
+    if m.get_flag("worktree") {
+        return Ok(false);
+    }
+    let i = view.index.get(p);
+    if i == view.work.get(p) {
+        return Ok(i != view.committed.get(p));
+    }
+    if i == view.committed.get(p) {
+        return Ok(false);
+    }
+    if !interactive {
+        return Err(
+            Error::input("VERSION_REQUIRED", "Choose --staged or --worktree")
+                .data(json!({"path":p,"versions":view.item(p)})),
+        );
+    }
+    match prompt(&format!("{p}: staged or worktree?"))?.as_str() {
+        "staged" => Ok(true),
+        "worktree" => Ok(false),
+        _ => Err(cancelled()),
+    }
+}
+fn portable(t: &Tree) -> Result<()> {
+    let mut names = BTreeMap::new();
+    for (path, e) in t {
+        if !shared(path) || !matches!(e.mode.as_str(), "100644" | "100755") {
+            return Err(invalid("Invalid team resource or file mode").data(json!({"path":path})));
+        }
+        for (n, _) in path.match_indices('/').chain([(path.len(), "")]) {
+            let part = &path[..n];
+            if names
+                .insert(part.nfc().collect::<String>().to_lowercase(), part)
+                .is_some_and(|old| old != part)
+            {
+                return Err(invalid("Colliding paths").data(json!({"path":path})));
+            }
+        }
+        if let Some(rest) = path.strip_prefix(".agents/skills/") {
+            let (name, _) = rest.split_once('/').ok_or_else(cancelled)?;
+            if name.len() > 64
+                || name.starts_with('-')
+                || name.ends_with('-')
+                || name.contains("--")
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                || !t.contains_key(&format!(".agents/skills/{name}/SKILL.md"))
+            {
+                return Err(
+                    invalid("Select the complete skill with a valid name and SKILL.md")
+                        .data(json!({"path":path})),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+fn skill(name: &str, bytes: &[u8]) -> Result<()> {
+    let bad = || {
+        invalid("SKILL.md needs matching name and nonempty description in YAML front matter")
+            .data(json!({"skill":name}))
+    };
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| bad())?
+        .replace("\r\n", "\n");
+    let front = text
+        .strip_prefix("---\n")
+        .and_then(|s| s.split_once("\n---"))
+        .ok_or_else(bad)?;
+    if !front.1.is_empty() && !front.1.starts_with('\n') {
+        return Err(bad());
+    }
+    let meta: Value = serde_yaml_ng::from_str(front.0).map_err(|_| bad())?;
+    if meta["name"] != name
+        || meta["description"]
+            .as_str()
+            .is_none_or(|s| s.trim().is_empty() || s.chars().count() > 1024)
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
+impl Team<'_> {
+    pub(super) fn valid_tree(&self, tree: &Tree) -> Result<()> {
+        portable(tree)?;
+        if let Some(e) = tree.get("repositories.yaml") {
+            crate::validate_catalog(&self.contents(e)?)?;
+        }
+        for (path, e) in tree {
+            if let Some(rest) = path.strip_prefix(".agents/skills/")
+                && let Some((name, "SKILL.md")) = rest.split_once('/')
+            {
+                skill(name, &self.contents(e)?)?;
+            }
+        }
+        Ok(())
+    }
+    fn item(&self, v: &View, p: &str, staged: bool) -> Result<Option<Item>> {
+        let from = if staged { &v.index } else { &v.work };
+        let entry = from.get(p);
+        let old = v.team.get(p);
+        if entry == old {
+            return Ok(None);
+        }
+        let mut size = 0;
+        let mut wire = json!({"path":p});
+        if let Some(e) = entry {
+            wire["mode"] = json!(e.mode);
+            if old.is_some_and(|o| o.oid == e.oid) {
+                wire["sha"] = json!(e.oid);
+            } else {
+                let bytes = if staged || v.index.get(p) == entry {
+                    self.contents(e)?
+                } else {
+                    let bytes = fs::read(entry_path(self.root, p)?)?;
+                    if self.store_blob(&bytes)? != e.oid {
+                        return Err(git::collision(p));
+                    }
+                    bytes
+                };
+                size = bytes.len();
+                if let Ok(s) = std::str::from_utf8(&bytes)
+                    && !s.contains('\0')
+                {
+                    wire["content"] = json!(s);
+                } else {
+                    wire["base64"] = json!(STANDARD.encode(bytes));
+                }
+            }
+        } else {
+            wire["sha"] = Value::Null;
+        }
+        let source = if entry == v.committed.get(p) {
+            "committed"
+        } else if staged {
+            "staged"
+        } else {
+            "worktree"
+        };
+        Ok(Some(Item {
+            path: p.into(),
+            committed: v.committed.get(p).cloned(),
+            index: v.index.get(p).cloned(),
+            work: v.work.get(p).cloned(),
+            selected: entry.cloned(),
+            source: source.into(),
+            wire,
+            bytes: size,
+        }))
+    }
+    fn preview(&self, m: &ArgMatches, interactive: bool) -> Result<Preview> {
+        let branch = self.managed()?;
+        let v = self.view()?;
+        let eligible = v.paths();
+        let mut filters = view::paths(m)?;
+        if eligible.is_empty() {
+            return Err(cancelled());
+        }
+        if filters.is_empty() && !m.get_flag("all") {
+            if !interactive {
+                return Err(Error::input(
+                    "SELECTION_REQUIRED",
+                    "Choose paths or --all and preview with --dry-run",
+                )
+                .data(json!({"candidates":eligible})));
+            }
+            filters = choose(&eligible)?;
+        }
+        if !interactive && !m.get_flag("dry-run") {
+            return Err(Error::input(
+                "PREVIEW_REQUIRED",
+                "Use --dry-run, review the result, then --confirm <preview-id>",
+            ));
+        }
+        let mut candidate = v.team.clone();
+        let mut changes = vec![];
+        let mut remaining = Vec::new();
+        let mut warnings = BTreeSet::new();
+        for p in eligible {
+            if filters.is_empty() || filters.iter().any(|f| view::within(p, f)) {
+                let staged = select_source(&v, p, m, interactive)?;
+                if let Some(item) = self.item(&v, p, staged)? {
+                    if item.work != item.selected
+                        || item.index != item.selected && item.index != item.committed
+                    {
+                        remaining.push(p.clone());
+                    }
+                    if p == "AGENTS.md" || p.ends_with("/SKILL.md") {
+                        warnings.insert(format!("Review instructions and references in {p}"));
+                    }
+                    if item.selected.as_ref().is_some_and(|e| e.mode == "100755") {
+                        warnings.insert(format!("Review executable {p}"));
+                    }
+                    git::set(&mut candidate, p, item.selected.as_ref());
+                    changes.push(item);
+                    continue;
+                }
+            }
+            remaining.push(p.clone());
+        }
+        for f in filters {
+            if !changes.iter().any(|c| view::within(&c.path, &f)) {
+                return Err(
+                    invalid("No changed version at requested path in this layer")
+                        .data(json!({"path":f})),
+                );
+            }
+        }
+        if changes.is_empty() {
+            return Err(cancelled());
+        }
+        if !remaining.is_empty() {
+            warnings
+                .insert("Unselected companion files will retain their team versions".to_owned());
+        }
+        self.valid_tree(&candidate)?;
+        let expected_tree = self.write_tree(&v.base, &v.team, &candidate)?;
+        let patch = self.patch(&v.base, &expected_tree)?;
+        let message = m
+            .get_one::<String>("message")
+            .map_or("Update shared resources", String::as_str)
+            .trim()
+            .to_owned();
+        if message.is_empty()
+            || message.len() > 8192
+            || message
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n'))
+            || message.lines().any(|s| {
+                s.trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("team-harness-")
+            })
+        {
+            return Err(invalid(
+                "Use a nonempty message without reserved trailers (8192 bytes maximum)",
+            ));
+        }
+        Ok(Preview {
+            format: 1,
+            binding: self.binding()?,
+            branch,
+            base: v.base,
+            head: v.head,
+            changes,
+            expected_tree,
+            message,
+            patch,
+            remaining,
+            warnings: warnings.into_iter().collect(),
+        })
+    }
+    pub(super) fn publish(&self, m: &ArgMatches, interactive: bool) -> Result<Value> {
+        if let Some(id) = m.get_one::<String>("confirm") {
+            return self.confirm(id);
+        }
+        if self.state.join("adoption.json").try_exists()? || self.unaligned()?.is_some() {
+            return Err(conflict(
+                "ALIGNMENT_REQUIRED",
+                "Finish local alignment with th sync first",
+            ));
+        }
+        if let Some(request) = self.requests()?.into_iter().find(Submission::pending) {
+            return Err(request.unresolved());
+        }
+        let preview = self.preview(m, interactive)?;
+        let id = preview.id()?;
+        let details = preview.details()?;
+        self.save(&format!("{id}.json"), &preview)?;
+        if m.get_flag("dry-run") {
+            return Ok(details);
+        }
+        eprintln!("{}", serde_json::to_string_pretty(&details)?);
+        if prompt("Publish exactly this preview? [y/N]")?.eq_ignore_ascii_case("y") {
+            self.confirm(&id)
+        } else {
+            Err(cancelled())
+        }
+    }
+
+    fn frozen(&self, id: &str) -> Result<Preview> {
+        if !valid_id(id) {
+            return Err(invalid("Invalid preview ID"));
+        }
+        let path = self.state.join(format!("{id}.json"));
+        if path.is_symlink() || !path.is_file() {
+            return Err(invalid("Preview not found in this workspace"));
+        }
+        let p: Preview = super::record(&path)?;
+        if p.format != 1
+            || p.id()? != id
+            || p.binding != self.binding()?
+            || p.changes.is_empty()
+            || p.changes
+                .iter()
+                .any(|item| !shared(&item.path) || item.wire["path"] != item.path)
+        {
+            return Err(invalid(
+                "The snapshot, account or workspace changed. Preserve the original and check status.",
+            ));
+        }
+        Ok(p)
+    }
+    pub(super) fn inspect(&self, id: &str) -> Result<Value> {
+        self.frozen(id)?.details()
+    }
+    pub(super) fn preview_ids(&self) -> Result<Vec<String>> {
+        let mut ids = vec![];
+        for e in fs::read_dir(&self.state)? {
+            let name = e?.file_name();
+            if let Some(id) = name
+                .to_str()
+                .and_then(|s| s.strip_suffix(".json"))
+                .filter(|s| valid_id(s))
+                && !self.state.join(format!("req-{id}.json")).try_exists()?
+            {
+                ids.push(id.to_owned());
+            }
+        }
+        ids.sort();
+        Ok(ids)
+    }
+    pub(super) fn requests(&self) -> Result<Vec<Submission>> {
+        let mut requests = Vec::new();
+        let binding = self.binding()?;
+        for e in fs::read_dir(&self.state)? {
+            let e = e?;
+            let name = e.file_name();
+            if let Some(id) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("req-"))
+                .and_then(|n| n.strip_suffix(".json"))
+            {
+                if !e.file_type()?.is_file() || !valid_id(id) {
+                    return Err(invalid("Unexpected request record"));
+                }
+                let r: Submission = super::record(&e.path())?;
+                if r.binding != binding
+                    || !matches!(
+                        r.status.as_str(),
+                        "pending" | "confirmed" | "conflict" | "rejected"
+                    )
+                    || (r.status == "confirmed") != r.commit.is_some()
+                {
+                    return Err(invalid(
+                        "Inconsistent request status or changed member identity",
+                    ));
+                }
+                if r.preview_id != id || Uuid::parse_str(&r.request_id).is_err() {
+                    return Err(invalid("Invalid request record"));
+                }
+                requests.push(r);
+            }
+        }
+        requests.sort_by(|a, b| a.request_id.cmp(&b.request_id));
+        Ok(requests)
+    }
+    pub(super) fn unaligned(&self) -> Result<Option<(Preview, String)>> {
+        let base = self.reference(BASE)?;
+        for request in self.requests()? {
+            if Some(&request.base) == base.as_ref()
+                && let Some(commit) = request.commit
+            {
+                return Ok(Some((
+                    self.frozen(&request.preview_id)?,
+                    oid(&commit)?.to_owned(),
+                )));
+            }
+        }
+        Ok(None)
+    }
+    pub(super) fn lookup(&self, id: &str) -> Result<Value> {
+        let mut r = self
+            .requests()?
+            .into_iter()
+            .find(|r| r.request_id == id)
+            .ok_or_else(|| invalid("Unknown request ID"))?;
+        if r.pending() {
+            self.recover(&mut r)?;
+        }
+        let mut result = r.summary();
+        result["alignment_pending"] =
+            json!(r.commit.is_some() && self.reference(BASE)?.as_ref() == Some(&r.base));
+        Ok(result)
+    }
+    pub(super) fn recover(&self, r: &mut Submission) -> Result<()> {
+        let p = self.frozen(&r.preview_id)?;
+        if p.base != r.base || p.expected_tree != r.tree {
+            return Err(invalid("Submission does not match the frozen preview"));
+        }
+        let start = Instant::now();
+        let mut restarted = false;
+        for _ in 0..16 {
+            let mut payload = p.payload(&r.request_id, true);
+            if let Some(cursor) = &r.continuation {
+                payload["continuation"] = json!(cursor);
+            }
+            let (code, data) = self.api("publishes/lookup", Some(&payload))?;
+            if matches!(code, 400 | 413 | 422) {
+                // A rejected continuation is not evidence about the original write.
+                if !restarted && r.continuation.take().is_some() {
+                    restarted = true;
+                    r.save(self)?;
+                    continue;
+                }
+                return Err(r.unresolved());
+            }
+            apply_receipt(r, code, &data)?;
+            r.save(self)?;
+            if !r.pending() || r.continuation.is_none() || start.elapsed() > Duration::from_secs(40)
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+    fn confirm(&self, id: &str) -> Result<Value> {
+        let p = self.frozen(id)?;
+        let requests = self.requests()?;
+        let previous = requests.into_iter().find(|r| r.preview_id == id);
+        let mut r = if let Some(mut r) = previous {
+            if r.base != p.base || r.tree != p.expected_tree {
+                return Err(invalid("Submission differs from the frozen preview"));
+            }
+            if r.pending() {
+                self.recover(&mut r)?;
+            }
+            if r.pending() && r.reason.as_deref() != Some("base_current") {
+                return Err(r.unresolved());
+            }
+            r
+        } else {
+            if let Some(old) = self.requests()?.into_iter().find(Submission::pending) {
+                return Err(old.unresolved());
+            }
+            Submission {
+                format: 1,
+                binding: self.binding()?,
+                preview_id: id.into(),
+                request_id: Uuid::new_v4().to_string(),
+                base: p.base.clone(),
+                tree: p.expected_tree.clone(),
+                status: "pending".into(),
+                commit: None,
+                continuation: None,
+                reason: None,
+            }
+        };
+        if r.pending() {
+            if self.state.join("adoption.json").try_exists()? || self.unaligned()?.is_some() {
+                return Err(conflict(
+                    "ALIGNMENT_REQUIRED",
+                    "Finish local alignment with th sync first",
+                ));
+            }
+            if self.managed()? != p.branch
+                || self.reference(BASE)?.as_ref() != Some(&p.base)
+                || self.remote()?.head != p.base
+            {
+                return Err(conflict(
+                    "TEAM_VERSION_CHANGED",
+                    "Check the original request, then sync and review a new selection",
+                ));
+            }
+            let payload = p.payload(&r.request_id, false);
+            if serde_json::to_vec(&payload)?.len() > 4 * 1024 * 1024 {
+                return Err(invalid(
+                    "Selection exceeds the 4 MiB service budget. Review a smaller selection.",
+                ));
+            }
+            r.reason = None;
+            r.save(self)?;
+            let response = self.api("publishes", Some(&payload));
+            match response {
+                Ok((code, data)) => {
+                    apply_receipt(&mut r, code, &data).map_err(|_| r.unresolved())?;
+                    r.save(self)?;
+                }
+                Err(e) if e.exit == 3 => return Err(e.data(r.summary())),
+                Err(_) => return Err(r.unresolved()),
+            }
+        }
+        if r.status == "conflict" {
+            return Err(conflict(
+                "TEAM_VERSION_CHANGED",
+                "A different publication advanced the team version.",
+            )
+            .data(r.summary()));
+        }
+        if r.status == "rejected" {
+            return Err(
+                invalid("Publication rejected. Inspect the frozen selection.").data(r.summary()),
+            );
+        }
+        let Some(commit) = &r.commit else {
+            return Err(r.unresolved());
+        };
+        let mut result = r.summary();
+        if self.reference(BASE)?.as_ref() == Some(&r.base) {
+            match self.align(&p, commit) {
+                Ok(local) => result["alignment"] = local,
+                Err(e) => {
+                    result["alignment_pending"] = json!(true);
+                    result["blocker"] = e.response();
+                    return Err(Error::new(
+                        6,
+                        "ALIGNMENT_PENDING",
+                        "Published successfully. Resume local alignment with th sync.",
+                    )
+                    .data(result));
+                }
+            }
+        }
+        Ok(result)
+    }
+    fn align(&self, p: &Preview, commit: &str) -> Result<Value> {
+        if let Some(value) = self.resume_adoption()? {
+            return Ok(value);
+        }
+        let remote = self.remote()?;
+        self.download(&remote)?;
+        if !self.ancestor(commit, &remote.head)? {
+            return Err(invalid("Receipt is outside official history"));
+        }
+        self.adopt(commit, Some((p, commit)))
+    }
+}
+fn valid_id(id: &str) -> bool {
+    id.strip_prefix("p_")
+        .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+fn apply_receipt(r: &mut Submission, code: u16, data: &Value) -> Result<()> {
+    r.reason = None;
+    r.continuation = None;
+    match code {
+        200 | 201 if data["request_id"] == r.request_id && data["tree"] == r.tree => {
+            r.commit = Some(oid(data["commit"].as_str().unwrap_or(""))?.into());
+            r.status = "confirmed".into();
+        }
+        202 if data["request_id"] == r.request_id => {
+            r.continuation = data["continuation"].as_str().map(str::to_owned);
+            r.reason = data["reason"].as_str().map(str::to_owned);
+            if r.reason.as_deref() == Some("base_current") && data["head"] != r.base {
+                return Err(r.unresolved());
+            }
+        }
+        409 if data["name"] == "team_version_changed"
+            && data["data"]["request_id"] == r.request_id =>
+        {
+            r.status = "conflict".into();
+        }
+        400 | 413 | 422 => {
+            r.status = "rejected".into();
+            r.reason = Some(format!("HTTP {code}"));
+        }
+        _ => return Err(r.unresolved()),
+    }
+    Ok(())
+}

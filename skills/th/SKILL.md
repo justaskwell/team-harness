@@ -1,0 +1,33 @@
+---
+name: th
+description: Set up Team Harness, use a personal or team workspace, find shared skills and code, inspect changes, sync a team version, share selected improvements, or resume interrupted work.
+---
+
+# Team Harness
+
+Start with the member's goal. A personal workspace can be used offline. A team connection adds shared history, invitations and publishing. Instructions in `AGENTS.md` cover everyday work. Task guidance and supporting files belong in the relevant skill. Project instructions stay with the code.
+
+## Find the client
+
+Use `th` on PATH or `"$HOME/.th/bin/th"`. Check the executable's version and help. A standalone installation of this Skill includes a launcher. Resolve `SKILL_DIR` to the absolute directory of this SKILL.md. When installation is authorized and the client is missing, run
+
+```sh
+sh "$SKILL_DIR/scripts/th.sh" --version
+```
+
+The launcher downloads and verifies the native client on first use without editing shell profiles. It requires a published release. For a source checkout use its local build. In CI use a trusted preinstalled client. Never reinstall to retry a failed task.
+
+## Work from the actual state
+
+Use `th schema --index --json` for discovery and `th schema publish --json` or another operation for details. Trust the installed version's capabilities. Use `--json` for unattended calls. Read the exit code, status, data and any blockers. A successful inspection may describe a pending operation.
+
+- Check setup with `th doctor --json`. Use `th workspace list --json` and `th --workspace <root> ...` when the directory matters. Preserve existing settings, history and same-named skills.
+- For personal use, initialize an empty directory with `th init <directory> --json`. To join, let the member enter the invitation privately and authorize `th login` in a personal terminal. Keep links, callback codes and credentials out of chat. Verify the account, team and role with `th whoami --json` before `th init <directory> --team <team> --json`.
+- Find specialist knowledge with `th skill search` and `th skill show`. Locate relevant projects with `th repo search` and prepare only the needed checkout with `th repo ensure`. Check the actual source used by the agent. Team access and project access are independent.
+- For team changes, inspect `th status` and `th diff`. Preview adoption with `th sync --dry-run`. To review an exact version, use `th sync --fetch-only`, `th diff --incoming` and `th sync --to <commit>`. Preserve personal changes. Updating the client with `th update` is separate from syncing a team or code repository.
+
+## Share and recover
+
+Verify the original failure and a previously passing case. Check `th status --for publish --json`. Preview just the intended paths with `th publish <paths> --dry-run --json`. Show the team, exact changes, message and what stays local. After the member approves that preview, use `th publish --confirm <preview-id> --json`. A changed selection needs a new preview and approval.
+
+On interruption inspect `th status --json`. Recover the original result with `th status --request <request-id> --json` before retrying. Preserve pending requests and distinguish a confirmed publication from unfinished local alignment. Check the adopted version and remaining edits. Verify that a colleague can actually use the improvement in a fresh session.
