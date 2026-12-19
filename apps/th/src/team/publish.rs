@@ -402,10 +402,7 @@ impl Team<'_> {
             warnings: warnings.into_iter().collect(),
         })
     }
-    pub(super) fn publish(&self, m: &ArgMatches, interactive: bool) -> Result<Value> {
-        if let Some(id) = m.get_one::<String>("confirm") {
-            return self.confirm(id);
-        }
+    pub(super) fn ready_to_preview(&self) -> Result<()> {
         if self.state.join("adoption.json").try_exists()? || self.unaligned()?.is_some() {
             return Err(conflict(
                 "ALIGNMENT_REQUIRED",
@@ -415,6 +412,13 @@ impl Team<'_> {
         if let Some(request) = self.requests()?.into_iter().find(Submission::pending) {
             return Err(request.unresolved());
         }
+        Ok(())
+    }
+    pub(super) fn publish(&self, m: &ArgMatches, interactive: bool) -> Result<Value> {
+        if let Some(id) = m.get_one::<String>("confirm") {
+            return self.confirm(id);
+        }
+        self.ready_to_preview()?;
         let preview = self.preview(m, interactive)?;
         let id = preview.id()?;
         let details = preview.details()?;
@@ -566,11 +570,15 @@ impl Team<'_> {
         }
         Ok(())
     }
-    fn confirm(&self, id: &str) -> Result<Value> {
-        let p = self.frozen(id)?;
+    fn prepare_submission(&self, id: &str, p: &Preview) -> Result<(Submission, bool)> {
         let requests = self.requests()?;
         let previous = requests.into_iter().find(|r| r.preview_id == id);
-        let mut r = if let Some(mut r) = previous {
+        // A definitive access rejection is safe to reconsider after the member
+        // gains permission. An earlier unknown outcome still requires lookup.
+        let previous = previous
+            .filter(|r| r.status != "rejected" || r.reason.as_deref() != Some("access_denied"));
+        let first_attempt = previous.is_none();
+        let r = if let Some(mut r) = previous {
             if r.base != p.base || r.tree != p.expected_tree {
                 return Err(invalid("Submission differs from the frozen preview"));
             }
@@ -598,6 +606,12 @@ impl Team<'_> {
                 reason: None,
             }
         };
+        Ok((r, first_attempt))
+    }
+
+    fn confirm(&self, id: &str) -> Result<Value> {
+        let p = self.frozen(id)?;
+        let (mut r, first_attempt) = self.prepare_submission(id, &p)?;
         if r.pending() {
             if self.state.join("adoption.json").try_exists()? || self.unaligned()?.is_some() {
                 return Err(conflict(
@@ -628,7 +642,14 @@ impl Team<'_> {
                     apply_receipt(&mut r, code, &data).map_err(|_| r.unresolved())?;
                     r.save(self)?;
                 }
-                Err(e) if e.exit == 3 => return Err(e.data(r.summary())),
+                Err(e) if e.exit == 3 => {
+                    if first_attempt {
+                        r.status = "rejected".into();
+                        r.reason = Some("access_denied".into());
+                        r.save(self)?;
+                    }
+                    return Err(e.data(r.summary()));
+                }
                 Err(_) => return Err(r.unresolved()),
             }
         }

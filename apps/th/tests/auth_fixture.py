@@ -30,6 +30,8 @@ class State:
     def __init__(self):
         self.members = {"alex": "owner"}
         self.version = 1
+        self.directory_only = False
+        self.drop_account = False
         self.invites = {}
         self.writes = []
         self.revoked = set()
@@ -88,12 +90,27 @@ class Handler(BaseHTTPRequestHandler):
         if not user or token in st.revoked:
             return self.reply(401, dict(message="sensitive internal diagnostics"))
         if action == "account":
+            if st.drop_account:
+                st.drop_account = False
+                self.close_connection = True
+                return
             return self.reply(200, dict(account=dict(id=user),
-                                        session=dict(account_id=user, application_id="app")))
+                                        session=dict(account_id=user, identity_id=user, application_id="app"),
+                                        identities=[dict(id=user,provider="google",email=user+"@example.org",verified_at="today")]))
         if action == "revoke":
             st.revoked.add(token)
             return self.reply(200, dict(status="confirmed", revoked=True,
                                         operation_id=body["operation_id"]))
+        if action == "workspace" and st.directory_only:
+            if body["action"] == "get":
+                return self.reply(400, dict(name="INVALID_WORKSPACE_COMMAND"))
+            assert body["action"] == "list" and "workspace_id" not in body
+            rows = [dict(workspace_id=f"other-{n}", role="owner") for n in range(100)]
+            if user in st.members:
+                rows.append(dict(workspace_id=WORKSPACE, role=st.members[user], version=st.version, status="active"))
+            i = body["page_index"]
+            return self.reply(200,dict(items=rows[100*i:100*(i+1)],page_index=i,page_size=100,
+                                       total_items=len(rows),total_pages=(len(rows)+99)//100))
         assert action == "workspace" and body["workspace_id"] == WORKSPACE
         self.workspace(st, user, body)
 
@@ -224,6 +241,8 @@ class Member:
             steps.append((b"[y/N] ", accept))
         output = self.terminal("login", replies=steps, code=code)
         assert "join#" not in output and "synthetic-" not in output
+        if accept is not None:
+            assert "with blair@example.org?" in output
 
     def work(self, *args, code=0):
         return self.run("--workspace", "work", *args, code=code)
@@ -248,6 +267,14 @@ def scenario(root, st, base):
     st.apps.pop()
     a.login(a.team)
     assert a.run("whoami")["role"] == "owner"
+    st.drop_account = True
+    assert a.run("whoami")["verified"] and not st.drop_account
+    st.directory_only = True
+    assert a.run("whoami")["role"] == "owner"
+    st.members.clear()
+    assert a.run("whoami", code=3)["code"] == "ACCESS_DENIED"
+    st.members["alex"] = "owner"
+    st.directory_only = False
     st.binding = "changed"
     assert a.run("whoami", code=3)["code"] == "TEAM_BINDING_CHANGED"
     st.binding = "binding"
@@ -282,7 +309,8 @@ def scenario(root, st, base):
     text = "---\nname: diagnose\ndescription: Diagnose timeouts.\n---\n\n# Inspect the failing request\n"
     script.write_text(text)
     preview = b.work("publish", ".agents/skills/diagnose", "--dry-run", "-m", "Add diagnostics")
-    b.work("publish", "--confirm", preview["preview_id"], code=3)
+    denial=b.work("publish", "--confirm", preview["preview_id"], code=3)
+    assert denial["data"]["status"] == "rejected"
     assert st.git.sends == 0
     # Force a real second Cell page during role verification after the write.
     extras = {f"test-{i}": "viewer" for i in range(100)}

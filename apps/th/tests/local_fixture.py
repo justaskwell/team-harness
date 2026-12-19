@@ -28,6 +28,7 @@ def th(*args, **kwargs):
 
 def local():
     root = home / "personal"
+    assert th("status", "--for", "update")["blockers"][0]["code"] == "UNMANAGED_INSTALL"
     first = th("init", root)
     assert first["mode"] == "personal" and first["created"] and not (root / "rules").exists()
     assert th("init", root)["local_id"] == first["local_id"]

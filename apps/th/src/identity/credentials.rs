@@ -27,7 +27,7 @@ fn unavailable() -> Error {
     Error::new(
         3,
         "CREDENTIAL_STORE_UNAVAILABLE",
-        "Unlock your OS credential store. On Linux, check secret-tool and a running Secret Service.",
+        "On macOS, run th whoami in a private terminal to review Keychain access. On Linux, check secret-tool and a running Secret Service.",
     )
 }
 
@@ -43,10 +43,13 @@ pub(super) fn fixture() -> Result<String> {
 }
 
 pub(super) fn read(c: &Value) -> Result<String> {
+    read_session(c, false)
+}
+pub(super) fn read_session(c: &Value, interactive: bool) -> Result<String> {
     if Target::pinned(c)?.local {
         return fixture();
     }
-    let token = vault::read(&key(c)?)?;
+    let token = vault::read(&key(c)?, interactive)?;
     if token
         .split_once('.')
         .is_some_and(|(bid, t)| c["binding_id"] == bid && super::transport::valid_secret(t))
@@ -78,8 +81,12 @@ mod vault {
 
     const NOT_FOUND: i32 = -25300;
 
-    pub(super) fn read(id: &str) -> Result<String> {
-        let _lock = SecKeychain::disable_user_interaction().map_err(|_| unavailable())?;
+    pub(super) fn read(id: &str, interactive: bool) -> Result<String> {
+        let _lock = if interactive {
+            None
+        } else {
+            Some(SecKeychain::disable_user_interaction().map_err(|_| unavailable())?)
+        };
         let bytes = passwords::get_generic_password(SERVICE, id).map_err(|err| {
             if err.code() == NOT_FOUND {
                 login_required()
@@ -159,7 +166,7 @@ mod vault {
             .read_to_string(&mut out)?;
         Ok(Some(out.trim().to_owned()))
     }
-    pub(super) fn read(id: &str) -> Result<String> {
+    pub(super) fn read(id: &str, _interactive: bool) -> Result<String> {
         execute("lookup", id, None)?.ok_or_else(login_required)
     }
     pub(super) fn store(id: &str, token: &str) -> Result<()> {

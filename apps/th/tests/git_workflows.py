@@ -173,6 +173,10 @@ def flows(base, server, fixture):
     staged = a.preview("--staged","README.md")
     fixture.lose_response = True
     pending = a.confirm(staged,exit_code=5)
+    readiness = a.th("status","--for","publish")
+    assert not readiness["prerequisites_met"]
+    assert readiness["blockers"][0]["request_id"] == pending["request_id"]
+    assert fixture.sends == 2
     request = state / ("req-" + staged + ".json")
     request_data = json.loads(request.read_bytes())
     request.write_text(json.dumps({**request_data, "format": 999}))
@@ -185,6 +189,7 @@ def flows(base, server, fixture):
     b.confirm(b.preview(".gitignore"))
     recovered = a.th("status","--request",pending["request_id"])
     assert recovered["status"] == "confirmed"
+    assert a.th("status","--for","publish")["blockers"][0]["code"] == "ALIGNMENT_REQUIRED"
     a.th("sync")
     assert a.git("show",":README.md") == "Staged edit"
     assert readme.read_text() == "Unstaged edit\n"

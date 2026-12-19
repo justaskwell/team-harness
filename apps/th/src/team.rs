@@ -41,6 +41,17 @@ fn conflict(code: &str, msg: &str) -> Error {
     Error::new(4, code, msg)
 }
 
+pub fn publication_blocker(w: &crate::workspace::Workspace) -> Result<()> {
+    let _lock = w.locked()?;
+    let connection = w.team()?;
+    Team {
+        root: &w.root,
+        connection: &connection,
+        state: w.root.join(crate::workspace::STATE),
+    }
+    .ready_to_preview()
+}
+
 pub fn run(
     op: &str,
     m: &ArgMatches,

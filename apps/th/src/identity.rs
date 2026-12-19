@@ -18,6 +18,16 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(invalid)
 }
 
+fn stage(name: &'static str) -> impl FnOnce(Error) -> Error {
+    move |mut err| {
+        err.message = format!("{name} failed. {}", err.message);
+        if err.data.is_null() || err.data.is_object() {
+            err.data["stage"] = json!(name);
+        }
+        err
+    }
+}
+
 fn invalid() -> Error {
     Error::new(
         1,
@@ -64,7 +74,10 @@ struct Account {
 
 impl Account {
     fn load(c: &Value) -> Result<Self> {
-        let token = credentials::read(c)?;
+        Self::with_store(c, false)
+    }
+    fn with_store(c: &Value, interactive: bool) -> Result<Self> {
+        let token = credentials::read_session(c, interactive)?;
         let api = Api::verify(c)?;
         if c["account_id"] != api.account(&token)? {
             return Err(invalid());
@@ -104,6 +117,7 @@ pub fn run(
     let c = connection.ok_or_else(login_required)?;
     match op {
         "logout" => logout(c),
+        "whoami" if interactive => Account::with_store(c, true).map(|a| summary(c, &a.workspace)),
         "whoami" => verified(c),
         _ => members::run(op, m, c, &Account::load(c)?, interactive),
     }
@@ -186,22 +200,41 @@ fn login(m: &ArgMatches, interactive: bool) -> Result<Value> {
     let token = if target.local {
         credentials::fixture()?
     } else {
-        login::sign_in(&api)?
+        login::sign_in(&api).map_err(stage("Google sign-in"))?
     };
-    let account = api.account(&token)?;
-    let workspace = match api.membership(&token) {
+    let profile = api.profile(&token).map_err(stage("Account verification"))?;
+    let account = field(&profile["account"], "id")?;
+    let workspace = match api
+        .membership(&token)
+        .map_err(stage("Membership verification"))
+    {
         Ok(existing) => existing,
         Err(e) if e.code == "ACCESS_DENIED" && target.invitation.is_some() => accept(
             &api,
             &token,
             target.invitation.as_deref().ok_or_else(invalid)?,
+            google_email(&profile)?,
         )?,
         Err(e) => return Err(e),
     };
-    register(&target, &api, &token, &account, &workspace)
+    register(&target, &api, &token, account, &workspace).map_err(stage("Saving the connection"))
 }
 
-fn accept(api: &Api, token: &str, secret: &str) -> Result<Value> {
+// The member should see which Google identity will gain access before
+// consuming a one-use invitation. Keep the address out of logs and JSON.
+fn google_email(profile: &Value) -> Result<&str> {
+    let id = field(&profile["session"], "identity_id")?;
+    let identity = profile["identities"]
+        .as_array()
+        .and_then(|all| {
+            all.iter().find(|item| {
+                item["id"] == id && item["provider"] == "google" && item["verified_at"].is_string()
+            })
+        })
+        .ok_or_else(invalid)?;
+    field(identity, "email")
+}
+fn accept(api: &Api, token: &str, secret: &str, email: &str) -> Result<Value> {
     // Cell requires an application session even for the invitation preview.
     let preview = api.team(
         token,
@@ -219,7 +252,7 @@ fn accept(api: &Api, token: &str, secret: &str) -> Result<Value> {
     }
     let invite = field(&preview, "invite_id")?;
     login::confirm(&format!(
-        "Join {} ({}) as {}? Invitation expires {}.",
+        "Join {} ({}) as {} with {email}? Invitation expires {}.",
         field(&preview, "workspace_name")?,
         api.workspace,
         field(&preview, "role")?,

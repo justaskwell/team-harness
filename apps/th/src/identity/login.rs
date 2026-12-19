@@ -246,7 +246,7 @@ fn exchange(
 ) -> Result<String> {
     let mut request =
         json!({"application_id":application,"binding_id":binding,"redirect_uri":CALLBACK});
-    let start = post("start", &request)?;
+    let start = post("start", &request).map_err(super::stage("Cell authorization start"))?;
     if start["binding_id"] != binding {
         return Err(invalid());
     }
@@ -254,16 +254,19 @@ fn exchange(
     request["binding"] = json!(field(&start, "binding")?);
     request["state"] = json!(state);
     let url = field(&start, "authorization_url")?;
-    validate_redirect(url, state)?;
+    validate_redirect(url, state).map_err(super::stage("Google redirect validation"))?;
     request["code"] = json!(browser(url, state)?);
-    let complete = post("complete", &request)?;
+    let complete =
+        post("complete", &request).map_err(super::stage("Cell authorization completion"))?;
     if complete["binding_id"] != binding
         || complete["session"]["application_id"] != application
         || field(&complete["account"], "id")? != field(&complete["session"], "account_id")?
     {
-        return Err(invalid());
+        return Err(super::stage("Issued session validation")(invalid()));
     }
-    Ok(field(&complete, "session_token")?.to_owned())
+    Ok(field(&complete, "session_token")
+        .map_err(super::stage("Receiving the session"))?
+        .to_owned())
 }
 
 #[cfg(test)]

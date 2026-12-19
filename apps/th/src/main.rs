@@ -115,6 +115,21 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
     if needs_root && w.is_none() {
         blockers.push(json!({"code":"WORKSPACE_REQUIRED","requires_user":false}));
         action = Some("workspace.list");
+    } else if id == "update" && !update::managed() {
+        blockers.push(json!({"code":"UNMANAGED_INSTALL","requires_user":false}));
+    } else if id == "publish"
+        && let Some(w) = w
+        && w.binding["mode"] == "team"
+        && let Err(e) = team::publication_blocker(w)
+    {
+        unknown = e.exit == 1;
+        blockers
+            .push(json!({"code":e.code,"request_id":e.data["request_id"],"requires_user":false}));
+        action = Some(if e.code == "ALIGNMENT_REQUIRED" {
+            "sync"
+        } else {
+            "status"
+        });
     } else if matches!(auth, "member" | "owner" | "editor" | "connection") {
         let bound = match w {
             Some(w) => w.team(),

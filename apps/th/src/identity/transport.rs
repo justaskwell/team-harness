@@ -115,11 +115,39 @@ fn network() -> Error {
 
 const MAX: u64 = 1024 * 1024;
 
+// Only discovery and identity reads are repeatable. Share one deadline even
+// when an intermediary drops the first connection. Never replay a mutation.
+fn read(builder: RequestBuilder) -> Result<Value> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    let Some(first) = builder.try_clone() else {
+        return response(builder);
+    };
+    let result = response(first);
+    if result
+        .as_ref()
+        .is_err_and(|e| e.code == "IDENTITY_UNAVAILABLE")
+        && deadline.saturating_duration_since(std::time::Instant::now()) > Duration::from_secs(1)
+    {
+        std::thread::sleep(Duration::from_millis(250));
+        return response(
+            builder.timeout(deadline.saturating_duration_since(std::time::Instant::now())),
+        );
+    }
+    result
+}
+
 fn response(builder: RequestBuilder) -> Result<Value> {
     let response = builder.send().map_err(|_| network())?;
     match response.status().as_u16() {
         200 => (),
         401 => return Err(login_required()),
+        429 => {
+            return Err(Error::new(
+                1,
+                "IDENTITY_RATE_LIMITED",
+                "Retry the identity check later.",
+            ));
+        }
         403 => {
             return Err(Error::new(
                 3,
@@ -135,6 +163,16 @@ fn response(builder: RequestBuilder) -> Result<Value> {
             ));
         }
         400 | 404 | 422 => {
+            if response.status().as_u16() == 400 {
+                let body: Value = serde_json::from_reader(response.take(8192)).unwrap_or_default();
+                if body["name"] == "INVALID_WORKSPACE_COMMAND" {
+                    return Err(Error::new(
+                        1,
+                        "WORKSPACE_API_UNAVAILABLE",
+                        "The Cell gateway cannot process this Workspace operation. Check the deployed Workspace API version.",
+                    ));
+                }
+            }
             return Err(Error::new(
                 2,
                 "IDENTITY_INPUT_REJECTED",
@@ -173,7 +211,7 @@ impl Api {
             CELL.into()
         };
         let http = builder.build().map_err(|_| network())?;
-        let info = response(http.get(format!("{}v1/info", target.server)))?;
+        let info = read(http.get(format!("{}v1/info", target.server)))?;
         let space = field(&info, "space")?.to_owned();
         if info.as_object().is_none_or(|o| o.len() != 2)
             || space.len() > 63
@@ -188,7 +226,7 @@ impl Api {
         }
         let workspace = field(&info, "workspace_id")?.to_owned();
         let base = format!("{origin}/applications/{space}/auth/");
-        let found = response(
+        let found = read(
             http.post(format!("{base}applications"))
                 .header("Origin", ORIGIN)
                 .json(&json!({})),
@@ -260,28 +298,94 @@ impl Api {
             value.set_sensitive(true);
             request = request.header("X-Cell-Session", value);
         }
-        response(request)
+        if path == "account"
+            || (path == "workspace"
+                && matches!(
+                    body["action"].as_str(),
+                    Some("list" | "get" | "members" | "invite_history" | "preview")
+                ))
+        {
+            read(request)
+        } else {
+            response(request)
+        }
     }
 
     pub fn account(&self, token: &str) -> Result<String> {
+        let data = self.profile(token)?;
+        Ok(field(&data["account"], "id")?.to_owned())
+    }
+
+    pub fn profile(&self, token: &str) -> Result<Value> {
         let data = self.call("account", &json!({}), Some(token))?;
         let account = field(&data["account"], "id")?;
         if data["session"]["application_id"] != self.app || data["session"]["account_id"] != account
         {
             return Err(invalid());
         }
-        Ok(account.to_owned())
+        Ok(data)
     }
 
     pub fn team(&self, token: &str, body: &Value) -> Result<Value> {
         self.call("workspace", body, Some(token))
     }
 
+    fn listed_membership(&self, token: &str) -> Result<Value> {
+        let start = std::time::Instant::now();
+        let mut index = 0_u64;
+        let mut total = None;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            if start.elapsed() > Duration::from_secs(24) {
+                return Err(network());
+            }
+            let page = self.team(
+                token,
+                &json!({"action":"list","page_index":index,"page_size":100}),
+            )?;
+            let count = page["total_items"].as_u64().ok_or_else(invalid)?;
+            let rows = page["items"].as_array().ok_or_else(invalid)?;
+            if page["page_index"] != index
+                || page["page_size"] != 100
+                || page["total_pages"] != count.div_ceil(100)
+                || total.replace(count).is_some_and(|n| n != count)
+                || rows.len() as u64 != count.saturating_sub(index * 100).min(100)
+            {
+                return Err(invalid());
+            }
+            for row in rows {
+                let id = field(row, "workspace_id")?;
+                if !seen.insert(id.to_owned()) {
+                    return Err(invalid());
+                }
+            }
+            if let Some(row) = rows
+                .iter()
+                .find(|row| row["workspace_id"] == self.workspace)
+            {
+                return Ok(row.clone());
+            }
+            index += 1;
+            if index >= count.div_ceil(100) {
+                return Err(Error::new(
+                    3,
+                    "ACCESS_DENIED",
+                    "The account is not a member of this team.",
+                ));
+            }
+        }
+    }
+
     pub fn membership(&self, token: &str) -> Result<Value> {
-        let data = self.team(
+        let data = match self.team(
             token,
             &json!({"action":"get","workspace_id":self.workspace}),
-        )?;
+        ) {
+            // During a gateway rollout a scoped get may be unsupported even though
+            // the authoritative directory is available. Never retry a mutation.
+            Err(e) if e.code == "WORKSPACE_API_UNAVAILABLE" => self.listed_membership(token)?,
+            other => other?,
+        };
         if data["workspace_id"] != self.workspace
             || data["status"] != "active"
             || !matches!(data["role"].as_str(), Some("owner" | "editor" | "viewer"))
