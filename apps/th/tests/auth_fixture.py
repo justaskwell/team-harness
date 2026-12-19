@@ -309,6 +309,11 @@ def scenario(root, st, base):
     text = "---\nname: diagnose\ndescription: Diagnose timeouts.\n---\n\n# Inspect the failing request\n"
     script.write_text(text)
     preview = b.work("publish", ".agents/skills/diagnose", "--dry-run", "-m", "Add diagnostics")
+    identity = b.work("whoami")
+    for key in ("team", "connection_id", "workspace_id", "account_id"):
+        assert preview[key] == identity[key]
+    assert not preview["has_personal_commits"]
+    assert not any("recovery ref" in warning for warning in preview["warnings"])
     denial=b.work("publish", "--confirm", preview["preview_id"], code=3)
     assert denial["data"]["status"] == "rejected"
     assert st.git.sends == 0

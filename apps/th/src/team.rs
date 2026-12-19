@@ -103,12 +103,15 @@ impl Team<'_> {
             return Ok(json!({"adopted":base,"downloaded":published,"changed":false}));
         }
         if !init && m.get_flag("dry-run") {
-            let target = self.remote().ok();
+            let target = self.remote();
             let known = target
                 .as_ref()
-                .is_some_and(|t| Some(&t.head) == published.as_ref());
-            let mut info = json!({"base":base,"target":target.map(|v|v.head),"downloaded":published,
-                "verified":self.reference(VERIFIED)?,"differences_known":known,"would_adopt":known&&base!=published});
+                .is_ok_and(|t| Some(&t.head) == published.as_ref());
+            let mut info = json!({"base":base,"target":target.as_ref().ok().map(|v| &v.head),"downloaded":published,
+                "verified":self.reference(VERIFIED)?,"differences_known":known,"would_adopt":known.then_some(base!=published)});
+            if let Err(err) = target {
+                info["remote_error"] = json!(err.code);
+            }
             if known && let (Some(a), Some(b)) = (&base, &published) {
                 info["incoming"] = json!(self.patch(a, b)?);
                 let v = self.view()?;

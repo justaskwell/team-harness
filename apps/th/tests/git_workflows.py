@@ -144,7 +144,12 @@ def flows(base, server, fixture):
     old_head = a.git("rev-parse", "HEAD")
     a.th("publish",exit_code=2)
     a.th("publish","README.md",".local","--dry-run",exit_code=2)
-    preview = a.preview("README.md")
+    details = a.th("publish", "README.md", "--dry-run")
+    assert details["team"] == "team" and details["workspace_id"] == "space-work"
+    assert details["connection_id"] == details["account_id"] == "alex"
+    assert details["head"] == old_head and details["has_personal_commits"]
+    assert any("recovery ref" in warning for warning in details["warnings"])
+    preview = details["preview_id"]
     b.confirm(preview,exit_code=2)
     state = a.root / ".local/team-harness"
     snapshot = state / (preview + ".json")
@@ -153,7 +158,14 @@ def flows(base, server, fixture):
     a.confirm(preview,exit_code=4)
     assert fixture.sends == 0
     snapshot.write_bytes(original)
-    assert a.th("status","--preview",preview)["paths"] == ["README.md"]
+    assert a.th("status","--preview",preview) == details
+    assert details["paths"] == ["README.md"] and details["remaining"] == ["AGENTS.md"]
+    # An alias is a display choice. The connection and reviewed snapshot are stable.
+    registry = a.home / ".config/th/config.json"
+    config = json.loads(registry.read_text())
+    config["teams"]["renamed"] = config["teams"].pop("team")
+    registry.write_text(json.dumps(config))
+    assert a.th("status", "--preview", preview) == {**details, "team": "renamed"}
     readme.write_text("Later edit\n")
     receipt = a.confirm(preview)
     assert a.confirm(preview)["commit"] == receipt["commit"]
@@ -162,7 +174,16 @@ def flows(base, server, fixture):
     assert a.git("rev-parse",receipt["alignment"]["recovery_ref"]) == old_head
     assert a.git("diff","--name-only","refs/team/base","HEAD") == "AGENTS.md"
     assert a.git("rev-list","--count","refs/team/base..HEAD") == "1"
+    # An unavailable remote or an unfetched change is not an up-to-date result.
+    session = b.env.pop("TH_TEST_SESSION")
+    unknown = b.th("sync", "--dry-run")
+    assert unknown["remote_error"] == "LOGIN_REQUIRED" and unknown["would_adopt"] is None
+    b.env["TH_TEST_SESSION"] = session
+    incoming = b.th("sync", "--dry-run")
+    assert incoming["target"] == receipt["commit"] and incoming["would_adopt"] is None
+    assert not incoming["differences_known"] and "remote_error" not in incoming
     b.th("sync")
+    assert b.th("sync", "--dry-run")["would_adopt"] is False
     assert (b.root / "README.md").read_text() == "Shared edit\n"
     assert (b.root / "AGENTS.md").read_text() == "Use the team skills.\n"
     # Partial staging and a lost response survive transfer to another process.

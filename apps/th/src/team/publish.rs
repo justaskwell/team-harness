@@ -89,16 +89,38 @@ impl Preview {
         }
         v
     }
-    fn details(&self) -> Result<Value> {
+    fn details(&self, team: &Team<'_>) -> Result<Value> {
         let payload = self.payload("00000000-0000-0000-0000-000000000000", false);
         let bytes = serde_json::to_vec(&payload)?.len();
         let raw = self.changes.iter().map(|c| c.bytes).sum::<usize>();
-        let selected=self.changes.iter().map(|e|json!({"path":e.path,"source":e.source,"version":e.selected,"delete":e.selected.is_none()})).collect::<Vec<_>>();
-        Ok(
-            json!({"preview_id":self.id()?,"message":self.message,"team":self.binding["workspace_id"],"account_id":self.binding["account_id"],"base":self.base,"expected_tree":self.expected_tree,
-            "paths":payload["scope"],"files":self.changes.len(),"raw_bytes":raw,"encoded_bytes":bytes,"capacity_verified":false,"selection":selected,
-            "remaining_files":self.remaining.len(),"remaining":self.remaining,"patch":self.patch,"warnings":self.warnings}),
-        )
+        let selected = self
+            .changes
+            .iter()
+            .map(|item| {
+                json!({
+                    "path": item.path, "source": item.source,
+                    "version": item.selected, "delete": item.selected.is_none()
+                })
+            })
+            .collect::<Vec<_>>();
+        // Display the current alias without making a rename invalidate a frozen approval.
+        let personal = self.head != self.base;
+        let mut warnings = self.warnings.clone();
+        if personal {
+            warnings.push(
+                "After publication, local alignment keeps the old HEAD under a recovery ref and folds any remaining committed changes into one new personal commit.".into(),
+            );
+        }
+        Ok(json!({
+            "preview_id": self.id()?, "message": self.message,
+            "team": team.connection["alias"], "connection_id": self.binding["connection_id"],
+            "workspace_id": self.binding["workspace_id"], "account_id": self.binding["account_id"],
+            "base": self.base, "head": self.head, "has_personal_commits": personal,
+            "expected_tree": self.expected_tree, "paths": payload["scope"],
+            "files": self.changes.len(), "raw_bytes": raw, "encoded_bytes": bytes,
+            "capacity_verified": false, "selection": selected, "remaining_files": self.remaining.len(),
+            "remaining": self.remaining, "patch": self.patch, "warnings": warnings
+        }))
     }
 }
 fn prompt(question: &str) -> Result<String> {
@@ -421,7 +443,7 @@ impl Team<'_> {
         self.ready_to_preview()?;
         let preview = self.preview(m, interactive)?;
         let id = preview.id()?;
-        let details = preview.details()?;
+        let details = preview.details(self)?;
         self.save(&format!("{id}.json"), &preview)?;
         if m.get_flag("dry-run") {
             return Ok(details);
@@ -458,7 +480,7 @@ impl Team<'_> {
         Ok(p)
     }
     pub(super) fn inspect(&self, id: &str) -> Result<Value> {
-        self.frozen(id)?.details()
+        self.frozen(id)?.details(self)
     }
     pub(super) fn preview_ids(&self) -> Result<Vec<String>> {
         let mut ids = vec![];

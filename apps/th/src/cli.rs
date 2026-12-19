@@ -281,10 +281,11 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
         });
         v["output"] = json!(match id {
             "publish" =>
-                "preview_id and selection or request_id and receipt. Inspect pending requests before retrying.",
+                "preview_id, team alias, workspace_id, has_personal_commits and selection, or request_id and receipt. Inspect pending requests before retrying.",
             "status" => "versions, changes, preview, receipt or operation blockers",
             "login" | "whoami" => "account, connection and role or required personal step",
-            "sync" => "target, adoption and preserved changes",
+            "sync" =>
+                "target, adoption and preserved changes. In previews, would_adopt is null until differences are known. Check remote_error before fetching.",
             _ if c.get_arguments().any(|a| a.get_id() == "cursor") =>
                 "items, total_items and next_cursor",
             _ => "status and operation data or code, message and data on failure",

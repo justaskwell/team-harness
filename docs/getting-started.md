@@ -56,7 +56,7 @@ Owners manage invitations and roles. Editors and Owners can publish. Viewers can
 
 ## Review and adopt changes
 
-Use `th sync --dry-run` to inspect the next step or `th sync` to fetch and adopt. To review an exact commit before adopting it, use the following sequence. Supply the full commit ID reported by the fetch.
+Use `th sync --dry-run` to inspect the next step or `th sync` to fetch and adopt. In JSON, `would_adopt: null` means the comparison is incomplete. Check `remote_error` for an access or connectivity problem. If the target is available but has yet to be downloaded, fetch it for review. To review an exact commit before adopting it, use the following sequence. Supply the full commit ID reported by the fetch.
 
 ```sh
 th sync --fetch-only
@@ -79,7 +79,7 @@ th diff --json
 th publish .agents/skills/check-release-notes --dry-run -m "Check release notes" --json
 ```
 
-Review the preview ID, team, message, exact changes and remaining files. Only after approval, set `PREVIEW_ID` to the reviewed ID and confirm it. Never substitute a regenerated ID silently.
+Review the preview ID, team, message, exact changes and remaining files. The `team` alias matches `th whoami`. Check the connection, Workspace and account IDs when you use multiple teams. If `has_personal_commits` is true, local alignment after publication saves the previous `HEAD` under a recovery ref and folds any remaining committed changes into one local commit. Only after approval, set `PREVIEW_ID` to the reviewed ID and confirm it. Never substitute a regenerated ID silently.
 
 ```sh
 th publish --confirm "$PREVIEW_ID" --json
