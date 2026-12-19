@@ -1,0 +1,45 @@
+{
+  "openapi": "3.1.2",
+  "info": {
+    "title": "Team Harness",
+    "version": "0.1.0",
+    "description": "Check the Team Harness HTTP handler and read its version."
+  },
+  "servers": [{ "url": ".." }],
+  "security": [{ "CellAccessSecret": [] }],
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "team_harness_health",
+        "summary": "Read handler status and version",
+        "responses": {
+          "200": {
+            "description": "The handler is running. No upstream services were checked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "version"],
+                  "properties": {
+                    "status": { "type": "string", "const": "ok" },
+                    "version": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "Missing or invalid Cell access credential." }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "CellAccessSecret": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Cell-Access-Secret"
+      }
+    }
+  }
+}

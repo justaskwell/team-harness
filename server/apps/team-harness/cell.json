@@ -1,0 +1,4 @@
+{
+  "auth": "private",
+  "execution": { "mode": "ephemeral" }
+}

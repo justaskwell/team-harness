@@ -1,0 +1,17 @@
+[package]
+name = "th"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.0"
+publish = false
+description = "Team Harness workspace CLI"
+
+[dependencies]
+clap = "4"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"

@@ -1,0 +1,11 @@
+/.local/
+/.worktrees/
+target/
+.cell/
+.env
+.env.*
+!.env.example
+*.secret.json
+*.log
+.DS_Store
+__pycache__/
