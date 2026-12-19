@@ -4,21 +4,32 @@ Team Harness is a CLI and a WebAssembly service for sharing coding agent skills,
 
 **Early development.** The current `th` binary supports help and version queries. The service exposes a health check over HTTP and MCP. Sign-in, invitations, workspace setup, synchronization, and publishing are planned. There is no installable product release yet.
 
+## Workspace
+
+One [Cargo workspace](Cargo.toml) and one lockfile cover two independently built applications.
+
+| Package | Source | Build | Output |
+| --- | --- | --- | --- |
+| `th` | [Native CLI](apps/th/) | `make build-cli` | `target/release/th` |
+| `th-server` | [Cell service](apps/th-server/README.md) | `make build-server` | `target/wasm32-wasip2/release/th_server.wasm` |
+
+The service depends on the [history](modules/history/) and [publish](modules/publish/) modules. Each application owns its entry point. Run `make architecture` to check the dependency boundaries and write `target/architecture/module-graph.json`.
+
 ## Try the CLI
 
 Install [Rust](https://rustup.rs/) with the toolchain specified in [rust-toolchain.toml](rust-toolchain.toml). From the repository root, run
 
 ```sh
-cargo build --manifest-path cli/Cargo.toml --locked --release
-./cli/target/release/th --help
-./cli/target/release/th --version
+cargo build --locked --release -p th
+./target/release/th --help
+./target/release/th --version
 ```
 
 These commands work without a team account or a running service. The initial client targets are Apple Silicon Macs and x86-64 Linux.
 
 ## Run the service locally
 
-The [server](server/README.md) builds a single Wasm component with the public [Cell SDK v0.9.0](https://github.com/opncool/cell-sdk/tree/v0.9.0). Install the matching [Cell CLI](https://github.com/opncool/cell-sdk/releases/tag/v0.9.0) and put the `cell` executable on your path. The Make targets also require GNU Make and Python 3.
+The [server](apps/th-server/README.md) builds a single Wasm component with the public [Cell SDK v0.9.0](https://github.com/opncool/cell-sdk/tree/v0.9.0). Install the matching [Cell CLI](https://github.com/opncool/cell-sdk/releases/tag/v0.9.0) and put the `cell` executable on your path. The Make targets also require GNU Make and Python 3.
 
 ```sh
 make verify

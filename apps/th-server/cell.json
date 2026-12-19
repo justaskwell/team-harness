@@ -1,4 +1,5 @@
 {
+  "name": "team-harness",
   "auth": "private",
   "execution": { "mode": "ephemeral" }
 }

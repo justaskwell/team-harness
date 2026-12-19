@@ -1,0 +1,7 @@
+# Cell builds from this directory. Keep size optimizations local to the Wasm build.
+[profile.release]
+opt-level = "z"
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true

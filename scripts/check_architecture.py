@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-'''Check workspace dependency and PostgreSQL schema boundaries.'''
+'''Check application, module and PostgreSQL schema boundaries.'''
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ class ArchitectureError(RuntimeError):
 
 def cargo_metadata(root: Path) -> dict:
     completed = subprocess.run(
-        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
         cwd=root,
         capture_output=True,
         check=False,
@@ -128,6 +128,14 @@ def build_report(root: Path, metadata: dict) -> dict:
     return {
         "data_mode": mode,
         "migration_layout": "workspace" if mode == "shared-transaction" else "module",
+        "applications": [
+            {
+                "name": name,
+                "dependencies": sorted(dependency_names(package) & classified.keys()),
+            }
+            for name, (package, kind) in sorted(classified.items())
+            if kind is not None and kind[0] == "apps"
+        ],
         "modules": modules,
         "sync_composition_order": topological_order(
             module_names, dependencies
@@ -248,9 +256,16 @@ def check_architecture(root: Path, metadata: dict, report: dict) -> dict:
     module_names = {
         name for name, kind in kinds.items() if kind == "modules"
     }
+    apps = {name for name, kind in kinds.items() if kind == "apps"}
+    for name, output in (("th", "bin"), ("th-server", "cdylib")):
+        if name not in apps or not any(
+            output in target["kind"] for target in classified[name][0]["targets"]
+        ):
+            errors.append(f"apps/{name} must provide a {output} target")
 
     for name, (package, kind) in classified.items():
         if kind is None:
+            errors.append(f"unexpected workspace member location for {name}")
             continue
         if package.get("publish") != []:
             errors.append(f"workspace crate {name} must set publish = false")
@@ -260,16 +275,9 @@ def check_architecture(root: Path, metadata: dict, report: dict) -> dict:
                 f"workspace crate {name} must match directory {folder_name}"
             )
 
-    for name, (package, kind) in classified.items():
-        if kind is None:
-            continue
         targets = dependency_names(package)
-        if kind[0] == "modules":
-            for target in sorted(targets):
-                if kinds.get(target) == "apps":
-                    errors.append(
-                        f"business module {name} depends on app {target}"
-                    )
+        for target in sorted(targets & apps):
+            errors.append(f"workspace crate {name} depends on app {target}")
         if kind[0] == "crates":
             if name in FORBIDDEN_PUBLIC_NAMES:
                 errors.append(

@@ -1,40 +1,40 @@
 PYTHON ?= python3
 CELL ?= $(if $(wildcard .local/bin/cell),.local/bin/cell,cell)
 CELL_VERSION := 0.9.0
-APP := server/apps/team-harness
+APP := apps/th-server
 WASM := wasm32-wasip2
 
-.PHONY: verify architecture fmt fmt-check check test build cell-check dev smoke pack
+.PHONY: verify architecture fmt fmt-check check test build build-cli build-server cell-check dev smoke pack
 
 verify: architecture fmt-check check test build
 
 architecture:
-	$(PYTHON) server/scripts/check_architecture.py --write-report target/architecture/module-graph.json
+	$(PYTHON) scripts/check_architecture.py --write-report target/architecture/module-graph.json
 
 fmt:
-	cd cli && cargo fmt --all
-	cd server && cargo fmt --all
+	cargo fmt --all
 
 fmt-check:
-	cd cli && cargo fmt --all -- --check
-	cd server && cargo fmt --all -- --check
+	cargo fmt --all -- --check
 
 check:
-	cd cli && cargo clippy --locked --all-targets --all-features -- -D warnings
-	cd server && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-	cd server && cargo clippy --locked --workspace --lib --target $(WASM) -- -D warnings
+	cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+	cargo clippy --locked -p th-server --lib --target $(WASM) -- -D warnings
 
 test:
-	cd cli && cargo test --locked --all-targets --all-features
-	cd server && cargo test --locked --workspace --all-targets --all-features
+	cargo test --locked --workspace --all-targets --all-features
 
-build:
-	cd cli && cargo build --locked --release
-	cd server && cargo build --locked --release --workspace --target $(WASM)
+build: build-cli build-server
+
+build-cli:
+	cargo build --locked --release -p th
+
+build-server:
+	cd $(APP) && cargo build --locked --release --lib --target $(WASM)
 
 cell-check:
 	@actual=$$("$(CELL)" --version) && [ "$$actual" = "cell $(CELL_VERSION)" ] || { \
-		echo "Expected cell $(CELL_VERSION) at $(CELL), got '$$actual'. See DEV.md or set CELL=/path/to/cell." >&2; exit 1; \
+		echo "Expected cell $(CELL_VERSION) at $(CELL), got '$$actual'. See README.md or set CELL=/path/to/cell." >&2; exit 1; \
 	}; echo "$$actual ($(CELL))"
 
 dev: cell-check
