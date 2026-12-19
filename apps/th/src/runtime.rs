@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Seek},
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     time::Duration,
 };
 use wait_timeout::ChildExt;
@@ -116,7 +116,7 @@ pub fn page(m: &ArgMatches, mut items: Vec<Value>) -> Result<Value> {
     let slice = items.drain(start..end).collect::<Vec<_>>();
     Ok(json!({"items":slice,"total_items":total,"next_cursor":next}))
 }
-pub fn capture(cmd: &mut Command, seconds: u64) -> Result<String> {
+pub fn capture(cmd: &mut Command, seconds: u64) -> Result<(ExitStatus, Vec<u8>)> {
     use std::os::unix::process::CommandExt;
     let mut out = tempfile::tempfile()?;
     let mut child = cmd
@@ -137,16 +137,9 @@ pub fn capture(cmd: &mut Command, seconds: u64) -> Result<String> {
             "Local command exceeded its time budget",
         ));
     };
-    if !status.success() {
-        return Err(Error::new(
-            1,
-            "COMMAND_FAILED",
-            "Check the local command, permissions and target",
-        ));
-    }
     out.rewind()?;
-    let mut data = String::new();
-    out.take(16 * 1024 * 1024 + 1).read_to_string(&mut data)?;
+    let mut data = Vec::new();
+    out.take(16 * 1024 * 1024 + 1).read_to_end(&mut data)?;
     if data.len() > 16 * 1024 * 1024 {
         return Err(Error::new(
             1,
@@ -154,7 +147,18 @@ pub fn capture(cmd: &mut Command, seconds: u64) -> Result<String> {
             "Narrow the query to fewer files",
         ));
     }
-    Ok(data)
+    Ok((status, data))
+}
+fn git_output(cmd: &mut Command) -> Result<String> {
+    let (status, data) = capture(cmd, 90)?;
+    if !status.success() {
+        return Err(Error::new(
+            1,
+            "COMMAND_FAILED",
+            "Check the local command, permissions and target",
+        ));
+    }
+    String::from_utf8(data).map_err(|_| Error::new(1, "IO_ERROR", "Invalid Git output encoding"))
 }
 pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut c = Command::new("git");
@@ -181,7 +185,7 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
             "protocol.ext.allow=never",
         ])
         .args(args);
-    capture(&mut c, 90).map_err(|e| {
+    git_output(&mut c).map_err(|e| {
         Error::new(
             1,
             "GIT_FAILED",

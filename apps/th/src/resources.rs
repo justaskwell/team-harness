@@ -339,31 +339,143 @@ struct Remote {
     default_branch: String,
     archived: bool,
 }
+
+// gh api --include writes the HTTP status and headers to stdout even on failure.
+// Only the metadata of a successful response is decoded as JSON.
+fn github_response(raw: &[u8]) -> (Option<u16>, &str, &[u8]) {
+    let mut end = 0;
+    for line in raw.split_inclusive(|&b| b == b'\n') {
+        if matches!(line, b"\n" | b"\r\n") {
+            let headers = str::from_utf8(&raw[..end]).unwrap_or_default();
+            let mut fields = headers
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .split_ascii_whitespace();
+            let status = match (fields.next(), fields.next()) {
+                (
+                    Some("HTTP/1.0" | "HTTP/1.1" | "HTTP/2" | "HTTP/2.0" | "HTTP/3" | "HTTP/3.0"),
+                    Some(s),
+                ) if s.len() == 3 => s.parse().ok().filter(|s| (100..600).contains(s)),
+                _ => None,
+            };
+            return (status, headers, &raw[end + line.len()..]);
+        }
+        end += line.len();
+    }
+    (None, "", &[])
+}
+
 fn remote(name: &str) -> Result<Remote> {
     validate_name(name)?;
-    let raw = capture(
+    let response = capture(
         Command::new("gh")
-            .args(["api", "--hostname", "github.com", &format!("repos/{name}")])
+            .args([
+                "api",
+                "--include",
+                "--hostname",
+                "github.com",
+                &format!("repos/{name}"),
+            ])
             .env("GH_PROMPT_DISABLED", "1"),
         25,
-    )
-    .map_err(|e| {
-        Error::new(
-            3,
-            "PROJECT_ACCESS_REQUIRED",
-            "Verify GitHub CLI access and connectivity for the named project",
+    );
+    project_response(name, response)
+}
+
+fn project_response(
+    name: &str,
+    response: Result<(std::process::ExitStatus, Vec<u8>)>,
+) -> Result<Remote> {
+    let failure = |exit, code: &str, message: &str, mut data: Value| {
+        data["stage"] = json!("github");
+        data["repository"] = json!(name);
+        data["blockers"] = json!([{"code":code,"requires_user":exit == 3}]);
+        Error::new(exit, code, message).data(data)
+    };
+    let client_error = "Check that the GitHub CLI (gh) is installed and can run within 25 seconds.";
+    let (exit, raw) = response.map_err(|e| {
+        failure(
+            1,
+            "PROJECT_CLIENT_FAILED",
+            client_error,
+            json!({"reason":e.code}),
         )
-        .data(json!({"reason":e.code}))
     })?;
-    let r: Remote = serde_json::from_str(&raw)?;
-    if r.full_name != name || r.archived {
-        return Err(Error::new(
-            4,
-            "PROJECT_CHANGED",
-            "Verify the current name, owner and archive state",
-        ));
+    let (status, headers, body) = github_response(&raw);
+    let header = |key: &str| {
+        headers
+            .lines()
+            .filter_map(|s| s.split_once(':'))
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.trim())
+    };
+    if status == Some(200)
+        && exit.success()
+        && let Ok(r) = serde_json::from_slice::<Remote>(body)
+        && r.id != 0
+        && !r.default_branch.is_empty()
+    {
+        if r.full_name != name || r.archived {
+            return Err(Error::new(
+                4,
+                "PROJECT_CHANGED",
+                "Verify the current name, owner and archive state",
+            ));
+        }
+        return Ok(r);
     }
-    Ok(r)
+    let mut data = json!({"http_status":status,"gh_exit":exit.code()});
+    let (kind, code, message) = match (status, exit.code()) {
+        // Some launchers report an unavailable executable via the child's exit status.
+        (None, Some(126 | 127)) => {
+            data["reason"] = json!("IO_ERROR");
+            (1, "PROJECT_CLIENT_FAILED", client_error)
+        }
+        (Some(401), _) | (None, Some(4)) => (
+            3,
+            "PROJECT_AUTH_REQUIRED",
+            "Sign in to github.com with gh in a private terminal.",
+        ),
+        (Some(403), _)
+            if header("retry-after").is_none() && header("x-ratelimit-remaining") != Some("0") =>
+        {
+            (
+                3,
+                "PROJECT_ACCESS_REQUIRED",
+                "GitHub denied this request. Verify the account's project access.",
+            )
+        }
+        (Some(403 | 429), _) => {
+            data["retry_after"] = json!(header("retry-after").and_then(|v| v.parse::<u64>().ok()));
+            (
+                1,
+                "PROJECT_RATE_LIMITED",
+                "Wait for the GitHub rate limit to reset before retrying.",
+            )
+        }
+        (Some(404), _) => (
+            1,
+            "PROJECT_NOT_VISIBLE",
+            "The repository may be missing or hidden. Check the name and GitHub account.",
+        ),
+        (Some(500..=599), _) => (
+            1,
+            "PROJECT_SERVICE_UNAVAILABLE",
+            "GitHub could not serve the request. Retry later.",
+        ),
+        (Some(200) | None, Some(0)) => (
+            1,
+            "PROJECT_RESPONSE_INVALID",
+            "Could not verify the repository metadata. Check gh and retry.",
+        ),
+        _ => (
+            1,
+            "PROJECT_LOOKUP_FAILED",
+            "Check gh and connectivity to GitHub. Project access is unknown.",
+        ),
+    };
+    Err(failure(kind, code, message, data))
 }
 fn checkout(root: &Path, e: &Entry) -> Result<PathBuf> {
     let mut dir = root.join("repositories");

@@ -12,7 +12,9 @@ Check the executable, directory and account first. Run `th --version`, `th docto
 | The credential store is unavailable | Check that you own `~/.th` and only you can write to it. Verify ownership and modes of `~/.th/credentials/` (`0700`) and its session files (`0600`). Use real directories and regular files without links. Check metadata only. |
 | The identity service is unavailable | Keep local changes. Retry a read once connectivity returns. Cached roles alone cannot establish permission. |
 | A protected request returns 401 or 403 | Verify the account, selected service, current membership and required role. If membership ended, local history remains available. Ask the Owner about rejoining. |
-| A project is inaccessible | Check your own GitHub identity and repository permissions with `gh`. Team membership grants no project credentials. |
+| GitHub asks for authentication or denies access | Check the selected GitHub account privately with `gh auth status`. `PROJECT_AUTH_REQUIRED` indicates a sign-in problem. For `PROJECT_ACCESS_REQUIRED`, verify the account's project permissions. Team membership grants no project credentials. |
+| A repository is missing or hidden | `PROJECT_NOT_VISIBLE` leaves both possibilities open. Check the name and account before changing the catalog or an existing checkout. |
+| The project lookup failed | Check `th doctor --repo owner/name --json`. For `PROJECT_CLIENT_FAILED` check the local `gh` installation. For `PROJECT_LOOKUP_FAILED` or `PROJECT_RESPONSE_INVALID` check connectivity and the CLI response. Retry a service error later. For `PROJECT_RATE_LIMITED` respect `retry_after` in seconds when supplied. |
 
 ## An interrupted publication
 

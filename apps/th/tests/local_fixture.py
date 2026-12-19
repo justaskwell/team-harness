@@ -18,12 +18,51 @@ SCRIPTS = ROOT / "skills/th/scripts"
 def run(*args, code=0, cwd=None, **env):
     child = subprocess.run(args, cwd=cwd or home, env={**base, **env}, stdin=subprocess.DEVNULL,
                            text=True, capture_output=True, timeout=45)
+    assert "private-gh-fixture" not in child.stdout + child.stderr
     assert child.returncode == code, (args, child.returncode, child.stderr, child.stdout[:400])
     return child.stdout
 
 
 def th(*args, **kwargs):
     return json.loads(run(CLI, *args, "--json", **kwargs))["data"]
+
+
+def project_errors(root, repo):
+    catalog = (root / "repositories.yaml").read_bytes()
+    head = run("git", "rev-parse", "HEAD", cwd=repo)
+    for status, headers, gh_exit, code, exit_code in [
+        (401, "", 1, "PROJECT_AUTH_REQUIRED", 3),
+        (None, "", 4, "PROJECT_AUTH_REQUIRED", 3),
+        (403, "X-RateLimit-Remaining: 5\n", 1, "PROJECT_ACCESS_REQUIRED", 3),
+        (404, "", 1, "PROJECT_NOT_VISIBLE", 1),
+        (403, "X-RateLimit-Remaining: 0\n", 1, "PROJECT_RATE_LIMITED", 1),
+        (403, "rEtRy-AfTeR: 12\n", 1, "PROJECT_RATE_LIMITED", 1),
+        (429, "", 1, "PROJECT_RATE_LIMITED", 1),
+        (502, "", 1, "PROJECT_SERVICE_UNAVAILABLE", 1),
+        (None, "", 1, "PROJECT_LOOKUP_FAILED", 1),
+        (None, "", 126, "PROJECT_CLIENT_FAILED", 1),
+        (None, "", 127, "PROJECT_CLIENT_FAILED", 1),
+        (200, "", 0, "PROJECT_RESPONSE_INVALID", 1),
+        (None, "", 0, "PROJECT_RESPONSE_INVALID", 1),
+    ]:
+        response = f"HTTP/1.0 {status} Test\n{headers}X-Test: private-gh-fixture\n\n" if status else ""
+        response += '{"message":"private-gh-fixture","status":403}'
+        command = ("repo", "ensure") if status == 403 else ("doctor", "--repo")
+        result = json.loads(run(CLI, *command, "sample/login", "--json", cwd=root, code=exit_code,
+                                GH_RESULT=response, GH_EXIT=str(gh_exit)))
+        assert result["code"] == code and result["status"] == ("access_required" if exit_code == 3 else "error")
+        data = result["data"]
+        assert data["http_status"] == status and data["gh_exit"] == gh_exit
+        assert data["repository"] == "sample/login"
+        if gh_exit in (126, 127):
+            assert data["reason"] == "IO_ERROR"
+        assert data["blockers"] == [{"code": code, "requires_user": exit_code == 3}]
+        if "12" in headers:
+            assert data["retry_after"] == 12
+    missing = json.loads(run(CLI, "doctor", "--repo", "sample/login", "--json", code=1, PATH=""))
+    assert missing["code"] == "PROJECT_CLIENT_FAILED" and missing["data"]["reason"] == "IO_ERROR"
+    assert (root / "repositories.yaml").read_bytes() == catalog
+    assert run("git", "rev-parse", "HEAD", cwd=repo) == head and (repo / "draft").read_text() == "keep"
 
 
 def local():
@@ -78,7 +117,14 @@ def local():
     th("repo", "list", cwd=root, code=2)
     (root / "repositories.yaml").write_text("version: 1\nrepositories: []\n")
     gh = tools / "gh"
-    gh.write_text("""#!/bin/sh
+    gh.write_text(r"""#!/bin/sh
+case " $* " in *" --include "*) ;; *) exit 90 ;; esac
+if [ -n "$GH_EXIT" ]; then
+    printf '%s' "$GH_RESULT"
+    echo 'private-gh-fixture' >&2
+    exit "$GH_EXIT"
+fi
+printf 'HTTP/2.0 200 OK\r\nX-Test: private-gh-fixture\r\n\r\n'
 echo '{"id":23,"full_name":"sample/login","description":"login service","default_branch":"main","archived":false}'
 """)
     gh.chmod(0o700)
@@ -91,6 +137,7 @@ echo '{"id":23,"full_name":"sample/login","description":"login service","default
     assert th("repo", "ensure", "sample/login", cwd=root)["branch"] == "main"
     assert th("status", cwd=repo)["local_id"] == first["local_id"]
     (repo / "draft").write_text("keep")
+    project_errors(root, repo)
     th("repo", "sync", "sample/login", code=4, cwd=root)
     th("repo", "remove", "sample/login", cwd=root)
     assert (repo / "draft").read_text() == "keep"
