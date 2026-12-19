@@ -98,6 +98,20 @@ echo '{"id":23,"full_name":"sample/login","description":"login service","default
 
 
 def distribution():
+    # A source build may have signed in before the first managed install.
+    credentials = home / ".th/credentials"
+    credentials.mkdir(mode=0o700, parents=True)
+    session = credentials / "example.json"
+    saved = b'{"session_token":"example.local"}'
+    session.write_bytes(saved)
+    session.chmod(0o600)
+    original_session = session.stat()
+
+    def check_session():
+        assert session.stat().st_ino == original_session.st_ino
+        assert session.stat().st_mode == original_session.st_mode
+        assert session.read_bytes() == saved
+
     releases = home / "releases"
     archive = package(CLI, releases)
     curl = tools / "curl"
@@ -116,6 +130,7 @@ exit 1
     archive.write_bytes(b"bad")
     run("sh", launcher, "--version", code=1)
     assert not (home / ".th/current").exists()
+    check_session()
     archive.write_bytes(original)
     version = run("sh", launcher, "--version").strip()
     assert version == run(CLI, "--version").strip()
@@ -125,6 +140,7 @@ exit 1
     assert skill.is_symlink() and (skill / "SKILL.md").read_bytes() == (ROOT / "skills/th/SKILL.md").read_bytes()
     installed = home / ".th/bin/th"
     assert json.loads(run(installed, "doctor", "--json"))["data"]["managed"]
+    check_session()
     current = (home / ".th/current").resolve()
     client = home / "candidate"
     client.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "th 9.0.0"; else echo "activated $1"; fi\n')
@@ -136,13 +152,15 @@ exit 1
     assert (home / ".th/current").resolve() == current
     assert run(installed, "doctor").strip() == "activated doctor"
     assert "9.0.0" in str(skill.resolve())
+    check_session()
     skill.unlink()
     skill.mkdir()
     (skill / "keep").touch()
     (releases / "SHA256SUMS").write_bytes(initial_sums)
     run("sh", SCRIPTS / "install.sh", "--version", version.split()[1], "--agents", "codex")
     assert (skill / "keep").exists() and (home / ".th/current").resolve() == current
-    print("Verified standalone first use, corruption rejection, managed activation, opt-out and rollback")
+    check_session()
+    print("Verified standalone first use, corruption rejection, managed activation, opt-out, rollback and session preservation")
 
 
 with tempfile.TemporaryDirectory() as tmp:

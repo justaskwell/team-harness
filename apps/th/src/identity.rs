@@ -74,10 +74,7 @@ struct Account {
 
 impl Account {
     fn load(c: &Value) -> Result<Self> {
-        Self::with_store(c, false)
-    }
-    fn with_store(c: &Value, interactive: bool) -> Result<Self> {
-        let token = credentials::read_session(c, interactive)?;
+        let token = credentials::read(c)?;
         let api = Api::verify(c)?;
         if c["account_id"] != api.account(&token)? {
             return Err(invalid());
@@ -117,7 +114,6 @@ pub fn run(
     let c = connection.ok_or_else(login_required)?;
     match op {
         "logout" => logout(c),
-        "whoami" if interactive => Account::with_store(c, true).map(|a| summary(c, &a.workspace)),
         "whoami" => verified(c),
         _ => members::run(op, m, c, &Account::load(c)?, interactive),
     }
@@ -136,7 +132,7 @@ fn logout(c: &Value) -> Result<Value> {
     let verified = remote.is_ok_and(|data| {
         data["status"] == "confirmed" && data["revoked"] == true && data["operation_id"] == id
     });
-    let local = credentials::clear(c).is_ok();
+    let local = credentials::clear(c, &token).is_ok();
     let result = json!({"signed_out":local,"remote_confirmed":verified,"operation_id":id,"connection_id":c["connection_id"]});
     if local && verified {
         Ok(result)

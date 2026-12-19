@@ -8,7 +8,8 @@ Check the executable, directory and account first. Run `th --version`, `th docto
 | --- | --- |
 | The agent loads the service health Skill | Use the [client Skill](../skills/th/SKILL.md) and check its source with `th skill show th`. |
 | A command reports a personal step | Continue in a private terminal. Use `th login` for a hidden invitation prompt. Never paste the invitation or callback into a conversation. |
-| The credential store is unavailable | On macOS, run `th whoami --team <alias>` interactively. Confirm the executable before granting Keychain access. On Linux, check `/usr/bin/secret-tool` and the desktop Secret Service session. Keep the original home directory. |
+| Login is required after switching builds | Run `th login <service-url>` with the same account. The CLI leaves entries in older system stores untouched. |
+| The credential store is unavailable | Check that you own `~/.th` and only you can write to it. Verify ownership and modes of `~/.th/credentials/` (`0700`) and its session files (`0600`). Use real directories and regular files without links. Check metadata only. |
 | The identity service is unavailable | Keep local changes. Retry a read once connectivity returns. Cached roles alone cannot establish permission. |
 | A protected request returns 401 or 403 | Verify the account, selected service, current membership and required role. If membership ended, local history remains available. Ask the Owner about rejoining. |
 | A project is inaccessible | Check your own GitHub identity and repository permissions with `gh`. Team membership grants no project credentials. |
@@ -28,7 +29,7 @@ Use `git status`, `th diff` and `th diff --incoming` to locate overlapping edits
 
 - For an unmanaged build, update through the original installation method. For a managed install, inspect `~/.th/current`, `~/.th/bin/th` and `~/.th/update.log`. Check that no installer is active before clearing a stale `.install-lock` directory.
 - To pin or roll back an available release, set `TH_AUTO_UPDATE=0` and use the trusted install script with `--version X.Y.Z`. Verify the binary and linked Skill before resuming work. Keep the last working version if a download or checksum fails.
-- To uninstall, first log out of each connection you want to revoke. Inspect the links. Remove only the managed Skill link pointing at `~/.th/current/skills/th` and the managed installation under `~/.th`. Independently installed Skills, `~/.config/th`, Git checkouts and pending requests are separate. Preserve them unless you intend to retire them.
+- To uninstall, first log out of each connection you want to revoke. Inspect the links. Remove only installer-owned files and links, including the managed Skill link pointing at `~/.th/current/skills/th`. Keep `~/.th/credentials/` for any connections you still use. Independently installed Skills, `~/.config/th`, Git checkouts and pending requests are separate. Preserve them unless you intend to retire them.
 
 ## Building from source
 

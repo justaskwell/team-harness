@@ -40,7 +40,9 @@ Use Git to commit changes locally. Keep everyday guidance in `AGENTS.md`. For a 
 
 Get the HTTPS service URL from the team operator. In a private terminal run `th login` and enter the URL or private invitation when prompted. Confirm the destination, then authorize Google in the browser. Verify the requested team and role before accepting an invitation. Keep the URL fragment, browser callback and credentials private.
 
-Login needs a browser on the same machine, an available loopback port 13315 and a working system credential store. On Linux install `xdg-open` and `secret-tool` and start a Secret Service session. Use the team alias from the login result.
+Login needs a browser on the same machine, an available loopback port 13315 and a writable home directory. On Linux, install `xdg-open` to launch the browser. Use the team alias from the login result.
+
+`th` saves a [private plaintext session](../SECURITY.md) for each connection under `~/.th/credentials/`. It stays in place when the CLI updates. If you previously signed in using a system credential store, sign in once per account with the team URL. Your aliases and workspaces remain registered. Current members can reuse the URL without a new invitation.
 
 ```sh
 th whoami --team example

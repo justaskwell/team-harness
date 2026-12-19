@@ -22,8 +22,5 @@ unicode-normalization = "0.1"
 wait-timeout = "0.2"
 rustix = { version = "1", features = ["termios","process","fs"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3"
-
 [lints]
 workspace = true
