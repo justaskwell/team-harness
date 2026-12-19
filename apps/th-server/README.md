@@ -1,29 +1,27 @@
-# Team Harness service
+# Team Harness health service
 
-The [HTTP handler](src/lib.rs) is a single Wasm component built for `wasm32-wasip2`. Cell manages the listener and request lifecycle. The [manifest](cell.json) sets the default Cell name to `team-harness`, uses private access and creates an ephemeral instance per request.
+The [handler](src/lib.rs) runs as a single `wasm32-wasip2` component. Cell owns the listener and request lifecycle. The [manifest](cell.json) uses the default Cell name `team-harness`, private transport and ephemeral execution. The current handler requires no database or repository access.
 
-## Health check
+## HTTP behavior
 
-`GET /health` returns HTTP 200 with the handler status and package version. For example, version 0.1.0 returns
+[Start a local session](../../docs/getting-started.md#check-the-local-service). The Cell CLI supplies local transport credentials. The following responses describe requests that reach the handler.
+
+| Request | Status | Result |
+| --- | --- | --- |
+| `GET /health` | 200 | Handler status and running package version |
+| Another method at `/health` | 405 | `method_not_allowed` with `Allow: GET` |
+| Any other path | 404 | `not_found` |
+
+A successful response from version 0.1.0 looks like this.
 
 ```json
 {"status":"ok","version":"0.1.0"}
 ```
 
-Other methods on this path return 405 with `Allow: GET`. Unknown paths return 404. A successful health check only confirms that the handler responded. It does not check a team identity, permissions, or Git connectivity.
+Handler errors use JSON fields `name`, `message` and `data`. A transport rejection may occur before the handler runs. Health confirms the handler responded. It says nothing about identity, access to a team or Git connectivity.
 
-The archive includes the [OpenAPI description](_cell/openapi.json) and [health skill](_cell/SKILL.md). The corresponding MCP tool is `team_harness_health`.
+## MCP and packaging
 
-## Local checks
+Cell exposes the health operation as `team_harness_health`. The package includes the [OpenAPI description](_cell/openapi.json) and [health skill](_cell/SKILL.md). This skill describes the service health check only.
 
-Follow the [root setup instructions](../../README.md#run-the-service-locally). Run the following commands from the repository root.
-
-| Command | Result |
-| --- | --- |
-| `make build-server` | Build the Wasm component with the same [release settings](.cargo/config.toml) used by Cell. |
-| `make verify` | Check module boundaries and formatting, run Clippy and tests, and build the CLI and Wasm component. |
-| `make dev` | Start a local private Cell session managed by the Cell CLI. |
-| `make smoke` | Check HTTP 200, 405, and 404 responses plus MCP discovery and invocation against the running session. |
-| `make pack` | Write `apps/th-server/.cell/artifacts/team-harness.tar.gz` locally. |
-
-The service currently needs no database or repository access. Its [package manifest](Cargo.toml) depends on [history](../../modules/history/src/lib.rs) and [publishing](../../modules/publish/src/lib.rs). Neither module exposes a business endpoint yet.
+From the root, `make smoke` exercises the HTTP cases and the MCP operation against `make dev`. Use `make build-server` for the component and `make pack` for the archive. The [build guide](../../CONTRIBUTING.md#workspace) explains the two targets and shared checks.

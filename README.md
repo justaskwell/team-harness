@@ -1,23 +1,12 @@
 # Team Harness
 
-Team Harness is a CLI and a WebAssembly service for sharing coding agent skills, engineering rules, and a catalog of source repositories. The goal is to let people keep their own working environment and choose which improvements to share with their team.
+Team Harness is a local-first toolkit for people who work with coding agents. Its goal is to help you improve the instructions and skills you use on real tasks and share selected changes with a team.
 
-**Early development.** The current `th` binary supports help and version queries. The service exposes a health check over HTTP and MCP. Sign-in, invitations, workspace setup, synchronization, and publishing are planned. There is no installable product release yet.
+**Early development.** The native `th` executable currently prints help and version information. A separate WebAssembly service answers a health check over HTTP and MCP. There is no installable product release yet.
 
-## Workspace
+## Try it locally
 
-One [Cargo workspace](Cargo.toml) and one lockfile cover two independently built applications.
-
-| Package | Source | Build | Output |
-| --- | --- | --- | --- |
-| `th` | [Native CLI](apps/th/) | `make build-cli` | `target/release/th` |
-| `th-server` | [Cell service](apps/th-server/README.md) | `make build-server` | `target/wasm32-wasip2/release/th_server.wasm` |
-
-The service depends on the [history](modules/history/) and [publish](modules/publish/) modules. Each application owns its entry point. Run `make architecture` to check the dependency boundaries and write `target/architecture/module-graph.json`.
-
-## Try the CLI
-
-Install [Rust](https://rustup.rs/) with the toolchain specified in [rust-toolchain.toml](rust-toolchain.toml). From the repository root, run
+Install [Rust with rustup](https://rustup.rs/) and Git. From the repository root, build the CLI and inspect the commands available in this checkout.
 
 ```sh
 cargo build --locked --release -p th
@@ -25,24 +14,27 @@ cargo build --locked --release -p th
 ./target/release/th --version
 ```
 
-These commands work without a team account or a running service. The initial client targets are Apple Silicon Macs and x86-64 Linux.
+The [toolchain file](rust-toolchain.toml) selects the compiler and components. A first build downloads dependencies. Running the CLI needs no team account or service. The initial client targets are Apple Silicon Macs and x86-64 Linux.
 
-## Run the service locally
+- [Run the CLI and service locally](docs/getting-started.md)
+- [Inspect the health endpoint and MCP tool](apps/th-server/README.md)
+- [Diagnose local setup failures](docs/troubleshooting.md)
+- [Build, test and contribute](CONTRIBUTING.md)
+- [Report a security concern](SECURITY.md)
 
-The [server](apps/th-server/README.md) builds a single Wasm component with the public [Cell SDK v0.9.0](https://github.com/opncool/cell-sdk/tree/v0.9.0). Install the matching [Cell CLI](https://github.com/opncool/cell-sdk/releases/tag/v0.9.0) and put the `cell` executable on your path. The Make targets also require GNU Make and Python 3.
+## The intended workflow
 
-```sh
-make verify
-make dev
-```
+Imagine that a diagnostic script misses an intermittent sign-in failure. You fix it locally, test the case and share the updated skill while keeping a draft change to `AGENTS.md` private. A teammate can review the fix and decide when to use it in a fresh coding session.
 
-Keep the development session running. In a second terminal at the repository root, run `make smoke`. It checks the HTTP responses and calls the MCP health tool. Stop the development session with Ctrl-C. Use `make pack` to build a local archive without deploying it.
+In the planned workflow, you can work independently or join a team. Both kinds of workspace use the same conventions.
 
-## How sharing will work
+- `AGENTS.md` sets everyday expectations and points to relevant skills.
+- Skills package task-specific guidance in `SKILL.md` alongside any references, scripts and examples.
+- `repositories.yaml` describes the code repositories available to explore.
 
-A team will maintain skills, rules, and repository descriptions as versioned files. A new member will join by invitation, download the team's history, and fetch business source code separately using their own access. The first integration will target Codex.
+Project-specific instructions stay with the code. Each member uses their own source access. Codex is the first integration target.
 
-For example, a member who fixes a troubleshooting script will be able to preview and publish that file while keeping a draft rule local. A teammate will be able to inspect the change and decide when to adopt it. The service will mediate access to the shared Git history so members do not need credentials for its backing repository.
+Personal setup, sign-in, invitations, synchronization and selective publication are still under development. The current service is suitable for local health checks only.
 
 ## License
 
