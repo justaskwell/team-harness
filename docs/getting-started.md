@@ -90,7 +90,7 @@ If the result is uncertain, use [receipt recovery](troubleshooting.md#an-interru
 
 ## Check the local service
 
-Install [Cell CLI v0.9.0](https://github.com/opncool/cell-sdk/releases/tag/v0.9.0). The [Cargo workspace](../Cargo.toml) uses the matching public SDK. From the checkout run `make cell-check` and `make dev`. In a second terminal run `make smoke` from the same checkout. Expect HTTP health, method rejection, unknown-path and MCP health checks. Stop the session with Ctrl-C.
+Install [Cell CLI v0.13.0](https://github.com/opncool/cell-sdk/releases/tag/v0.13.0). The [Cargo workspace](../Cargo.toml) uses the matching public SDK. From the checkout run `make cell-check` and `make dev`. In a second terminal run `make smoke` from the same checkout. Expect HTTP health, method rejection, unknown-path and MCP health checks. Stop the session with Ctrl-C.
 
 Use `make integration` for a two-member local exercise and `make pack` for `apps/th-server/.cell/artifacts/team-harness.tar.gz`. Neither command deploys anything. See the [operator guide](../apps/th-server/README.md) for identity, storage and service configuration.
 

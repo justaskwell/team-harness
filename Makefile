@@ -1,6 +1,6 @@
 PYTHON ?= python3
 CELL ?= $(if $(wildcard .local/bin/cell),.local/bin/cell,cell)
-CELL_VERSION := 0.9.0
+CELL_VERSION := 0.13.0
 APP := apps/th-server
 WASM := wasm32-wasip2
 

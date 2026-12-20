@@ -1,6 +1,6 @@
 # Contributing to Team Harness
 
-Start with [the local walkthrough](docs/getting-started.md). For full development checks install Git, GNU Make and Python 3 in addition to the [pinned Rust toolchain](rust-toolchain.toml). Use Cell CLI v0.9.0 for local service runs and packaging.
+Start with [the local walkthrough](docs/getting-started.md). For full development checks install Git, GNU Make and Python 3 in addition to the [pinned Rust toolchain](rust-toolchain.toml). Use Cell CLI v0.13.0 for local service runs and packaging.
 
 ## Workspace
 
