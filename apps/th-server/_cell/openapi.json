@@ -2,7 +2,7 @@
   "openapi": "3.1.2",
   "info": {
     "title": "Team Harness",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "Team discovery, verified Git history, selective publication and receipt lookup."
   },
   "servers": [

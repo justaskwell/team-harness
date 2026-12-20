@@ -18,7 +18,7 @@ from git_fixture import GitFixture
 def configured_home(root, owner, url):
     home = root / owner
     settings = home / ".th/config.json"
-    settings.parent.mkdir(parents=True)
+    settings.parent.mkdir(mode=0o700, parents=True)
     connection = dict(server=url+"/th/", workspace_id="space-work", connection_id=owner,
                       space="fixture", binding_id="binding", application_id="app",
                       account_id=owner, role="editor")

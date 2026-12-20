@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+- Upgrade a managed v0.2.0 installation with `th update`. Keep existing checkouts, sessions and publication receipts. Automatic imports from v0.1.x are removed. If you still use v0.1.x storage, complete and verify your move with v0.2.0 first.
+- **CLI change for scripts.** Use `--review` to save a plan for publication, membership removal, revocation, leaving a team or running and enabling schedules. After approval use the returned confirmation command. Direct `--dry-run` checks save nothing. Inspect the installed schema for exact arguments, readiness blockers and result fields.
+- Review changes in the terminal, edit publication messages and resume interrupted work from the saved request. Check `th publish --help` for recovery.
+- The terminal installer links the bundled Skill by default. Use `--agents none` to opt out. Independent installations remain under your control. Check `th doctor` for version drift and detected agent entry points.
+- Search across local names, purposes and Skill keywords. Provide a local repository purpose with `th repo add owner/name --description "…"`. Read bounded local findings with `th schedule logs`.
+- Prepare a private seed and first Owner with `th operator bootstrap`. See [team setup](docs/team-setup.md). Deploying a service is a separate operation.
+
 
 - Apply one publication policy in the CLI and service. Check retained Skill and catalog metadata, path limits and collisions. Reserve all `Team-Harness-` message lines and reject repository components beginning with a dot or dash or ending in `.git`.
 - Operators should [check the current tree](apps/th-server/README.md#publication-validation) before deploying the stricter service.
