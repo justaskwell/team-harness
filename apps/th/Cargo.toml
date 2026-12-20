@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Team Harness workspace CLI"
 
 [dependencies]
+unicode-width = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { workspace = true, features = ["string"] }
 serde_json.workspace = true

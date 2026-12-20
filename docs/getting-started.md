@@ -142,6 +142,8 @@ Run `th publish` in a terminal to choose files. Explicit paths select files or d
 
 For a direct change, `--dry-run` inspects without saving anything. The JSON mode is `dry_run`. Apply by omitting the flag. For a reviewed change, `--review` saves the exact plan locally and returns mode `review`, a `review_id` and the argument array `confirm_command`. Only run that command after approval. Never repeat action inputs with `--confirm`. Check `action_kind` and `unattended_forms` in the installed schema when updating scripts.
 
+In the terminal, inspect the target, selected versions, remaining local files, size and full diff. Press Enter to keep the displayed message or type a replacement. Editing produces a new review ID and redisplays the exact change. Only the final confirmation sends it.
+
 An agent can prepare a publication without submitting it.
 
 ```sh

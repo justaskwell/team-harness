@@ -1,7 +1,6 @@
 //! Only the member's terminal handles invitations and the browser handoff.
 use super::transport::{Api, CALLBACK, ORIGIN};
 use super::{Error, Result, field, invalid};
-use rustix::termios::{self, QueueSelector};
 use serde_json::json;
 use std::{
     fs::{File, OpenOptions},
@@ -37,13 +36,7 @@ fn cancelled() -> Error {
 }
 
 pub(super) fn confirm(prompt: &str) -> Result<()> {
-    let mut tty = terminal(true)?;
-    // A second pasted line must never authorize the next step.
-    termios::tcflush(&tty, QueueSelector::IFlush).map_err(|_| private_required())?;
-    write!(tty, "{prompt} [y/N] ")?;
-    tty.flush()?;
-    let mut input = String::new();
-    BufReader::new(tty).read_line(&mut input)?;
+    let input = crate::runtime::prompt(&format!("{prompt} [y/N]"))?;
     if matches!(input.trim(), "y" | "Y" | "yes") {
         Ok(())
     } else {

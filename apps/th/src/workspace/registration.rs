@@ -6,7 +6,7 @@ use super::{
     registrations, registry, registry_matches, state,
 };
 use crate::page;
-use std::{io, path};
+use std::path;
 
 pub fn list(m: &ArgMatches) -> Result<Value> {
     let mut result = page(m, storage_rows()?)?;
@@ -253,11 +253,9 @@ pub(super) fn recovery(
     }
     let directory = &row["path"];
     let scope = row["team"].as_str().unwrap_or("personal");
-    eprint!(
-        "The registered directory {directory} is empty or missing. Forget the local registration for {scope:?} and initialize again? [y/N] "
-    );
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
+    let answer = crate::runtime::prompt(&format!(
+        "The registered directory {directory} is empty or missing. Forget the local registration for {scope:?} and initialize again? [y/N]"
+    ))?;
     if !matches!(answer.trim(), "y" | "Y" | "yes") {
         return Err(Error::input("CANCELLED", "Kept the original registration."));
     }

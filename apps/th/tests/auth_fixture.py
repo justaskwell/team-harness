@@ -5,6 +5,7 @@ import json
 import schema_check
 import os
 import pty
+import re
 import select
 import subprocess
 import sys
@@ -460,6 +461,30 @@ def scenario(root, st, base):
     assert (a.home / "work/.agents/skills/diagnose/SKILL.md").read_text() == text
     assert (a.home / "work/AGENTS.md").read_text() == "Use the team skills.\n"
     assert a.work("skill", "show", "diagnose")
+    # Real terminal review, decline, EOF and pasted confirmation.
+    message_prompt=b"Commit message (Enter keeps the displayed message): "
+    publish_prompt=b"Publish exactly this preview? [y/N] "
+    args=("--workspace","work","publish","AGENTS.md")
+    draft.write_text("Line one\nLine two\x1b[31m\n")
+    before=st.git.git("rev-parse","HEAD")
+    for replies in [
+        [(message_prompt,"Draft title\ny"), (publish_prompt,"n")],
+        [(message_prompt,b"\x04")],
+        [(message_prompt,""), (publish_prompt,b"\x04")],
+    ]:
+        b.terminal(*args,replies=replies,code=2)
+        assert st.git.git("rev-parse","HEAD")==before
+    output=b.terminal(*args,replies=[(message_prompt,"Publish guidance"),(publish_prompt,"y")])
+    assert "diff --git" in output and "\n+Line one\r\n+Line two" in output
+    assert "\x1b" not in output and '"patch":' not in output
+    assert "100644" in output and "4 MiB" in output and "Remaining local" in output
+    ids=re.findall(r"Review  (p_[a-f0-9]{64})",output)
+    assert len(ids)==2 and ids[0]!=ids[1]
+    saved=json.loads((b.home/"work/.git/th"/(ids[1]+".json")).read_text())
+    assert saved["message"]=="Publish guidance"
+    assert st.git.git("show","HEAD:AGENTS.md")==draft.read_text().strip()
+    assert st.git.sends==2
+    a.work("sync")
     spare = a.invite("viewer")
     b.login(spare, paste="\x1b[200~  "+spare+"  \n\x1b[201~")
     assert b.run("whoami")["role"] == "editor" and len(a.run("member", "invitations")["items"]) == 1
@@ -473,7 +498,7 @@ def scenario(root, st, base):
     confirm(a,"remove",review(a,"remove","blair"))
     assert b.run("whoami", code=3)["code"] == "ACCESS_DENIED"
     b.work("sync", code=3)
-    assert draft.read_text() == "A private working draft.\n" and script.read_text() == text
+    assert draft.read_text().startswith("Line one") and script.read_text() == text
     b.login(spare, "y")
     confirm(b,"leave",review(b,"leave"))
     assert "blair" not in st.members

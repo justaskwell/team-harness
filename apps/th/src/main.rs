@@ -281,10 +281,12 @@ fn main() -> ExitCode {
     if !inspect && update::startup(&args) {
         return ExitCode::SUCCESS;
     }
+    let mut operation = String::new();
     let result = match cli::cli().try_get_matches_from(args) {
         Ok(m) => {
+            operation = cli::leaf(&m).0;
             if !inspect {
-                update::schedule(&cli::leaf(&m).0);
+                update::schedule(&operation);
             }
             execute(&m).map(|mut data| {
                 if dry {
@@ -315,7 +317,7 @@ fn main() -> ExitCode {
             if machine {
                 println!("{}", json!({"status":"ok","data":v}));
             } else {
-                print!("{}", output::human(v));
+                print!("{}", output::list(&operation, v));
             }
             ExitCode::SUCCESS
         }

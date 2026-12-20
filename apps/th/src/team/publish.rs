@@ -392,9 +392,21 @@ impl Team<'_> {
         }
         self.ready_to_preview()?;
         crate::review::check(&self.state, true)?;
-        let preview = self.preview(m, interactive)?;
+        let mut preview = self.preview(m, interactive)?;
+        let mut details = preview.details(self)?;
+        if interactive && !m.get_flag("review") {
+            eprint!("{}", crate::output::publication(&details));
+            let message = prompt("Commit message (Enter keeps the displayed message):")?;
+            if !message.is_empty() && message != preview.message {
+                if !th_resources::valid_message(&message) {
+                    return Err(invalid("Invalid commit message or reserved trailer"));
+                }
+                preview.message = message;
+                details = preview.details(self)?;
+                eprint!("{}", crate::output::publication(&details));
+            }
+        }
         let id = preview.id()?;
-        let details = preview.details(self)?;
         let path = self.state.join(format!("{id}.json"));
         if path.is_symlink() || path.try_exists()? {
             self.frozen(&id)?;
@@ -412,7 +424,7 @@ impl Team<'_> {
         if details["exceeds_size_limit"] == true {
             return Err(too_large(&id, details["encoded_bytes"].clone()));
         }
-        eprintln!("{}", serde_json::to_string_pretty(&details)?);
+
         match prompt("Publish exactly this preview? [y/N]") {
             Ok(answer) if answer.eq_ignore_ascii_case("y") => self.confirm(&id),
             _ => {
