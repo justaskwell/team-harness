@@ -1,11 +1,15 @@
-use crate::resources::{self, SCOPE, STRUCTURE};
+use crate::resources::{SCOPE, STRUCTURE};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cell_sdk::Method;
 use history::{Error, INPUT, LIMIT, Repository, Result, Transport, UPSTREAM, oid};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
+use th_resources as resources;
 
 pub const MISMATCH: Error = Error::new(
     422,
@@ -33,7 +37,7 @@ enum Content {
 impl Change {
     fn mode(&self) -> Result<&str> {
         match (self.mode.as_deref(), &self.content) {
-            (Some(mode @ ("100644" | "100755")), _) => Ok(mode),
+            (Some(mode), _) if resources::valid_mode(mode) => Ok(mode),
             (None, Content::Link { sha: Value::Null }) => Ok("100644"),
             _ => Err(STRUCTURE),
         }
@@ -83,7 +87,7 @@ fn index(nodes: Vec<Node>) -> Result<Index> {
         }
         if node.kind != "blob"
             || !oid(&node.sha)
-            || !matches!(node.mode.as_str(), "100644" | "100755")
+            || !resources::valid_mode(&node.mode)
             || index.insert(node.path, (node.mode, node.sha)).is_some()
         {
             return Err(STRUCTURE);
@@ -93,7 +97,9 @@ fn index(nodes: Vec<Node>) -> Result<Index> {
 }
 
 fn blob(path: &str, bytes: &[u8]) -> Result<String> {
-    resources::check_data(path, bytes)?;
+    if resources::metadata(path).is_some_and(|meta| !meta.valid(bytes)) {
+        return Err(STRUCTURE);
+    }
     let mut digest = Sha1::new();
     digest.update(format!("blob {}\0", bytes.len()));
     digest.update(bytes);
@@ -164,6 +170,59 @@ async fn entries<T: Transport>(
     Ok(entries)
 }
 
+#[derive(Deserialize)]
+struct Blob {
+    encoding: String,
+    content: String,
+}
+
+// New bytes were checked in apply(). Fetch only retained metadata, including
+// mode-only edits. The authoritative tree supplies every object identifier.
+async fn check_retained<T: Transport>(
+    repo: &Repository<T>,
+    index: &Index,
+    files: &[Change],
+) -> Result<()> {
+    let supplied: BTreeSet<_> = files
+        .iter()
+        .filter(|file| !matches!(file.content, Content::Link { .. }))
+        .map(|file| &file.path)
+        .collect();
+    let mut retained = BTreeMap::new();
+    for (path, (_, sha)) in index {
+        if resources::metadata(path).is_none() || supplied.contains(path) {
+            continue;
+        }
+        retained.entry(sha).or_insert_with(Vec::new).push(path);
+    }
+    // Share the regular upstream request timeout across all metadata reads.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    for (sha, paths) in retained {
+        let remaining = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis();
+        let mut data: Blob = repo
+            .api_with_timeout(
+                Method::Get,
+                &format!("git/blobs/{sha}"),
+                vec![],
+                u64::try_from(remaining).map_err(|_| UPSTREAM)?,
+            )
+            .await?;
+        if data.encoding != "base64" {
+            return Err(UPSTREAM);
+        }
+        data.content.retain(|ch| !matches!(ch, '\r' | '\n'));
+        let bytes = STANDARD.decode(data.content).map_err(|_| UPSTREAM)?;
+        for path in paths {
+            if blob(path, &bytes)? != *sha {
+                return Err(UPSTREAM);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn prepare<T: Transport>(
     repo: &Repository<T>,
     base: &str,
@@ -187,7 +246,16 @@ pub async fn prepare<T: Transport>(
     for file in &files {
         apply(&mut index, file)?;
     }
-    resources::layout(index.keys())?;
+    resources::layout(
+        index
+            .iter()
+            .map(|(path, (mode, _))| (path.as_str(), mode.as_str())),
+    )
+    .map_err(|err| match err {
+        resources::Violation::Scope(_) => SCOPE,
+        resources::Violation::Structure(_) => STRUCTURE,
+    })?;
+    check_retained(repo, &index, &files).await?;
     let entries = entries(repo, files, &index).await?;
     let mut value = json!({"base_tree":base});
     value["tree"] = Value::Array(entries);

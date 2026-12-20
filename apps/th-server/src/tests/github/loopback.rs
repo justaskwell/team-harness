@@ -195,6 +195,46 @@ impl Profile {
     }
 }
 
+// Exercise both real adapters against identical invalid inputs. No valid
+// publication is sent here. The successful flow below verifies acceptance.
+fn reject_invalid_resources(alex: &Profile) {
+    let fixture = Fixture::new();
+    for (path, content, message) in [
+        (
+            "repositories.yaml",
+            "version: 1\nrepositories:\n- id: 1\n  name: org/-bad\n  description: Test\n  url: https://github.com/org/-bad.git\n",
+            "Test",
+        ),
+        (
+            "repositories.yaml",
+            "version: 1\nrepositories:\n- id: 1\n  name: org/bad.git\n  description: Test\n  url: https://github.com/org/bad.git.git\n",
+            "Test",
+        ),
+        (
+            ".agents/skills/task/SKILL.md",
+            "---\nname: other\ndescription: Test\n---\n",
+            "Test",
+        ),
+        ("README.md", "Test", "Test\n\n  team-Harness-Extra: no"),
+    ] {
+        let file = alex.root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, content).unwrap();
+        alex.run(2, &["publish", path, "--dry-run", "-m", message]);
+        fs::remove_file(file).unwrap();
+
+        fixture.git(&["read-tree", "HEAD"], b"");
+        fixture.write(path, "100644", &fixture.blob(content.as_bytes()));
+        let request = json!({"base":fixture.head(),"request_id":"bad","scope":[path],
+            "expected_tree":fixture.git(&["write-tree"],b""),"message":message,
+            "files":[{"path":path,"mode":"100644","content":content}]});
+        let (status, reply) = query(&fixture, member("editor"), SEND, Some(&request));
+        assert!(matches!(status, 400 | 422), "{status}: {reply}");
+    }
+    assert_eq!(fixture.trees.get(), 0);
+    assert_eq!(fixture.commits.get(), 0);
+}
+
 #[test]
 #[ignore = "requires the debug th binary and loopback access"]
 fn cli_to_service() {
@@ -221,6 +261,7 @@ fn cli_to_service() {
         let account = who.run(0, &["whoami"]);
         assert_eq!(account["account_id"], who.user);
     }
+    reject_invalid_resources(&alex);
     fs::write(alex.root.join("AGENTS.md"), "Unpublished draft\n").unwrap();
     let directory = alex.root.join(".agents/skills/task");
     fs::create_dir_all(&directory).unwrap();

@@ -69,21 +69,7 @@ pub(super) fn set(tree: &mut Tree, path: &str, value: Option<&Entry>) {
         tree.remove(path);
     }
 }
-pub(super) fn shared(p: &str) -> bool {
-    matches!(
-        p,
-        "AGENTS.md" | "README.md" | ".gitignore" | "repositories.yaml"
-    ) || (p.starts_with(".agents/skills/") && p.split('/').count() >= 4 && safe(p))
-}
-pub(super) fn safe(p: &str) -> bool {
-    !p.contains('\\')
-        && !p.chars().any(char::is_control)
-        && p.split('/').all(|s| {
-            !matches!(s, "" | "." | "..")
-                && !s.eq_ignore_ascii_case(".git")
-                && !s.ends_with([' ', '.'])
-        })
-}
+pub(super) use th_resources::{allowed as shared, safe};
 pub(super) fn scope(p: &str) -> bool {
     shared(p) || ((p == ".agents/skills" || p.starts_with(".agents/skills/")) && safe(p))
 }

@@ -115,6 +115,22 @@ impl<T: Transport> Repository<T> {
         path: &str,
         body: Vec<u8>,
     ) -> Result<R> {
+        self.api_with_timeout(method, path, body, 8000).await
+    }
+
+    /// Apply a caller's remaining budget to a repository request.
+    /// # Errors
+    /// Reject exhausted budgets and unverifiable upstream responses.
+    pub async fn api_with_timeout<R: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Vec<u8>,
+        timeout_ms: u64,
+    ) -> Result<R> {
+        if timeout_ms == 0 {
+            return Err(UPSTREAM);
+        }
         let request = OutboundRequest::new(
             method,
             format!("https://api.github.com/repos/{}/{path}", self.name),
@@ -126,7 +142,7 @@ impl<T: Transport> Repository<T> {
         .header("user-agent", "Team-Harness")
         .header("accept", "application/vnd.github+json")
         .header("content-type", "application/json")
-        .timeout_ms(8000)
+        .timeout_ms(timeout_ms.min(8000))
         .body(body);
         let response = self.transport.send(request).await?;
         match response.status() {

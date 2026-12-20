@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/*", "modules/*"]
+members = ["apps/*", "modules/*", "crates/*"]
 
 [workspace.metadata.modular-monolith]
 data-mode = "isolated"
@@ -12,6 +12,7 @@ rust-version = "1.99.0"
 publish = false
 
 [workspace.dependencies]
+th-resources = { path = "crates/th-resources" }
 cell-sdk = { git = "https://github.com/opncool/cell-sdk.git", tag = "v0.13.0" }
 clap = "4"
 futures = "0.3"

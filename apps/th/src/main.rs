@@ -10,7 +10,6 @@ mod update;
 mod workspace;
 
 use clap::ArgMatches;
-use resources::validate_catalog;
 use runtime::{Error, Result, git, page};
 use serde_json::{Value, json};
 use std::{

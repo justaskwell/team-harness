@@ -17,20 +17,8 @@ pub(super) fn meta(path: &Path) -> Option<(String, String)> {
     valid_metadata(&raw)
 }
 
-pub fn valid_metadata(raw: &str) -> Option<(String, String)> {
-    let text = raw.replace("\r\n", "\n");
-    let (header, rest) = text.strip_prefix("---\n")?.split_once("\n---")?;
-    if !rest.is_empty() && !rest.starts_with('\n') {
-        return None;
-    }
-    let value: Value = serde_yaml_ng::from_str(header).ok()?;
-    let name = value["name"].as_str()?;
-    let purpose = value["description"].as_str()?;
-    if name.trim().is_empty() || purpose.trim().is_empty() || purpose.chars().count() > 1024 {
-        return None;
-    }
-    Some((name.to_owned(), purpose.trim().to_owned()))
-}
+pub use th_resources::valid_metadata;
+
 fn sources(w: Option<&Workspace>) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>)> {
     let home = workspace::home()?;
     let cwd = env::current_dir()?;

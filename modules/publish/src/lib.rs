@@ -33,18 +33,7 @@ struct Candidate {
     parents: Vec<Object>,
 }
 
-fn valid_message(message: &str) -> bool {
-    !message.is_empty()
-        && message.trim() == message
-        && message.len() <= 8192
-        && !message
-            .chars()
-            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
-        && !message.lines().any(|line| {
-            let line = line.trim_start().to_ascii_lowercase();
-            line.starts_with("team-harness-request") || line.starts_with("team-harness-actor")
-        })
-}
+use th_resources::valid_message;
 
 enum Evidence {
     Current(String),

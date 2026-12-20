@@ -3,7 +3,6 @@ use clap::ArgMatches;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
     fs,
     path::{Component, Path, PathBuf},
     process::Command,
@@ -115,69 +114,30 @@ pub fn personal(op: &str, m: &ArgMatches, root: &Path) -> Result<Value> {
     Ok(result)
 }
 
-#[derive(Deserialize, Serialize, Debug)]
-#[serde(deny_unknown_fields)]
-struct Catalog {
-    version: u32,
-    repositories: Vec<Entry>,
-}
-#[derive(Deserialize, Serialize, Debug)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    id: u64,
-    name: String,
-    description: String,
-    url: String,
+use th_resources::{Catalog, CatalogError, Entry};
+
+fn repository_error() -> Error {
+    Error::input("INVALID_REPOSITORY", "Expected GitHub owner/name")
 }
 fn validate_name(name: &str) -> Result<()> {
-    if name.split('/').count() != 2
-        || name.split('/').any(|part| {
-            part.is_empty()
-                || part.starts_with('.')
-                || part.starts_with('-')
-                || part.to_ascii_lowercase().ends_with(".git")
-                || !part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        })
-    {
-        return Err(Error::input(
-            "INVALID_REPOSITORY",
-            "Expected GitHub owner/name",
-        ));
-    }
-    Ok(())
+    th_resources::valid_repository(name)
+        .then_some(())
+        .ok_or_else(repository_error)
 }
 fn catalog(data: &[u8]) -> Result<Catalog> {
-    let c: Catalog = serde_yaml_ng::from_slice(data).map_err(|_| {
-        Error::input(
+    th_resources::catalog(data).map_err(|e| match e {
+        CatalogError::Malformed => Error::input(
             "INVALID_CATALOG",
             "Check version, repositories and required catalog fields",
+        ),
+        CatalogError::Version => Error::input("CATALOG_VERSION", "Expected version 1"),
+        CatalogError::Name => repository_error(),
+        CatalogError::Entry(name) => Error::input(
+            "INVALID_CATALOG",
+            "Check repository ID, name, description, URL and duplicates",
         )
-    })?;
-    if c.version != 1 {
-        return Err(Error::input("CATALOG_VERSION", "Expected version 1"));
-    }
-    let (mut ids, mut names) = (HashSet::new(), HashSet::new());
-    for e in &c.repositories {
-        validate_name(&e.name)?;
-        if e.id == 0
-            || e.description.trim().is_empty()
-            || e.url != format!("https://github.com/{}.git", e.name)
-            || !ids.insert(e.id)
-            || !names.insert(e.name.to_ascii_lowercase())
-        {
-            return Err(Error::input(
-                "INVALID_CATALOG",
-                "Check repository ID, name, description, URL and duplicates",
-            )
-            .data(json!({"name":e.name})));
-        }
-    }
-    Ok(c)
-}
-pub fn validate_catalog(bytes: &[u8]) -> Result<()> {
-    catalog(bytes).map(drop)
+        .data(json!({"name":name})),
+    })
 }
 
 #[derive(Deserialize, Serialize)]
@@ -508,7 +468,7 @@ pub fn repo(op: &str, m: &ArgMatches, root: &Path) -> Result<Value> {
     }
     let text = serde_yaml_ng::to_string(&c)
         .map_err(|_| Error::new(1, "CATALOG_WRITE", "Could not encode catalog"))?;
-    validate_catalog(text.as_bytes())?;
+    catalog(text.as_bytes())?;
     workspace::write(&path, text.as_bytes())?;
     Ok(json!({"repository":name,"catalog":path,"operation":op,"published":false}))
 }

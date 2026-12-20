@@ -19,7 +19,7 @@ uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 base64 = "0.22"
 url = "2"
-unicode-normalization = "0.1"
+th-resources.workspace = true
 wait-timeout = "0.2"
 rustix = { version = "1", features = ["termios","process","fs"] }
 

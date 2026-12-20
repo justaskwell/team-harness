@@ -28,6 +28,12 @@ impl Fixture {
         fixture
     }
     fn git(&self, args: &[&str], input: &[u8]) -> String {
+        String::from_utf8(self.raw_git(args, input))
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    }
+    fn raw_git(&self, args: &[&str], input: &[u8]) -> Vec<u8> {
         let mut process = Command::new("git")
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
@@ -51,10 +57,7 @@ impl Fixture {
             "{args:?} {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .trim_end()
-            .to_owned()
+        output.stdout
     }
     fn head(&self) -> String {
         self.git(&["rev-parse", "HEAD"], b"")
@@ -186,6 +189,13 @@ impl Transport for &Fixture {
                     nodes.push(json!({"mode":parts.next(),"type":parts.next(),"sha":parts.next(),"path":parts.next()}));
                 }
                 json!({"sha":sha,"truncated":false,"tree":nodes})
+            }
+            (Method::Get, q) if q.starts_with("git/blobs/") => {
+                let bytes = self.raw_git(
+                    &["cat-file", "blob", q.strip_prefix("git/blobs/").unwrap()],
+                    b"",
+                );
+                json!({"encoding":"base64","content":STANDARD.encode(bytes)})
             }
             (Method::Post, "git/blobs") => {
                 self.blobs.set(self.blobs.get() + 1);
@@ -451,4 +461,23 @@ fn mode_changes_and_deletions_must_preserve_valid_packages() {
     change["expected_tree"] = json!(repo.git(&["write-tree"], b""));
     assert_eq!(query(&repo, member("owner"), SEND, Some(&change)).0, 201);
     assert_eq!(repo.commits.get(), 3);
+}
+
+#[test]
+fn reject_invalid_retained_catalog_before_any_write() {
+    let repo = Fixture::new();
+    repo.write(
+        "repositories.yaml",
+        "100644",
+        &repo.blob(b"version: 2\nrepositories: []\n"),
+    );
+    repo.git(&["commit", "-qm", "Invalid catalog"], b"");
+    let body = publication(&repo);
+    let (status, reply) = query(&repo, member("editor"), SEND, Some(&body));
+    assert_eq!(status, 422, "{reply}");
+    assert_eq!(reply["name"], "invalid_resource");
+    assert_eq!(
+        (repo.blobs.get(), repo.trees.get(), repo.commits.get()),
+        (0, 0, 0)
+    );
 }

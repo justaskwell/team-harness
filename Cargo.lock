@@ -875,9 +875,8 @@ dependencies = [
  "history",
  "serde",
  "serde_json",
- "serde_yaml_ng",
  "sha1",
- "unicode-normalization",
+ "th-resources",
 ]
 
 [[package]]
@@ -1309,10 +1308,19 @@ dependencies = [
  "sha1",
  "sha2",
  "tempfile",
- "unicode-normalization",
+ "th-resources",
  "url",
  "uuid",
  "wait-timeout",
+]
+
+[[package]]
+name = "th-resources"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_yaml_ng",
+ "unicode-normalization",
 ]
 
 [[package]]

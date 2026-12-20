@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Apply one publication policy in the CLI and service. Check retained Skill and catalog metadata, path limits and collisions. Reserve all `Team-Harness-` message lines and reject repository components beginning with a dot or dash or ending in `.git`.
+- Operators should [check the current tree](apps/th-server/README.md#publication-validation) before deploying the stricter service.
+
 ## 0.2.0
 
 - Schedule reviewed commands per checkout with `th schedule`. Discover optional Skill recipes, run once, manage user timers and inspect bounded local logs.

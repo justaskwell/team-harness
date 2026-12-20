@@ -4,6 +4,14 @@ The [handler](src/lib.rs) runs as a single ephemeral Cell component built for `w
 
 Start with the [operator walkthrough](../../docs/team-setup.md) to establish the first Workspace Owner, initialize the private branch and verify access.
 
+## Publication validation
+
+Before rolling out stricter validation, check the complete official tree read-only at the current head using the candidate [resource rules](../../crates/th-resources/src/lib.rs). Recheck after any head or rule change. Resolve invalid resources separately before deployment. The service reserves the entire `Team-Harness-` prefix in submitted messages, including mixed case and indented lines. Existing service-generated receipt trailers belong to history and need no rewrite.
+
+The CLI and service reject paths over 4096 bytes, components over 255 bytes and paths deeper than 128 components. They check case and NFC collisions, complete Skill packages, matching metadata and canonical catalog entries. Each repository name component must start without a dot or dash and must not end in `.git`.
+
+The service reads each distinct retained Skill entry and catalog blob by its official Git object ID, including mode-only changes. No retained asset reads are needed. The extra reads share an eight-second upstream timeout within the component's ten-second wall limit. Measure publication latency and upstream quota use on a representative isolated tree before deployment. Failure to verify a retained object prevents publishing.
+
 ## Configuration
 
 Use a dedicated Cell Space with a default identity Realm, a Google Web application and one business Workspace. The [manifest](cell.json) requests public transport so members can sign in without a shared access secret. Run this component only behind a Cell gateway that strips caller-supplied identity headers and injects verified ones. The application checks the expected Realm, Workspace and current role on every protected request.

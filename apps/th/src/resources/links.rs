@@ -12,15 +12,7 @@ use std::{
 
 const SKILLS: &str = ".agents/skills";
 
-pub(crate) fn valid_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-        && !name.contains("--")
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-}
+pub(crate) use th_resources::valid_name;
 
 fn invalid(name: &str) -> Error {
     Error::input(

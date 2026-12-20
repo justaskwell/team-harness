@@ -16,7 +16,6 @@ use std::{
     io::{self, Write},
     time::{Duration, Instant},
 };
-use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 const MAX_PUBLICATION_BYTES: usize = 4 * 1024 * 1024;
@@ -205,57 +204,26 @@ fn select_source(view: &View, p: &str, m: &ArgMatches, interactive: bool) -> Res
         _ => Err(cancelled()),
     }
 }
-fn portable(t: &Tree) -> Result<()> {
-    let mut names = BTreeMap::new();
-    for (path, e) in t {
-        if !shared(path) || !matches!(e.mode.as_str(), "100644" | "100755") {
-            return Err(invalid("Invalid team resource or file mode").data(json!({"path":path})));
-        }
-        for (n, _) in path.match_indices('/').chain([(path.len(), "")]) {
-            let part = &path[..n];
-            if names
-                .insert(part.nfc().collect::<String>().to_lowercase(), part)
-                .is_some_and(|old| old != part)
-            {
-                return Err(invalid("Colliding paths").data(json!({"path":path})));
-            }
-        }
-        if let Some(rest) = path.strip_prefix(".agents/skills/") {
-            let (name, _) = rest.split_once('/').ok_or_else(cancelled)?;
-            if !crate::resources::links::valid_name(name)
-                || !t.contains_key(&format!(".agents/skills/{name}/SKILL.md"))
-            {
-                return Err(
-                    invalid("Select the complete skill with a valid name and SKILL.md")
-                        .data(json!({"path":path})),
-                );
-            }
-        }
-    }
-    Ok(())
-}
-fn skill(name: &str, bytes: &[u8]) -> Result<()> {
-    let bad = || {
-        invalid("SKILL.md needs matching name and nonempty description in YAML front matter")
-            .data(json!({"skill":name}))
-    };
-    let text = std::str::from_utf8(bytes).map_err(|_| bad())?;
-    if crate::resources::valid_metadata(text).is_none_or(|(actual, _)| actual != name) {
-        return Err(bad());
-    }
-    Ok(())
-}
 impl Team<'_> {
     pub(super) fn valid_tree(&self, tree: &Tree) -> Result<()> {
-        portable(tree)?;
-        if let Some(e) = tree.get("repositories.yaml") {
-            crate::validate_catalog(&self.contents(e)?)?;
-        }
+        th_resources::layout(tree.iter().map(|(p, e)| (p.as_str(), e.mode.as_str()))).map_err(
+            |error| {
+                let (reason, path) = match error {
+                    th_resources::Violation::Scope(path) => ("Invalid team resource", path),
+                    th_resources::Violation::Structure(path) => (
+                        "Check mode, path collisions and complete Skill packages",
+                        path,
+                    ),
+                };
+                invalid(reason).data(json!({"path":path}))
+            },
+        )?;
         for (path, e) in tree {
-            if let Some(rest) = path.strip_prefix(".agents/skills/")
-                && let Some((name, "SKILL.md")) = rest.split_once('/')
+            if let Some(metadata) = th_resources::metadata(path)
+                && !metadata.valid(&self.contents(e)?)
             {
-                skill(name, &self.contents(e)?)?;
+                return Err(invalid("Check repository catalog or Skill metadata")
+                    .data(json!({"path":path})));
             }
         }
         Ok(())
@@ -384,21 +352,10 @@ impl Team<'_> {
         let message = m
             .get_one::<String>("message")
             .map_or("Update shared resources", String::as_str)
-            .trim()
             .to_owned();
-        if message.is_empty()
-            || message.len() > 8192
-            || message
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\t' | '\n'))
-            || message.lines().any(|s| {
-                s.trim_start()
-                    .to_ascii_lowercase()
-                    .starts_with("team-harness-")
-            })
-        {
+        if !th_resources::valid_message(&message) {
             return Err(invalid(
-                "Use a nonempty message without reserved trailers (8192 bytes maximum)",
+                "Use a trimmed nonempty message without reserved trailers (8192 bytes maximum)",
             ));
         }
         Ok(Preview {
