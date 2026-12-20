@@ -222,13 +222,7 @@ fn portable(t: &Tree) -> Result<()> {
         }
         if let Some(rest) = path.strip_prefix(".agents/skills/") {
             let (name, _) = rest.split_once('/').ok_or_else(cancelled)?;
-            if name.len() > 64
-                || name.starts_with('-')
-                || name.ends_with('-')
-                || name.contains("--")
-                || !name
-                    .bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            if !crate::resources::links::valid_name(name)
                 || !t.contains_key(&format!(".agents/skills/{name}/SKILL.md"))
             {
                 return Err(
@@ -245,22 +239,8 @@ fn skill(name: &str, bytes: &[u8]) -> Result<()> {
         invalid("SKILL.md needs matching name and nonempty description in YAML front matter")
             .data(json!({"skill":name}))
     };
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| bad())?
-        .replace("\r\n", "\n");
-    let front = text
-        .strip_prefix("---\n")
-        .and_then(|s| s.split_once("\n---"))
-        .ok_or_else(bad)?;
-    if !front.1.is_empty() && !front.1.starts_with('\n') {
-        return Err(bad());
-    }
-    let meta: Value = serde_yaml_ng::from_str(front.0).map_err(|_| bad())?;
-    if meta["name"] != name
-        || meta["description"]
-            .as_str()
-            .is_none_or(|s| s.trim().is_empty() || s.chars().count() > 1024)
-    {
+    let text = std::str::from_utf8(bytes).map_err(|_| bad())?;
+    if crate::resources::valid_metadata(text).is_none_or(|(actual, _)| actual != name) {
         return Err(bad());
     }
     Ok(())

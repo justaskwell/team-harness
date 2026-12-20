@@ -45,7 +45,7 @@ fn execute(m: &ArgMatches) -> Result<Value> {
         _ => {}
     }
     let found = workspace::find(explicit)?;
-    if op == "doctor" || op.starts_with("skill.") {
+    if matches!(op, "doctor" | "skill.list" | "skill.search" | "skill.show") {
         return resources::inspect(op, m, found.as_ref());
     }
     if op == "status"
@@ -85,6 +85,10 @@ fn execute(m: &ArgMatches) -> Result<Value> {
             "Use th init <directory> or select an existing root with --workspace",
         )
     })?;
+    if matches!(op, "skill.install" | "skill.uninstall") {
+        let _guard = (!m.get_flag("dry-run")).then(|| w.locked()).transpose()?;
+        return resources::links::run(op, m, &w.root, interactive);
+    }
     let _guard = w.locked()?;
     if op.starts_with("repo.") {
         return resources::repo(op, m, &w.root);
@@ -116,8 +120,10 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
     let mut blockers = Vec::new();
     let mut action = None;
     let mut unknown = false;
-    let needs_root =
-        matches!(id, "publish" | "sync" | "diff" | "status") || id.starts_with("repo.");
+    let needs_root = matches!(
+        id,
+        "publish" | "sync" | "diff" | "status" | "skill.install" | "skill.uninstall"
+    ) || id.starts_with("repo.");
     let auth = cli::authority(id);
     if needs_root && w.is_none() {
         blockers.push(json!({"code":"WORKSPACE_REQUIRED","requires_user":false}));

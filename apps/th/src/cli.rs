@@ -90,11 +90,25 @@ fn resources() -> [Command; 2] {
                 command(name, about).arg(arg("repository", "GitHub owner/repository"))
             }),
         );
-    let skill = command("skill", "Find local skills without executing them")
+    let selection = |c: Command| {
+        c.arg(
+            Arg::new("names")
+                .num_args(1..)
+                .help("One or more workspace Skill names"),
+        )
+        .arg(flag("all", "Select all in this workspace").conflicts_with("names"))
+        .arg(dry())
+    };
+    let skill = command("skill", "Inspect Skills or manage user links to a workspace")
+        .subcommand(selection(command("install","Link trusted workspace Skills into ~/.agents/skills"))
+            .arg(opt("replace-from","For one name only, replace a link to this exact absolute source directory").conflicts_with("all"))
+            .after_help("In a terminal, omit names to choose. With --json, supply names or --all. Review a conflict before replacing its link. Files stay in place."))
+        .subcommand(selection(command("uninstall","Remove only user links to this workspace, keeping the Skills"))
+            .after_help("Specify names or --all. Use --dry-run to check which links would be removed."))
         .subcommand_required(true)
         .subcommand(paged(command(
             "list",
-            "List installed and workspace skills",
+            "List Skill sources, user links and conflicts",
         )))
         .subcommand(paged(
             command("search", "Search names and descriptions").arg(arg("keyword", "Search text")),
@@ -258,6 +272,8 @@ fn effect(op: &str) -> &'static str {
         }
         "repo.ensure" | "repo.sync" => "write a project checkout",
         "repo.add" | "repo.remove" => "edit the local catalog",
+        "skill.install" => "create or explicitly replace local user links to workspace Skills",
+        "skill.uninstall" => "remove local user links to workspace Skills, keeping their files",
         "update" => "replace the managed client and bundled Skill",
         _ => "inspect",
     }
@@ -277,6 +293,7 @@ pub fn argument_conflict(error: &clap::Error) -> Error {
             };
             if root
                 .get_subcommands()
+                .flat_map(|c| std::iter::once(c).chain(c.get_subcommands()))
                 .flat_map(Command::get_arguments)
                 .any(|arg| arg.get_long() == Some(name))
             {
@@ -291,6 +308,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     let mut v = json!({"id":id,"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
     "interaction":match id {
     "login"=>"browser authorization may be required",
+    "skill.install"=>"optional terminal selection, explicit names or --all for automation",
     "init"=>"may prompt to replace a stale registration in a terminal",
     "member.invite"=>"personal terminal required",
     "member.leave"|"member.remove"|"member.revoke"|"publish"=>"explicit confirmation",
@@ -314,7 +332,18 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 {"required":["confirm"],"effect":"publish approved snapshot"}
             ]);
         }
+        if matches!(id, "skill.install" | "skill.uninstall") {
+            v["unattended_forms"] = json!([{"select_one":["names","all"],"preview":"dry-run"}]);
+            if id == "skill.install" {
+                v["unattended_forms"][0]["replace-from"] =
+                    json!("one explicit name and its exact previous link target, never with --all");
+            }
+        }
         v["recovery"] = json!(match id {
+            "skill.install" =>
+                "Inspect skill list and conflict items. Review both sources before replacing a known link with --replace-from. Recheck after any failure.",
+            "skill.uninstall" =>
+                "Check skill list and doctor. Only links to the selected workspace can be removed.",
             "init" =>
                 "For STALE_REGISTRATION, verify the target, run forget_args with --json, then retry_args with --json. Never drop the --stale guard.",
             "workspace.forget" =>
@@ -331,6 +360,12 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             _ => "Check the target, inputs and reported blockers before retrying.",
         });
         v["output"] = json!(match id {
+            "skill.install" | "skill.uninstall" =>
+                "dry_run, changed and items with name, source, target, action and any current_source or comparison",
+            "skill.list" | "skill.search" =>
+                "items with source, entries, target, installed, installation, workspace_source, workspace_link and conflict, plus warnings, total_items and next_cursor",
+            "doctor" =>
+                "workspace, instructions, official_skill, skill_summary, skills, warnings and local tool status",
             "publish" =>
                 "preview_id, team alias, workspace_id, has_personal_commits and selection, or request_id and receipt. Inspect pending requests before retrying.",
             "status" => "versions, changes, preview, receipt or operation blockers",

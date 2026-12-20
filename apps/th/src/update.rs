@@ -224,6 +224,8 @@ pub fn schedule(op: &str) {
                 | "skill.list"
                 | "skill.show"
                 | "skill.search"
+                | "skill.install"
+                | "skill.uninstall"
                 | "repo.list"
                 | "repo.show"
                 | "repo.search"

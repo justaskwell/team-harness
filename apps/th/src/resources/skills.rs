@@ -1,0 +1,333 @@
+use super::{filter, links, remote};
+use crate::{Error, Result, Workspace, git, page, workspace};
+use clap::ArgMatches;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashSet},
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+pub(super) fn meta(path: &Path) -> Option<(String, String)> {
+    let target = path.metadata().ok()?;
+    if !target.is_file() || target.len() > 1024 * 1024 {
+        return None;
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    valid_metadata(&raw)
+}
+
+pub fn valid_metadata(raw: &str) -> Option<(String, String)> {
+    let text = raw.replace("\r\n", "\n");
+    let (header, rest) = text.strip_prefix("---\n")?.split_once("\n---")?;
+    if !rest.is_empty() && !rest.starts_with('\n') {
+        return None;
+    }
+    let value: Value = serde_yaml_ng::from_str(header).ok()?;
+    let name = value["name"].as_str()?;
+    let purpose = value["description"].as_str()?;
+    if name.trim().is_empty() || purpose.trim().is_empty() || purpose.chars().count() > 1024 {
+        return None;
+    }
+    Some((name.to_owned(), purpose.trim().to_owned()))
+}
+fn sources(w: Option<&Workspace>) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>)> {
+    let home = workspace::home()?;
+    let cwd = env::current_dir()?;
+    let base = w.map_or(cwd.as_path(), |ws| ws.root.as_path());
+    let mut dirs = vec![(home.join(".agents/skills"), "user")];
+    let mut docs = Vec::new();
+    let mut warnings = Vec::new();
+    let codex = env::var_os("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from);
+    for file in ["AGENTS.override.md", "AGENTS.md"] {
+        let p = codex.join(file);
+        if p.is_file() && !docs.contains(&json!(p)) {
+            docs.push(json!(p));
+            break;
+        }
+    }
+    let start = if cwd.starts_with(base) { &cwd } else { base };
+    // A task worktree may sit inside the main checkout. Include its own
+    // instructions and the enclosing harness, never the other checkout's files.
+    let project = start
+        .ancestors()
+        .take_while(|dir| *dir != home && (w.is_none() || *dir != base))
+        .find(|dir| dir.join(".git").exists());
+    for dir in start.ancestors() {
+        if project.is_some_and(|root| !dir.starts_with(root) && dir != base) {
+            continue;
+        }
+        for file in ["AGENTS.override.md", "AGENTS.md"] {
+            let p = dir.join(file);
+            if p.is_file() && !docs.contains(&json!(p)) {
+                docs.push(json!(p));
+                break;
+            }
+        }
+        if dir == home {
+            break;
+        }
+        let origin = if project.is_some_and(|root| dir.starts_with(root)) {
+            "project"
+        } else {
+            "workspace"
+        };
+        dirs.push((dir.join(".agents/skills"), origin));
+        if dir == base && w.is_some() || w.is_none() && Some(dir) == project {
+            break;
+        }
+    }
+    let mut by_source = BTreeMap::new();
+    for (dir, origin) in dirs {
+        let entries = match fs::read_dir(&dir) {
+            Ok(it) => it,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !dir.is_symlink() => continue,
+            Err(_) => {
+                warnings.push(json!({"path":dir,"code":"UNREADABLE_DIRECTORY"}));
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !(path.is_dir() || path.is_symlink()) {
+                continue;
+            }
+            let Ok(real) = path.canonicalize() else {
+                warnings.push(
+                    json!({"path":path,"code":"BROKEN_LINK","points_to":fs::read_link(&path).ok()}),
+                );
+                continue;
+            };
+            let Some((name, desc)) = meta(&real.join("SKILL.md")) else {
+                warnings.push(json!({"path":path,"code":"INVALID_SKILL"}));
+                continue;
+            };
+            let row = by_source.entry(real.clone()).or_insert_with(
+                || json!({"name":name,"description":desc,"source":real,"entries":[]}),
+            );
+            if let Some(entries) = row["entries"].as_array_mut() {
+                entries.push(json!({"path":path,"origin":origin}));
+            }
+        }
+    }
+    let mut skills = by_source.into_values().collect::<Vec<_>>();
+    for row in &mut skills {
+        row["entries"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(Value::to_string);
+    }
+    skills.sort_by_key(|r| r["name"].to_string());
+    installation_status(&mut skills, &home, w, &mut warnings);
+    warnings.sort_by_key(Value::to_string);
+    Ok((skills, docs, warnings))
+}
+fn installation_status(
+    skills: &mut [Value],
+    home: &Path,
+    w: Option<&Workspace>,
+    warnings: &mut Vec<Value>,
+) {
+    for group in skills.chunk_by_mut(|a, b| a["name"] == b["name"]) {
+        let name = group[0]["name"].as_str().unwrap().to_owned();
+        let duplicate = group.len() > 1;
+        if duplicate {
+            warnings.push(json!({"code":"DUPLICATE_SKILL","name":name}));
+        }
+        // External metadata can contain arbitrary names. Never treat these as paths.
+        let target = links::valid_name(&name).then(|| home.join(".agents/skills").join(&name));
+        let occupied = target
+            .as_ref()
+            .is_some_and(|p| p.is_symlink() || p.exists());
+        let current = target.as_ref().and_then(|p| p.canonicalize().ok());
+        let direct = target.as_ref().and_then(|p| {
+            fs::read_link(p)
+                .ok()
+                .map(|dest| links::destination(p, &dest))
+        });
+        let workspace_link = direct.as_ref().is_some_and(|dest| {
+            w.is_some_and(|ws| ws.root.join(".agents/skills").join(&name) == *dest)
+        });
+        for row in group {
+            let entries = row["entries"].as_array().unwrap();
+            let user = entries.iter().find(|e| e["origin"] == "user");
+            let installed = user.is_some();
+            let in_workspace = w.is_some_and(|ws| {
+                entries.iter().any(|e| {
+                    e["path"].as_str().is_some_and(|p| {
+                        Path::new(p).parent() == Some(ws.root.join(".agents/skills").as_path())
+                    })
+                })
+            });
+            let workspace_source = in_workspace
+                && target.is_some()
+                && name != "th"
+                && w.is_some_and(|ws| {
+                    let path = ws.root.join(".agents/skills").join(&name);
+                    json!(path) == row["source"] && links::check_source(&path, &name).is_ok()
+                });
+            if in_workspace && !workspace_source {
+                warnings
+                    .push(json!({"code":"SKILL_NOT_LINKABLE","name":name,"source":row["source"]}));
+            }
+            let blocked = occupied && current.as_ref().is_none_or(|p| json!(p) != row["source"]);
+            let installation = if let Some(entry) = user {
+                if Path::new(entry["path"].as_str().unwrap()).is_symlink() {
+                    "linked"
+                } else {
+                    "user"
+                }
+            } else if blocked {
+                "conflict"
+            } else if workspace_source {
+                "available"
+            } else {
+                "local"
+            };
+            if blocked && !duplicate {
+                warnings.push(json!({"code":"SKILL_TARGET_OCCUPIED","name":name,"path":target,"source":row["source"]}));
+            }
+            row["workspace_source"] = json!(workspace_source);
+            row["workspace_link"] = json!(installed && !blocked && workspace_link);
+            row["installed"] = json!(installed);
+            row["installation"] = json!(installation);
+            row["target"] = json!(target);
+            row["conflict"] = json!(duplicate || blocked);
+        }
+    }
+}
+fn resources(root: &Path, dir: &Path, all: &mut Vec<PathBuf>) -> Result<()> {
+    for ent in fs::read_dir(dir)? {
+        let ent = ent?;
+        if ent.file_type()?.is_dir() {
+            resources(root, &ent.path(), all)?;
+        } else {
+            all.push(ent.path().strip_prefix(root).unwrap().to_path_buf());
+        }
+    }
+    Ok(())
+}
+pub fn inspect(op: &str, m: &ArgMatches, w: Option<&Workspace>) -> Result<Value> {
+    let (mut rows, instructions, warnings) = sources(w)?;
+    match op {
+        "doctor" => {
+            let tools = workspace::home()?.join(".th");
+            let summary = json!({
+                "sources":rows.len(),
+                "workspace_links":rows.iter().filter(|r|r["workspace_link"]==true).count(),
+                "installed":rows.iter().filter(|r|r["installed"]==true).count(),
+                "conflicts":rows.iter().filter(|r|r["conflict"]==true).map(|r| r["name"].as_str()).collect::<HashSet<_>>().len(),
+                "broken_links":warnings.iter().filter(|w| w["code"]=="BROKEN_LINK").count(),
+            });
+            let mut info = json!({"cli_version":crate::cli::VERSION,"executable":env::current_exe()?,"managed":crate::update::managed(),
+ "git":git(&env::current_dir()?,&["--version"]).ok().map(|v|v.trim().to_owned()),"instructions":instructions,"workspace":w.map(|ws|&ws.root),
+ "mode":w.map(|ws|&ws.binding["mode"]),"connections":workspace::config()?["teams"].as_object().map_or(0,serde_json::Map::len),
+ "official_skill":rows.iter().filter(|r|r["name"]=="th").map(|v|json!({"source":v["source"],"managed":tools.join("current/skills/th").canonicalize().is_ok_and(|d|json!(d)==v["source"])})).collect::<Vec<_>>(),
+ "skill_summary":summary,"skills":rows,"warnings":warnings});
+            if let Some(name) = m.get_one::<String>("repo") {
+                info["repository"] = json!(remote(name)?);
+            }
+            Ok(info)
+        }
+        "skill.show" => {
+            let name = m.get_one::<String>("name").unwrap();
+            let dir = m
+                .get_one::<String>("source")
+                .map(fs::canonicalize)
+                .transpose()?;
+            rows.retain(|r| {
+                r["name"] == name.as_str() && dir.as_ref().is_none_or(|p| r["source"] == json!(p))
+            });
+            if rows.len() != 1 {
+                return Err(Error::input(
+                    "SKILL_SOURCE_REQUIRED",
+                    "Choose exactly one available skill using --source",
+                )
+                .data(json!({"candidates":rows})));
+            }
+            let mut row = rows.remove(0);
+            let root = Path::new(row["source"].as_str().unwrap());
+            let mut all = Vec::new();
+            resources(root, root, &mut all)?;
+            all.sort();
+            let content = fs::read_to_string(root.join("SKILL.md"))?;
+            row["content"] = json!(content);
+            row["resources"] = json!(all);
+            Ok(row)
+        }
+        _ => {
+            if op == "skill.search" {
+                filter(&mut rows, m);
+            }
+            let mut result = page(m, rows)?;
+            result["warnings"] = json!(warnings);
+            Ok(result)
+        }
+    }
+}
+
+// Compare only real files in a bounded Skill tree. A skipped file must never
+// result in an "identical" verdict. Report relative paths, never file contents.
+fn manifest(root: &Path) -> Option<BTreeMap<PathBuf, (bool, Vec<u8>)>> {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    if root.is_symlink()
+        || !root.is_dir()
+        || !root
+            .join("SKILL.md")
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file())
+    {
+        return None;
+    }
+    let mut result = BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    let mut budget = 16 * 1024 * 1024_u64;
+    let mut entries = 0;
+    while let Some(dir) = pending.pop() {
+        for item in fs::read_dir(dir).ok()? {
+            let item = item.ok()?;
+            entries += 1;
+            if entries > 1024 {
+                return None;
+            }
+            let path = item.path();
+            let kind = item.file_type().ok()?;
+            if kind.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let relative = path.strip_prefix(root).ok()?;
+            if !kind.is_file() || relative.to_str().is_none() {
+                return None;
+            }
+            let file = fs::File::open(&path).ok()?;
+            let exec = file.metadata().ok()?.permissions().mode() & 0o111 != 0;
+            let mut bytes = Vec::new();
+            file.take(budget + 1).read_to_end(&mut bytes).ok()?;
+            budget = budget.checked_sub(bytes.len() as u64)?;
+            result.insert(relative.to_owned(), (exec, bytes));
+        }
+    }
+    result.contains_key(Path::new("SKILL.md")).then_some(result)
+}
+
+pub(super) fn compare_sources(old: &Path, new: &Path) -> Value {
+    let Some((current, workspace)) = manifest(old).zip(manifest(new)) else {
+        return json!({"identical":null,"reason":"Comparison needs readable, bounded Skill packages with regular files"});
+    };
+    let only_current = current
+        .keys()
+        .filter(|p| !workspace.contains_key(*p))
+        .collect::<Vec<_>>();
+    let only_workspace = workspace
+        .keys()
+        .filter(|p| !current.contains_key(*p))
+        .collect::<Vec<_>>();
+    let modified = current
+        .keys()
+        .filter(|p| workspace.get(*p).is_some_and(|v| v != &current[*p]))
+        .collect::<Vec<_>>();
+    json!({"identical":only_current.is_empty() && only_workspace.is_empty() && modified.is_empty(),
+        "only_current":only_current,"only_workspace":only_workspace,"modified":modified})
+}

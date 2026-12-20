@@ -23,6 +23,27 @@ fn render(out: &mut String, depth: usize, key: &str, value: &Value) {
                 render(out, depth + 1, &format!("[{}]", i + 1), item);
             }
         }
+        Value::Object(fields) if key.starts_with('[') && fields.contains_key("workspace_link") => {
+            let name = text(value["name"].as_str().unwrap_or_default());
+            let state = value["installation"].as_str().unwrap_or_default();
+            let scope = if value["workspace_link"] == true {
+                "this workspace"
+            } else {
+                ""
+            };
+            let warning = if value["conflict"] == true && state != "conflict" {
+                "conflict"
+            } else {
+                ""
+            };
+            let labels = [state, scope, warning]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let source = text(value["source"].as_str().unwrap_or_default());
+            let _ = writeln!(out, "{prefix}{name} [{labels}]  {source}");
+        }
         Value::Object(fields) => {
             if !key.is_empty() {
                 let _ = writeln!(out, "{prefix}{label}");
@@ -52,7 +73,11 @@ pub fn human(mut value: Value) -> String {
         && fields.get("skills").is_some_and(Value::is_array)
         && let Some(Value::Array(rows)) = fields.remove("skills")
     {
-        fields.insert("discovered_skills".into(), Value::from(rows.len()));
+        let conflicts: Vec<_> = rows.iter().filter(|r|r["conflict"]==true)
+            .map(|r|serde_json::json!({"name":r["name"], "source":r["source"], "installation":r["installation"]})).collect();
+        if !conflicts.is_empty() {
+            fields.insert("skill_conflicts".into(), Value::Array(conflicts));
+        }
     }
     let mut out = String::new();
     render(&mut out, 0, "", &value);

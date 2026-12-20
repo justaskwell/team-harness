@@ -20,7 +20,20 @@ fn discovery_is_offline_and_covers_the_parser() {
     let home = dir.path();
     let doc = check(home, &["schema"], 0);
     let entries = doc["data"]["operations"].as_array().unwrap();
-    assert_eq!(entries.len(), 31);
+    assert_eq!(entries.len(), 33);
+    for id in ["skill.install", "skill.uninstall"] {
+        let item = entries.iter().find(|v| v["id"] == id).unwrap();
+        assert_eq!(item["authority"], "local");
+        assert_ne!(item["effect"], "inspect");
+        assert_eq!(
+            item["unattended_forms"][0]["select_one"],
+            serde_json::json!(["names", "all"])
+        );
+        assert_eq!(
+            check(home, &["status", "--for", id], 0)["data"]["blockers"][0]["code"],
+            "WORKSPACE_REQUIRED"
+        );
+    }
     let forget = entries
         .iter()
         .find(|v| v["id"] == "workspace.forget")
