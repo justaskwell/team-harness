@@ -307,6 +307,16 @@ impl Team<'_> {
         }
         Ok((next, edits))
     }
+    // The refs may already have advanced when the process stopped. The
+    // original base identifies the receipt until index and files also agree.
+    pub(super) fn adopting_from(&self, base: &str) -> Result<bool> {
+        let record = self.state.join("adoption.json");
+        if !record.try_exists()? {
+            return Ok(false);
+        }
+        let plan: Plan = super::record(&record)?;
+        Ok(plan.base == base && plan.binding == self.binding()?)
+    }
     pub(super) fn resume_adoption(&self) -> Result<Option<Value>> {
         let record = self.state.join("adoption.json");
         if !record.try_exists()? {

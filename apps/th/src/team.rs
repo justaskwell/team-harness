@@ -101,7 +101,9 @@ impl Team<'_> {
     fn sync(&self, m: &ArgMatches, init: bool) -> Result<Value> {
         let base = self.reference(BASE)?;
         let published = self.reference(PUBLISHED)?;
-        if init && base.is_some() && !self.state.join("adoption.json").try_exists()? {
+        let adoption = self.state.join("adoption.json");
+        let unfinished = adoption.try_exists()?;
+        if init && base.is_some() && !unfinished {
             return Ok(json!({"adopted":base,"downloaded":published,"changed":false}));
         }
         if !init && m.get_flag("dry-run") {
@@ -118,7 +120,8 @@ impl Team<'_> {
                 "base": base, "head": head, "has_personal_commits": personal,
                 "target": target.as_ref().ok().map(|v| &v.head), "downloaded": published,
                 "verified": self.reference(VERIFIED)?, "differences_known": known,
-                "would_adopt": known.then_some(base != published),
+                "adoption_pending": unfinished,
+                "would_adopt": known.then_some(unfinished || base != published),
             });
             if personal && incoming {
                 info["warnings"] = json!([PERSONAL_HISTORY]);
@@ -141,28 +144,24 @@ impl Team<'_> {
         }
         // Check the state format before even advancing a download checkpoint.
         self.requests()?;
-        if self.state.join("adoption.json").try_exists()? {
-            record::<Value>(&self.state.join("adoption.json"))?;
+        if unfinished {
+            record::<Value>(&adoption)?;
         }
-        let remote = self.remote()?;
-        let fetch_only = !init && m.get_flag("fetch-only");
-        if !init
-            && m.get_one::<String>("to").is_some()
-            && self.state.join("adoption.json").try_exists()?
-        {
+        let reviewed = (!init).then(|| m.get_one::<String>("to")).flatten();
+        if reviewed.is_some() && unfinished {
             return Err(conflict(
                 "ALIGNMENT_REQUIRED",
                 "Resume the interrupted adoption with th sync first",
             ));
         }
-        if !fetch_only && let Some(resumed) = self.resume_adoption()? {
+        let remote = self.remote()?;
+        let fetch_only = !init && m.get_flag("fetch-only");
+        if !fetch_only && let Some(mut resumed) = self.resume_adoption()? {
+            resumed["target"] = resumed["adopted"].clone();
+            resumed["downloaded"] = json!(published);
+            resumed["latest"] = json!(remote.head);
             return Ok(resumed);
         }
-        let reviewed = if init {
-            None
-        } else {
-            m.get_one::<String>("to")
-        };
         let target = if let Some(id) = reviewed {
             self.reviewed(oid(id)?, published.as_deref(), base.as_deref())?;
             id.clone()

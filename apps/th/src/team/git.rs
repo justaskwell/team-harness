@@ -26,13 +26,6 @@ pub(super) fn oid(v: &str) -> Result<&str> {
         Err(invalid("Expected a full, nonzero Git object ID"))
     }
 }
-pub(super) fn input(command: &mut Command, bytes: &[u8]) -> Result<()> {
-    let mut f = tempfile::tempfile()?;
-    f.write_all(bytes)?;
-    f.rewind()?;
-    command.stdin(f);
-    Ok(())
-}
 pub(super) fn run(cmd: &mut Command) -> Result<Output> {
     crate::runtime::output(cmd, 90, u64::MAX).map_err(|e| {
         if e.code == "COMMAND_TIMEOUT" {
@@ -138,6 +131,15 @@ pub(super) fn work_entry(root: &Path, p: &str) -> Result<Option<Entry>> {
     }
 }
 impl Team<'_> {
+    // A sandbox can allow workspace writes while denying the system temp directory.
+    fn input(&self, command: &mut Command, bytes: &[u8]) -> Result<()> {
+        let mut f = tempfile::tempfile_in(&self.state)?;
+        f.write_all(bytes)?;
+        f.rewind()?;
+        command.stdin(f);
+        Ok(())
+    }
+
     pub(super) fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new("git");
         for (k, _) in std::env::vars_os() {
@@ -183,7 +185,7 @@ impl Team<'_> {
     }
     pub(super) fn transaction(&self, updates: &str) -> Result<()> {
         let mut cmd = self.command(&["update-ref", "--stdin"]);
-        input(&mut cmd, updates.as_bytes())?;
+        self.input(&mut cmd, updates.as_bytes())?;
         checked(&mut cmd).map_err(|_| {
             conflict(
                 "REF_CHANGED",
@@ -272,7 +274,7 @@ impl Team<'_> {
         }
         let mut cmd = self.command(&["update-index", "-z", "--index-info"]);
         cmd.env("GIT_INDEX_FILE", file);
-        input(&mut cmd, lines.as_bytes())?;
+        self.input(&mut cmd, lines.as_bytes())?;
         checked(&mut cmd)?;
         Ok(())
     }
@@ -295,7 +297,7 @@ impl Team<'_> {
     }
     pub(super) fn store_blob(&self, bytes: &[u8]) -> Result<String> {
         let mut cmd = self.command(&["hash-object", "-w", "--stdin"]);
-        input(&mut cmd, bytes)?;
+        self.input(&mut cmd, bytes)?;
         Ok(text(checked(&mut cmd)?)?.trim().into())
     }
     pub(super) fn patch(&self, a: &str, b: &str) -> Result<String> {

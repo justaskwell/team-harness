@@ -41,7 +41,16 @@ fn sources(w: Option<&Workspace>) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>)
         }
     }
     let start = if cwd.starts_with(base) { &cwd } else { base };
+    // A task worktree may sit inside the main checkout. Include its own
+    // instructions and the enclosing harness, never the other checkout's files.
+    let project = start
+        .ancestors()
+        .take_while(|dir| *dir != home && (w.is_none() || *dir != base))
+        .find(|dir| dir.join(".git").exists());
     for dir in start.ancestors() {
+        if project.is_some_and(|root| !dir.starts_with(root) && dir != base) {
+            continue;
+        }
         for file in ["AGENTS.override.md", "AGENTS.md"] {
             let p = dir.join(file);
             if p.is_file() && !docs.contains(&json!(p)) {
@@ -52,8 +61,13 @@ fn sources(w: Option<&Workspace>) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>)
         if dir == home {
             break;
         }
-        dirs.push((dir.join(".agents/skills"), "workspace"));
-        if dir == base && w.is_some() || w.is_none() && dir.join(".git").exists() {
+        let origin = if project.is_some_and(|root| dir.starts_with(root)) {
+            "project"
+        } else {
+            "workspace"
+        };
+        dirs.push((dir.join(".agents/skills"), origin));
+        if dir == base && w.is_some() || w.is_none() && Some(dir) == project {
             break;
         }
     }
@@ -96,9 +110,9 @@ fn sources(w: Option<&Workspace>) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>)
             .sort_by_key(Value::to_string);
     }
     skills.sort_by_key(|r| r["name"].to_string());
-    for pair in skills.windows(2) {
-        if pair[0]["name"] == pair[1]["name"] {
-            warnings.push(json!({"code":"DUPLICATE_SKILL","name":pair[0]["name"]}));
+    for group in skills.chunk_by(|a, b| a["name"] == b["name"]) {
+        if group.len() > 1 {
+            warnings.push(json!({"code":"DUPLICATE_SKILL","name":group[0]["name"]}));
         }
     }
     warnings.sort_by_key(Value::to_string);

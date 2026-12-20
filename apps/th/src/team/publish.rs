@@ -27,8 +27,8 @@ pub(super) struct Item {
     work: Option<Entry>,
     pub selected: Option<Entry>,
     source: String,
-    wire: Value,
-    bytes: usize,
+    pub wire: Value,
+    pub bytes: usize,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Preview {
@@ -534,8 +534,9 @@ impl Team<'_> {
     pub(super) fn unaligned(&self) -> Result<Option<(Preview, String)>> {
         let base = self.reference(BASE)?;
         for request in self.requests()? {
-            if Some(&request.base) == base.as_ref()
-                && let Some(commit) = request.commit
+            if let Some(commit) = request.commit
+                && (Some(&request.base) == base.as_ref()
+                    || Some(&commit) == base.as_ref() && self.adopting_from(&request.base)?)
             {
                 return Ok(Some((
                     self.frozen(&request.preview_id)?,
@@ -544,6 +545,10 @@ impl Team<'_> {
             }
         }
         Ok(None)
+    }
+    fn needs_alignment(&self, r: &Submission) -> Result<bool> {
+        Ok(r.commit.is_some()
+            && (self.reference(BASE)?.as_ref() == Some(&r.base) || self.adopting_from(&r.base)?))
     }
     pub(super) fn lookup(&self, id: &str) -> Result<Value> {
         let mut r = self
@@ -555,8 +560,7 @@ impl Team<'_> {
             self.recover(&mut r)?;
         }
         let mut result = r.summary();
-        result["alignment_pending"] =
-            json!(r.commit.is_some() && self.reference(BASE)?.as_ref() == Some(&r.base));
+        result["alignment_pending"] = json!(self.needs_alignment(&r)?);
         Ok(result)
     }
     pub(super) fn recover(&self, r: &mut Submission) -> Result<()> {
@@ -689,7 +693,7 @@ impl Team<'_> {
             return Err(r.unresolved());
         };
         let mut result = r.summary();
-        if self.reference(BASE)?.as_ref() == Some(&r.base) {
+        if self.needs_alignment(&r)? {
             match self.align(&p, commit) {
                 Ok(local) => result["alignment"] = local,
                 Err(e) => {
@@ -707,8 +711,11 @@ impl Team<'_> {
         Ok(result)
     }
     fn align(&self, p: &Preview, commit: &str) -> Result<Value> {
-        if let Some(value) = self.resume_adoption()? {
-            return Ok(value);
+        if self.state.join("adoption.json").try_exists()? {
+            return Err(conflict(
+                "ALIGNMENT_REQUIRED",
+                "Resume the interrupted adoption with th sync first",
+            ));
         }
         let remote = self.remote()?;
         self.download(&remote)?;

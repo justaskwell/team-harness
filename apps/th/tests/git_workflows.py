@@ -29,14 +29,15 @@ class Profile:
         url = f"http://127.0.0.1:{server.server_port}"
         self.home = configured_home(root, name, url)
         self.root = self.home / "team"
-        self.env = dict(os.environ, HOME=str(self.home), GIT_CONFIG_GLOBAL=os.devnull,
+        self.env = dict(os.environ, HOME=str(self.home), CODEX_HOME=str(self.home / ".codex"),
+                        GIT_CONFIG_GLOBAL=os.devnull,
                         TH_TEST_CELL_API=url, TH_AUTO_UPDATE="0",
                         TH_TEST_SESSION="binding."+name)
         self.th("init", str(self.root), "--team", "team")
 
-    def th(self, *args, exit_code=0):
+    def th(self, *args, exit_code=0, cwd=None):
         r = subprocess.run([sys.argv[1], *args, "--json"], env=self.env,
-                           cwd=self.root if self.root.exists() else self.home,
+                           cwd=cwd or (self.root if self.root.exists() else self.home),
                            capture_output=True, timeout=180, stdin=subprocess.DEVNULL)
         assert r.returncode == exit_code, (args, r.returncode, r.stdout, r.stderr)
         assert b"binding." not in (r.stdout+r.stderr)
@@ -54,13 +55,11 @@ class Profile:
         return self.th("publish", "--confirm", preview, **flags)
 
 
-def interrupted_adoption(profile, fixture):
+def interrupt_after_refs(profile, *command):
     # Pause Git only after the branch and team base have advanced. The client
     # owns the repository lock and prepared index at this point.
-    (fixture.repository / "README.md").write_text("Resume this version\n")
-    official = fixture.commit("Exercise a real process interruption")
     hooks = profile.home / "test-bin"
-    hooks.mkdir()
+    hooks.mkdir(exist_ok=True)
     shim = hooks / "git"
     shim.write_text("""#!/bin/sh
 set -eu
@@ -83,7 +82,7 @@ esac
     paused = profile.home / "paused"
     env = dict(profile.env, PATH=str(hooks)+os.pathsep+os.environ["PATH"],
                REAL_GIT=shutil.which("git"))
-    with subprocess.Popen([sys.argv[1],"sync","--json"],cwd=profile.root,env=env,
+    with subprocess.Popen([sys.argv[1],*command,"--json"],cwd=profile.root,env=env,
                           stdout=subprocess.PIPE,stdin=subprocess.DEVNULL) as proc:
         try:
             deadline = time.monotonic()+30
@@ -95,6 +94,12 @@ esac
                 proc.kill()
             proc.wait(timeout=5)
             paused.unlink(missing_ok=True)
+
+
+def interrupted_adoption(profile, fixture):
+    (fixture.repository / "README.md").write_text("Resume this version\n")
+    official = fixture.commit("Exercise a real process interruption")
+    interrupt_after_refs(profile, "sync")
     assert profile.git("rev-parse","HEAD")==official
     assert (profile.root / ".git/index.lock").exists()
     assert (profile.root/"README.md").read_text()!="Resume this version\n"
@@ -109,6 +114,93 @@ esac
     assert (profile.root/"README.md").read_text()=="Resume this version\n"
     assert not (profile.root/".git/index.lock").exists()
     assert not profile.git("status","--porcelain")
+
+
+def nested_sources(profile):
+    # A Git file marks the task boundary even when it lives within another
+    # checkout. The main checkout's copy must not leak into this inventory.
+    repo = profile.root / "repositories/example/login"
+    task = repo / ".worktrees/fix"
+    task.mkdir(parents=True)
+    profile.git("init", "-q", "-b", "main", repo)
+    profile.git("init", "-q", "-b", "fix", "--separate-git-dir", profile.home / "gitdir", task)
+    for path in (repo, task, profile.home):
+        skill = path / ".agents/skills/demo"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(f"---\nname: demo\ndescription: {path.name} copy\n---\n")
+        if path != profile.home:
+            (path / "AGENTS.md").write_text(f"Instructions for {path.name}\n")
+    doctor = profile.th("doctor", cwd=task)
+    assert doctor["workspace"] == str(profile.root.resolve())
+    assert doctor["instructions"] == [str(d.resolve() / "AGENTS.md") for d in (task, profile.root)]
+    duplicate = {"code": "DUPLICATE_SKILL", "name": "demo"}
+    assert doctor["warnings"].count(duplicate) == 1
+    sources = profile.th("skill", "show", "demo", cwd=task, exit_code=2)["candidates"]
+    assert len(sources) == 3
+    for path, scope in ((task, "project"), (profile.root, "workspace"), (profile.home, "user")):
+        skill = path.resolve() / ".agents/skills/demo"
+        selected = profile.th("skill", "show", "demo", "--source", skill, cwd=task)
+        assert selected["entries"] == [{"path": str(skill), "origin": scope}], selected["entries"]
+        assert selected["content"] == (skill / "SKILL.md").read_text()
+    assert profile.th("status", cwd=task)["workspace"] == doctor["workspace"]
+    profile.th("--workspace", task, "status", exit_code=2)
+    profile.th("--workspace", task / "missing", "status", exit_code=2)
+    binding = profile.root / ".local/team-harness/workspace.json"
+    original = binding.read_bytes()
+    binding.write_text(json.dumps({**json.loads(original), "format": 999}))
+    profile.th("sync", "--dry-run", cwd=task, exit_code=4)
+    profile.th("init", profile.root, exit_code=4)
+    binding.write_bytes(original)
+
+
+def interrupted_publication(profile, fixture):
+    # A second copy shares a connection, but its preview remains local.
+    daily = profile.root
+    original = profile.git("rev-parse", "HEAD")
+    experiment = profile.home / "experiment"
+    profile.th("init", experiment, "--team", "team")
+    profile.root = experiment
+    readme = experiment / "README.md"
+    readme.write_text("Publish this version\n")
+    preview = profile.preview("README.md")
+    profile.th("--workspace", daily, "publish", "--confirm", preview, exit_code=2)
+    count = fixture.sends
+    fixture.block_fetch = True
+    partial = profile.confirm(preview, exit_code=6)
+    fixture.block_fetch = False
+    assert partial["alignment_pending"] and fixture.sends == count + 1
+    # A confirmed receipt supersedes the old comparison even before download.
+    for op in ("diff", "status"):
+        report = profile.th(op)
+        assert report["alignment_pending"] == partial["commit"] and report["total_items"] == 0
+    readme.write_text("Keep this later edit\n")
+    profile.git("gc", "--prune=now", "--quiet")
+    assert profile.th("diff")["items"][0]["base"]["text"] == "Publish this version\n"
+    profile.th("sync")
+    assert readme.read_text() == "Keep this later edit\n"
+
+    preview = profile.preview("README.md")
+    interrupt_after_refs(profile, "publish", "--confirm", preview)
+    row = profile.th("status")
+    assert row["adoption_pending"]
+    plan = profile.th("sync", "--dry-run")
+    assert plan["adoption_pending"] and plan["would_adopt"]
+    request = next(r for r in row["requests"] if r["preview_id"] == preview)
+    assert row["alignment_pending"] == request["commit"] and row["total_items"] == 0
+    lookup = ("status", "--request", request["request_id"])
+    assert profile.th(*lookup)["alignment_pending"]
+    assert profile.confirm(preview, exit_code=6)["alignment_pending"]
+    (fixture.repository / "AGENTS.md").write_text("Newer team instructions\n")
+    latest = fixture.commit("Publish while the previous checkout is incomplete")
+    resumed = profile.th("sync")
+    assert resumed["adopted"] == resumed["downloaded"] == resumed["target"] == request["commit"]
+    assert resumed["latest"] == latest and not profile.th(*lookup)["alignment_pending"]
+    assert profile.confirm(preview)["commit"] == request["commit"]
+    assert fixture.sends == count + 2 and not profile.git("status", "--porcelain")
+    assert profile.th("sync")["adopted"] == latest
+    profile.root = daily
+    assert profile.git("rev-parse", "HEAD") == original
+    assert profile.th("sync")["adopted"] == latest
 
 
 def large_history(base, server, fixture):
@@ -145,7 +237,7 @@ def flows(base, server, fixture):
     a.env["TMPDIR"] = str(readme)
     assert a.th("diff")["scope"] == "shared_paths"
     assert a.th("status")["scope"] == "shared_paths"
-    del a.env["TMPDIR"]
+    # Freezing the preview and adopting its receipt use only workspace scratch files.
     a.th("publish",exit_code=2)
     a.th("publish","README.md",".local","--dry-run",exit_code=2)
     details = a.th("publish", "README.md", "--dry-run")
@@ -172,6 +264,7 @@ def flows(base, server, fixture):
     assert a.th("status", "--preview", preview) == {**details, "team": "renamed"}
     readme.write_text("Later edit\n")
     receipt = a.confirm(preview)
+    del a.env["TMPDIR"]
     assert a.confirm(preview)["commit"] == receipt["commit"]
     assert fixture.sends == 1
     assert readme.read_text() == "Later edit\n"
@@ -304,6 +397,8 @@ def flows(base, server, fixture):
     assert b.th("sync")["adopted"]==newest
     assert b.th("status")["verified"] is None
     interrupted_adoption(b,fixture)
+    nested_sources(b)
+    interrupted_publication(b, fixture)
     for user in [a,b]:
         user.git("fsck","--strict","--no-dangling")
         assert not user.git("remote")
@@ -313,7 +408,7 @@ def flows(base, server, fixture):
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         fixture = GitFixture(root)
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):

@@ -197,7 +197,8 @@ fn read_binding(root: &Path) -> Result<Value> {
         return Err(conflict());
     }
     let b: Value = serde_json::from_slice(&fs::read(p)?)?;
-    if b["local_id"].as_str().is_none_or(str::is_empty)
+    if b["format"] != 1
+        || b["local_id"].as_str().is_none_or(str::is_empty)
         || !matches!(
             (b["mode"].as_str(), b["connection_id"].as_str()),
             (Some("personal"), None) | (Some("team"), Some(_))
@@ -213,7 +214,22 @@ fn registry_matches(row: &Value, root: &Path, b: &Value) -> bool {
         && row["connection_id"] == b["connection_id"]
 }
 pub fn find(explicit: Option<&str>) -> Result<Option<Workspace>> {
-    let dir = explicit.map_or_else(env::current_dir, |s| Path::new(s).canonicalize())?;
+    let not_root = || {
+        Error::input(
+            "NOT_A_WORKSPACE",
+            "--workspace must name an initialized root",
+        )
+    };
+    let dir = explicit
+        .map_or_else(env::current_dir, |s| Path::new(s).canonicalize())
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                if explicit.is_some() =>
+            {
+                not_root()
+            }
+            _ => e.into(),
+        })?;
     let rows = registrations(&config()?);
     for path in dir.ancestors() {
         let marked = path.join(META).try_exists()? || path.join(META).is_symlink();
@@ -235,10 +251,7 @@ pub fn find(explicit: Option<&str>) -> Result<Option<Workspace>> {
             }));
         }
         if explicit.is_some() {
-            return Err(Error::input(
-                "NOT_A_WORKSPACE",
-                "--workspace must name an initialized root",
-            ));
+            return Err(not_root());
         }
     }
     Ok(None)
@@ -248,7 +261,8 @@ fn register(root: &Path, b: &Value) -> Result<()> {
     modify_config(|c| {
         for row in registrations(c) {
             if registry_matches(&row, root, b) {
-                return Ok(());
+                // Another team can still have a conflicting row for this ID.
+                continue;
             }
             if row["path"] == json!(root) {
                 return Err(conflict());

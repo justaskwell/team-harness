@@ -4,7 +4,10 @@ use super::{
     invalid,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, fs};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+};
 
 pub(super) struct View {
     pub base: String,
@@ -13,6 +16,7 @@ pub(super) struct View {
     pub committed: Tree,
     pub index: Tree,
     pub work: Tree,
+    frozen: BTreeMap<String, Value>,
 }
 pub(super) fn paths(m: &ArgMatches) -> Result<Vec<String>> {
     m.get_many::<String>("paths")
@@ -90,6 +94,7 @@ impl Team<'_> {
             committed,
             index,
             work,
+            frozen: BTreeMap::new(),
         })
     }
     pub(super) fn status(&self, m: &ArgMatches) -> Result<Value> {
@@ -125,8 +130,32 @@ impl Team<'_> {
             return Ok(data);
         }
         let mut view = self.view()?;
+        if let Some(id) = self.apply_receipt(&mut view)? {
+            data["alignment_pending"] = json!(id);
+        }
+        let page = crate::page(m, view.paths().into_iter().map(|p| view.item(p)).collect())?;
+        for (key, v) in page.as_object().into_iter().flatten() {
+            data[key] = v.clone();
+        }
+        Ok(data)
+    }
+    // Compare outgoing changes with the confirmed publication even if
+    // downloading its Git commit has not yet succeeded.
+    fn apply_receipt(&self, view: &mut View) -> Result<Option<String>> {
         if let Some((s, id)) = self.unaligned()? {
-            for item in s.changes {
+            for mut item in s.changes {
+                // Git may already have pruned unreferenced preview blobs.
+                // Mode-only edits reuse an object reachable from the base.
+                if let Some(e) = &item.selected
+                    && item.wire.get("sha").is_none()
+                {
+                    let text = if item.bytes <= 256 * 1024 {
+                        item.wire["content"].take()
+                    } else {
+                        Value::Null
+                    };
+                    view.frozen.insert(e.oid.clone(), text);
+                }
                 git::set(&mut view.team, &item.path, item.selected.as_ref());
                 if view.committed.get(&item.path) == item.committed.as_ref() {
                     git::set(&mut view.committed, &item.path, item.selected.as_ref());
@@ -136,16 +165,12 @@ impl Team<'_> {
                     git::set(&mut view.index, &item.path, item.selected.as_ref());
                 }
             }
-            data["alignment_pending"] = json!(id);
+            return Ok(Some(id));
         }
-        let page = crate::page(m, view.paths().into_iter().map(|p| view.item(p)).collect())?;
-        for (key, v) in page.as_object().into_iter().flatten() {
-            data[key] = v.clone();
-        }
-        Ok(data)
+        Ok(None)
     }
     pub(super) fn diff(&self, m: &ArgMatches) -> Result<Value> {
-        let view = self.view()?;
+        let mut view = self.view()?;
         let filters = paths(m)?;
         let matching = |p: &str| filters.is_empty() || filters.iter().any(|f| within(p, f));
         if m.get_flag("incoming") {
@@ -173,6 +198,7 @@ impl Team<'_> {
             result["patch"] = json!(self.filtered_patch(&view.base, &target, &result)?);
             return Ok(result);
         }
+        let pending = self.apply_receipt(&mut view)?;
         let mut result = crate::page(
             m,
             view.paths()
@@ -182,6 +208,9 @@ impl Team<'_> {
                 .collect(),
         )?;
         result["base"] = json!(view.base);
+        if let Some(id) = pending {
+            result["alignment_pending"] = json!(id);
+        }
         for row in result["items"].as_array_mut().into_iter().flatten() {
             let p = row["path"].as_str().unwrap_or("").to_owned();
             for (name, tree) in [
@@ -191,6 +220,12 @@ impl Team<'_> {
                 ("working", &view.work),
             ] {
                 if let Some(entry) = tree.get(&p) {
+                    if name != "working"
+                        && let Some(text) = view.frozen.get(&entry.oid)
+                    {
+                        row[name]["text"] = text.clone();
+                        continue;
+                    }
                     let data = if name == "working" {
                         fs::read(entry_path(self.root, &p)?)?
                     } else {
