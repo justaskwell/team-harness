@@ -43,7 +43,7 @@ impl Target {
             Error::new(
                 2,
                 "INVALID_TEAM_URL",
-                "Use the HTTPS service URL or a private invitation link.",
+                "Use the HTTPS team URL or an invitation link.",
             )
         };
         if raw.chars().any(char::is_control)

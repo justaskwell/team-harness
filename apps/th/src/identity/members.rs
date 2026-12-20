@@ -317,7 +317,7 @@ fn invite(a: &Account, c: &Value, role: &str, interactive: bool) -> Result<Value
     let expires = field(invite, "expires_at")?;
     writeln!(
         tty,
-        "Private invitation (share only with the intended member):\n{}join#{secret}",
+        "One-use invitation link for the intended member:\n{}join#{secret}",
         field(c, "server")?
     )?;
     tty.flush()?;

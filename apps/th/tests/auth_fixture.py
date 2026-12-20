@@ -19,6 +19,7 @@ WORKSPACE = "ws-harness"
 AUTH = "/applications/harness/auth/"
 ORIGIN = "http://127.0.0.1:13315"
 USERS = ("alex", "blair")
+TARGET_PROMPT = b"known team): "
 TH = str(Path(sys.argv[1]).resolve())
 
 
@@ -226,7 +227,7 @@ class Member:
                 buf.extend(chunk)
                 if pending and buf.endswith(pending[0][0]):
                     _, reply = pending.pop(0)
-                    os.write(master, (reply+"\n").encode())
+                    os.write(master, reply if isinstance(reply, bytes) else (reply+"\n").encode())
             assert child.wait(timeout=1) == code and not pending, (args[0], child.returncode)
             return buf.decode()
         finally:
@@ -235,12 +236,16 @@ class Member:
                 child.wait()
             os.close(master)
 
-    def login(self, link, accept=None, code=0):
-        steps = [(b"known team): ", link), (b"[y/N] ", "y")]
+    def login(self, link, accept=None, code=0, paste=None):
+        steps = [(TARGET_PROMPT, paste if paste is not None else link), (b"[y/N] ", "y")]
         if accept is not None:
             steps.append((b"[y/N] ", accept))
         output = self.terminal("login", replies=steps, code=code)
-        assert "join#" not in output and "synthetic-" not in output
+        assert "hidden" not in output and "synthetic-" not in output
+        if link:
+            assert link in output.split("Sign in to ", 1)[0]
+        if "join#" in link:
+            assert output.count(link) == 1
         if accept is not None:
             assert "with blair@example.org?" in output
 
@@ -265,7 +270,20 @@ def scenario(root, st, base):
     assert a.run("login", a.team, code=2)["code"] == "APPLICATION_REQUIRED"
     assert a.run("login", a.team, "--application", "app", code=3)["code"] == "LOGIN_REQUIRED"
     st.apps.pop()
-    a.login(a.team)
+    # Echo while typing, support normal terminal editing and require fresh consent.
+    assert a.run("login", code=2)["code"] == "TARGET_REQUIRED"
+    assert "CANCELLED" in a.terminal("login", replies=[(TARGET_PROMPT, b"\x04")], code=2)
+    edited = a.terminal("login", replies=[
+        (TARGET_PROMPT, a.team.encode()+b"x"),
+        ((a.team+"x").encode(), b"\x7f\r"),
+        (b"[y/N] ", "n"),
+    ], code=2)
+    assert "Sign in to "+a.team+" " in edited and "CANCELLED" in edited
+    assert "CANCELLED" in a.terminal("login", replies=[
+        (TARGET_PROMPT, a.team+"\ny"), (b"[y/N] ", "n")
+    ], code=2)
+    a.login(a.team, paste="  "+a.team+"  ")
+    a.login("")  # Enter reuses the only known team.
     assert a.run("whoami")["role"] == "owner"
     st.drop_account = True
     assert a.run("whoami")["verified"] and not st.drop_account
@@ -290,10 +308,11 @@ def scenario(root, st, base):
     a.run("member", "revoke", lost["id"], "--confirm", lost["id"])
     assert not a.run("member", "invitations")["items"]
     link = a.invite("viewer")
+    assert b.run("login", link, code=3)["code"] == "LOGIN_REQUIRED"
     b.login(link, "n", 2)
     assert "blair" not in st.members
     st.drop = "accept"
-    b.login(link, "y")
+    b.login(link, "y", paste="\x1b[200~"+link+"\x1b[201~")
     assert b.run("whoami")["role"] == "viewer"
     b.run("member", "role", "alex", "viewer", code=3)
     a.run("member", "role", "same", "editor", code=2)
@@ -333,7 +352,7 @@ def scenario(root, st, base):
     assert (a.home / "work/AGENTS.md").read_text() == "Use the team skills.\n"
     assert a.work("skill", "show", "diagnose")
     spare = a.invite("viewer")
-    b.login(spare)
+    b.login(spare, paste="\x1b[200~  "+spare+"  \n\x1b[201~")
     assert b.run("whoami")["role"] == "editor" and len(a.run("member", "invitations")["items"]) == 1
     first = a.run("member", "list", "--limit", "1")
     second = a.run("member", "list", "--limit", "1", "--cursor", first["next_cursor"])

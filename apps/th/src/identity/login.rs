@@ -1,7 +1,7 @@
 //! Only the member's terminal handles invitations and the browser handoff.
 use super::transport::{Api, CALLBACK, ORIGIN};
 use super::{Error, Result, field, invalid};
-use rustix::termios::{self, LocalModes, OptionalActions};
+use rustix::termios::{self, QueueSelector};
 use serde_json::json;
 use std::{
     fs::{File, OpenOptions},
@@ -17,7 +17,7 @@ fn private_required() -> Error {
     Error::new(
         2,
         "PRIVATE_TERMINAL_REQUIRED",
-        "Continue in a private terminal. Never send a sign-in link in chat.",
+        "Continue in your own terminal to sign in or create an invitation.",
     )
 }
 
@@ -38,6 +38,8 @@ fn cancelled() -> Error {
 
 pub(super) fn confirm(prompt: &str) -> Result<()> {
     let mut tty = terminal(true)?;
+    // A second pasted line must never authorize the next step.
+    termios::tcflush(&tty, QueueSelector::IFlush).map_err(|_| private_required())?;
     write!(tty, "{prompt} [y/N] ")?;
     tty.flush()?;
     let mut input = String::new();
@@ -49,42 +51,25 @@ pub(super) fn confirm(prompt: &str) -> Result<()> {
     }
 }
 
-pub(super) fn hidden_target() -> Result<String> {
+pub(super) fn prompt_target() -> Result<String> {
     let mut tty = terminal(true)?;
-    let original = termios::tcgetattr(&tty).map_err(|_| private_required())?;
-    let mut hidden = original.clone();
-    hidden
-        .local_modes
-        .remove(LocalModes::ECHO | LocalModes::ISIG | LocalModes::ICANON);
-    termios::tcsetattr(&tty, OptionalActions::Flush, &hidden).map_err(|_| private_required())?;
-    let result = read_secret(&mut tty);
-    termios::tcsetattr(&tty, OptionalActions::Flush, &original).map_err(|_| private_required())?;
-    writeln!(tty)?;
-    result
-}
-
-fn read_secret(tty: &mut File) -> Result<String> {
     write!(
         tty,
-        "Team URL or invitation (hidden, Enter for a known team): "
+        "Team URL or invitation link (type or paste, Enter for a known team): "
     )?;
     tty.flush()?;
-    let mut bytes = Vec::new();
-    let mut b = [0];
-    loop {
-        if tty.read(&mut b)? == 0 || bytes.len() > 4096 {
-            return Err(cancelled());
-        }
-        match b[0] {
-            b'\r' | b'\n' => break,
-            8 | 127 => {
-                bytes.pop();
-            }
-            3 | 4 | 27 => return Err(cancelled()),
-            c => bytes.push(c),
-        }
+    // Keep the terminal's native echo and line editing. Some terminals also
+    // send bracketed paste boundaries around the clipboard contents.
+    let mut line = String::new();
+    BufReader::new(tty).take(4097).read_line(&mut line)?;
+    if !line.ends_with('\n') {
+        return Err(cancelled());
     }
-    String::from_utf8(bytes).map_err(|_| cancelled())
+    let input = line.replace("\x1b[200~", "").replace("\x1b[201~", "");
+    if input.contains('\x1b') {
+        return Err(cancelled());
+    }
+    Ok(input.trim().to_owned())
 }
 
 fn parameter(url: &Url, key: &str) -> Option<String> {

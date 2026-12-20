@@ -149,12 +149,12 @@ fn logout(c: &Value) -> Result<Value> {
 fn login(m: &ArgMatches, interactive: bool) -> Result<Value> {
     let raw = match m.get_one::<String>("target") {
         Some(url) => url.clone(),
-        None if interactive => login::hidden_target()?,
+        None if interactive => login::prompt_target()?,
         None => {
             return Err(Error::new(
                 2,
                 "TARGET_REQUIRED",
-                "Use a fixed team URL or enter your invitation privately with th login.",
+                "Pass a team URL or run th login in a terminal to enter an invitation link.",
             ));
         }
     };

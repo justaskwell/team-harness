@@ -40,7 +40,7 @@ fn member() -> Command {
     let group = command("member", "Manage the connected team").subcommand_required(true);
     group.subcommands([
         paged(scope(command("list", "List members and roles"))),
-        scope(command("invite", "Create one private invitation as Owner"))
+        scope(command("invite", "Create a single-use invitation as Owner"))
             .arg(role().long("role").required(false).default_value("editor")),
         paged(scope(command(
             "invitations",
@@ -157,8 +157,8 @@ pub fn cli() -> Command {
     let workspaces = command("workspace", "Locate registered workspaces")
         .subcommand_required(true)
         .subcommand(paged(command("list", "List local workspaces and bindings")));
-    let login = command("login", "Verify a connection or sign in privately")
-        .arg(Arg::new("target").help("Service URL (prefer hidden input for invitations)"))
+    let login = command("login", "Verify a connection or sign in to a team")
+        .arg(Arg::new("target").help("Team URL or invitation link (omit to type or paste)"))
         .arg(opt("application", "Choose one discovered application"));
     let init = scope(command(
         "init",
@@ -270,7 +270,8 @@ pub fn argument_conflict(error: &clap::Error) -> Error {
 fn describe(c: &Command, id: &str, index: bool) -> Value {
     let mut v = json!({"id":id,"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
     "interaction":match id {
-    "login"|"member.invite"=>"private user action may be required",
+    "login"=>"browser authorization may be required",
+    "member.invite"=>"personal terminal required",
     "member.leave"|"member.remove"|"member.revoke"|"publish"=>"explicit confirmation",
     _=>"unattended"
     }});
