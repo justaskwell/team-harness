@@ -1,5 +1,5 @@
 //! Managed updates prepare a complete pair before any future invocation can activate it.
-use crate::{Error, Result, cli::VERSION, workspace};
+use crate::{Error, Result, cli::VERSION, runtime::output, workspace};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
@@ -17,6 +17,7 @@ fn root() -> Option<PathBuf> {
     let root = workspace::home().ok()?.join(".th");
     let active = PathBuf::from("releases").join(VERSION);
     if root.is_symlink()
+        || root.join("bin").is_symlink()
         || root.join("releases").is_symlink()
         || root.join(&active).is_symlink()
         || fs::read_link(root.join("current")).ok()? != active
@@ -71,7 +72,9 @@ fn valid(path: &Path) -> io::Result<String> {
         io::copy(&mut fs::File::open(f)?, &mut hash)?;
         writeln!(&mut expected, "{:x}  {file}", hash.finalize()).unwrap();
     }
-    if fs::read_to_string(path.join("manifest"))? != expected
+    let manifest = path.join("manifest");
+    if !manifest.symlink_metadata()?.is_file()
+        || fs::read_to_string(manifest)? != expected
         || fs::read_to_string(path.join("VERSION"))?.trim() != name
     {
         return Err(invalid());
@@ -99,11 +102,16 @@ fn activate(root: &Path, args: Option<&[OsString]>) -> io::Result<String> {
     }
     let version = valid(&root.join(&target))?;
     let client = root.join(&target).join("th");
-    let check = Command::new(&client)
-        .arg("--version")
-        .env_clear()
-        .env("TH_AUTO_UPDATE", "0")
-        .output()?;
+    let check = output(
+        Command::new(&client)
+            .arg("--version")
+            .env_clear()
+            .env("TH_AUTO_UPDATE", "0")
+            .stdin(Stdio::null()),
+        5,
+        128,
+    )
+    .map_err(|_| io::Error::other("Could not check the candidate version"))?;
     if !check.status.success() || check.stdout != format!("th {version}\n").as_bytes() {
         return Err(io::Error::other("Version check failed"));
     }
@@ -125,14 +133,17 @@ fn activate(root: &Path, args: Option<&[OsString]>) -> io::Result<String> {
     Ok(version)
 }
 fn prepare(root: &Path) -> Result<String> {
-    let result = Command::new("/bin/sh")
-        .args(["-c", INSTALLER, "th-installer", "--prepare"])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-        .env("HOME", root.parent().unwrap())
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .output()?;
+    let result = output(
+        Command::new("/bin/sh")
+            .args(["-c", INSTALLER, "th-installer", "--prepare"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("HOME", root.parent().unwrap())
+            .current_dir(root)
+            .stdin(Stdio::null()),
+        150, // Three 45-second transfers plus verification.
+        128,
+    )?;
     if !result.status.success() {
         return Err(Error::new(
             1,
@@ -184,9 +195,11 @@ pub fn startup(args: &[OsString]) -> bool {
         }
         return true;
     }
-    if !args.iter().any(|s| s == "update")
-        && let Some(root) = root()
+    if let Some(root) = root()
         && root.join("pending").is_symlink()
+        && !crate::cli::cli()
+            .try_get_matches_from(args)
+            .is_ok_and(|m| m.subcommand_name() == Some("update"))
         && activate(&root, Some(args)).is_err()
     {
         let _ = workspace::write(

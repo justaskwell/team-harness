@@ -182,6 +182,8 @@ def distribution():
     archive = package(CLI, releases)
     curl = tools / "curl"
     curl.write_text("""#!/bin/sh
+if [ -n "$OFFLINE" ]; then exit 22; fi
+if [ -n "$BACKGROUND" ] && [ -d "$HOME/.th/.install-lock" ]; then exit 93; fi
 while [ "$#" -gt 0 ]; do
     case "$1" in https:*) item=$1 ;; -o) cp "$HOME/releases/${item##*/}" "$2"; exit $? ;; esac
     shift
@@ -191,6 +193,27 @@ exit 1
     curl.chmod(0o700)
     launcher = SCRIPTS / "th.sh"
     run("sh", launcher, "--version", code=1, CI="true")
+    # An unrelated PATH executable must never receive the requested operation.
+    other = tools / "th"
+    other.write_text("""#!/bin/sh
+if [ "$1" = --version ]; then echo unrelated; else touch "$HOME/invoked"; fi
+""")
+    other.chmod(0o700)
+    run("sh", launcher, "status", code=1)
+    assert not (home / "invoked").exists()
+    other.write_text("""#!/bin/sh
+if [ "$1" = --version ]; then echo "th 0.1.0"; exit 0; fi
+read -r value
+echo "$1|$2|$value"
+echo warning >&2
+exit 4
+""")
+    probe = subprocess.run(["sh", launcher, "diff", "a b"], cwd=home, env={**base, "CI":"true"},
+                           capture_output=True, text=True, input="from stdin\n", timeout=10)
+    assert (probe.returncode, probe.stdout, probe.stderr) == (4, "diff|a b|from stdin\n", "warning\n")
+    other.unlink()
+    run("sh", launcher, "--version", code=1, OFFLINE="1")
+    assert not (home / ".th/current").exists()
     original = archive.read_bytes()
     initial_sums = (releases / "SHA256SUMS").read_bytes()
     archive.write_bytes(b"bad")
@@ -213,8 +236,22 @@ exit 1
     client.chmod(0o700)
     package(client, home / "new")
     shutil.copytree(home / "new", releases, dirs_exist_ok=True)
-    run("sh", SCRIPTS / "install.sh", "--prepare")
+    pending = home / ".th/pending"
+    pending.write_text("keep")
+    run("sh", SCRIPTS / "install.sh", "--prepare", code=1)
+    assert pending.read_text() == "keep"
+    pending.unlink()
+    run("sh", SCRIPTS / "install.sh", "--prepare", BACKGROUND="1")
     assert run(installed, "--version", TH_AUTO_UPDATE="0").strip() == version
+    assert run(installed, "--version", CI="true").strip() == version
+    lock = home / ".th/.install-lock"
+    lock.mkdir()
+    assert run(installed, "--version").strip() == version
+    lock.rmdir()
+    candidate = pending.resolve() / "th"
+    candidate.chmod(0o600)
+    assert run(installed, "--version").strip() == version
+    candidate.chmod(0o700)
     assert (home / ".th/current").resolve() == current
     assert run(installed, "doctor").strip() == "activated doctor"
     assert "9.0.0" in str(skill.resolve())
