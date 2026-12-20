@@ -1,6 +1,6 @@
 # Security and sensitive reports
 
-Team Harness is a source preview. Use the [service guide](apps/th-server/README.md) to configure a trusted gateway. Health and team discovery are public. Git, membership and publication require verified access. A user allowed to fetch can keep the branch's full history after access ends. Review all ancestors before sharing a repository.
+Use the [service guide](apps/th-server/README.md) to configure a trusted gateway. Health and team discovery are public. Git, membership and publication require verified access. A user allowed to fetch can keep the branch's full history after access ends. Review all ancestors before sharing a repository.
 
 Treat invitation links as single-use credentials. Verify the service URL with the operator and check the account and role in the private terminal. Protect the workspace, including local previews, request records and Git recovery refs. Review instructions and scripts before using them.
 

@@ -45,7 +45,8 @@ def package(binary, destination):
     shutil.copytree(SKILL, destination / "skills/th", dirs_exist_ok=True)
     shutil.copy2(SKILL / "scripts/install.sh", destination / "install.sh")
     with (destination / "SHA256SUMS").open("w") as output:
-        for path in sorted(destination.glob(f"th-v{version}-*.tar.gz")):
+        assets = [version_file, destination / "install.sh", *destination.glob(f"th-v{version}-*.tar.gz")]
+        for path in sorted(assets):
             output.write(hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name + "\n")
     return archive
 

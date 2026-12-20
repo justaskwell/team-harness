@@ -3,6 +3,7 @@ CELL ?= $(if $(wildcard .local/bin/cell),.local/bin/cell,cell)
 CELL_VERSION := 0.13.0
 APP := apps/th-server
 WASM := wasm32-wasip2
+RELEASE_BUILD = $(PYTHON) "$(CURDIR)/scripts/release_build.py"
 
 .PHONY: verify architecture fmt fmt-check check test build build-cli build-server cell-check dev smoke pack
 
@@ -27,10 +28,10 @@ test:
 build: build-cli build-server
 
 build-cli:
-	cargo build --locked --release -p th
+	$(RELEASE_BUILD) cargo build --locked --release -p th
 
 build-server:
-	cd $(APP) && cargo build --locked --release --lib --target $(WASM)
+	cd $(APP) && $(RELEASE_BUILD) cargo build --locked --release --lib --target $(WASM)
 
 cell-check:
 	@actual=$$("$(CELL)" --version) && [ "$$actual" = "cell $(CELL_VERSION)" ] || { \
@@ -47,7 +48,7 @@ smoke: cell-check
 	"$(CELL)" invoke --manifest-dir $(APP) --expect-status 200 --mcp team_harness_health
 
 pack: cell-check
-	"$(CELL)" pack --manifest-dir $(APP)
+	$(RELEASE_BUILD) "$(CELL)" pack --manifest-dir $(APP)
 
 .PHONY: package-cli integration
 

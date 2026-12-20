@@ -1,8 +1,6 @@
 # Changelog
 
-## Unreleased
-
-The first source preview uses version `0.1.0`.
+## 0.1.0
 
 - Create offline personal workspaces, discover instructions and skills, and manage a GitHub project catalog.
 - Use a standalone or bundled `th` Skill, offline command discovery, structured results and explicit readiness checks.

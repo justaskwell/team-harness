@@ -1,34 +1,28 @@
 # Team Harness
 
-Team Harness helps you improve the instructions and skills your coding agent uses. Keep a personal workspace offline, or connect to a team and share just the files that solved a problem. Each workspace has its own Git history.
+Keep the instructions and skills your coding agent uses in a personal Git workspace. When a fix proves useful, review exactly what to share. A teammate can inspect that version, adopt it and run the same check while keeping their own work.
 
-**Source preview, v0.1.0.** Build the CLI from this checkout. The managed installer and standalone Skill launcher require published release assets. No public binary release is available yet.
+## Start with the th Skill
 
-## Try it
-
-With Git and [rustup](https://rustup.rs/) installed, run these commands from the checkout.
+For a published release, install the [official Skill](skills/th/SKILL.md) in Codex with the [Skills CLI](https://github.com/vercel-labs/skills). The launcher can install the native client on first use with your permission. You need Git and an internet connection for the first download. Subsequent personal work runs offline.
 
 ```sh
-cargo build --locked --release -p th
-export PATH="$PWD/target/release:$PATH"
-th init "$HOME/my-harness"
-th --workspace "$HOME/my-harness" status
+npx skills add justaskwell/team-harness --skill th -g -a codex
 ```
 
-Open the new workspace in your coding agent. Give it the [th Skill](skills/th/SKILL.md) and ask it to work on a real task. For example, “Turn my release checklist into a reusable Skill. Try it on a passing example and on a release missing its notes. Keep the changes local.”
+Open a fresh agent session and ask for a concrete result.
 
-- `AGENTS.md` holds everyday instructions. Put reusable workflows, scripts and examples in `.agents/skills/<name>/`.
-- `repositories.yaml` describes projects. Team members use their own source access. Project-specific instructions stay with the code.
-- `th doctor` shows where your agent can find instructions and skills. `th diff` shows changes. Neither requires a team account.
+> Set up a personal workspace at ~/my-harness. Turn my release checklist into a reusable Skill. Test it on one passing example and one missing the release notes. Keep the changes local.
+
+For a terminal-first setup, see [install the native client](docs/getting-started.md#install-the-native-client). The macOS arm64 and Linux x86-64 packages include the same Skill. Before release assets are available, [build from a checkout](docs/getting-started.md#build-from-source).
 
 ## Work together
 
-A team runs one [Cell service](apps/th-server/README.md) backed by a dedicated GitHub branch. Members sign in through Cell, review incoming commits and decide when to adopt them. A member can publish one file from a larger local commit. The service records one reviewed change and its receipt in the team's history. The client keeps the remaining personal changes local.
+- **Personal work.** Put everyday instructions in `AGENTS.md`, reusable workflows in `.agents/skills/` and GitHub project references in `repositories.yaml`. Use `th doctor` to find the actual sources.
+- **Team access.** An operator [sets up one Cell service](docs/team-setup.md) and a private GitHub branch. Members sign in through Cell. Access to business code stays with each member's own GitHub account.
+- **Review and share.** Inspect changes with `th diff`. Run `th publish` to choose files, even from the same local commit. The service records a reviewed selection as one commit. Other members choose when to adopt it with `th sync`.
+- **Automation.** Agents use `th schema --index --json` to discover commands and `th status --for publish --json` to check readiness. A publication requires approval of a specific preview. Sign-in and invitations use a private terminal.
 
-People and agents use the same commands. Agents can inspect `th schema --index --json`, check prerequisites and resume interrupted operations. Sign-in happens in a private terminal. A publication requires confirmation of a specific preview.
+[Walkthrough](docs/getting-started.md) · [Commands](docs/commands.md) · [Recovery](docs/troubleshooting.md) · [Build and test](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
-[Walkthrough](docs/getting-started.md) · [Command reference](docs/commands.md) · [Recovery](docs/troubleshooting.md) · [Build and test](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
-
-## License
-
-[Apache License 2.0](LICENSE)
+Licensed under [Apache 2.0](LICENSE).

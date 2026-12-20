@@ -1,18 +1,40 @@
 # Using Team Harness
 
-## Check the CLI
+## Choose an entry point
 
-Start with Git, a configured Git identity and [rustup](https://rustup.rs/). Team adoption needs Git with `merge-tree --write-tree --merge-base`. Use the [pinned toolchain](../rust-toolchain.toml) from the checkout. The first build downloads dependencies.
+Use Git with a configured author identity for personal commits. Team adoption needs Git with `merge-tree --write-tree --merge-base`. Check `git merge-tree -h` for both options. The prebuilt client supports Apple Silicon macOS and Linux x86-64 with glibc. The installer uses a POSIX shell, curl, tar and either sha256sum or shasum. The project catalog uses the GitHub CLI for repository metadata.
+
+### Install the Skill first
+
+Follow the [Codex setup](../README.md#start-with-the-th-skill). This option needs Node.js for `npx`. If you have the source locally, you can instead copy the complete `skills/th/` directory to an unused `~/.agents/skills/th/` path. Keep both scripts in that copy. In a fresh session ask the agent to identify its Skill and client. The standalone launcher looks for `th` on PATH and then `~/.th/bin/th`. With your approval, it can download a published client if both are absent. The standalone Skill stays under your control.
+
+### Install the native client
+
+After v0.1.0 is published, download the installer from the [release](https://github.com/justaskwell/team-harness/releases/tag/v0.1.0) into an empty directory. Review it before running it. The installer checks the platform archive against the release checksums. Use `--agents none` for CLI-only setup. Omit `--version` to select the latest stable release.
 
 ```sh
-cargo build --locked --release -p th
+curl -fsSL https://github.com/justaskwell/team-harness/releases/download/v0.1.0/install.sh -o install.sh
+sh install.sh --version 0.1.0 --agents codex
+export PATH="$HOME/.th/bin:$PATH"
+th --version
+th doctor --json
+```
+
+The installer leaves shell profiles alone. The PATH change above lasts for this terminal. For a free Codex entry the installer links `~/.agents/skills/th` to the bundled Skill. It preserves an independent Skill. Start a new agent session after changing the active copy.
+
+Eligible commands on a managed install can prepare a newer release in the background, at most once an hour. A later invocation activates the new executable and linked Skill together. Use `th update --json` to check immediately. Set `TH_AUTO_UPDATE=0` to disable automatic checks and activation. In CI preinstall a trusted version. See [repair, rollback and removal](troubleshooting.md) if an update fails. Client upgrades never sync a team or publish changes.
+
+### Build from source
+
+Use [rustup](https://rustup.rs/) with the [pinned toolchain](../rust-toolchain.toml) and Python 3. The first build downloads dependencies. A source build is managed by its builder.
+
+```sh
+make build-cli
 export PATH="$PWD/target/release:$PATH"
 th --version
 th schema --index --json
 th doctor --json
 ```
-
-The PATH change lasts for this shell. The [client Skill](../skills/th/SKILL.md) works with the built binary. Point your coding agent to it or install the `skills/th` folder in a free slot under `~/.agents/skills/`. Preserve an existing entry. Start a fresh agent session and ask which copy it found.
 
 ## Start offline
 
@@ -38,11 +60,11 @@ Use Git to commit changes locally. Keep everyday guidance in `AGENTS.md`. For a 
 
 ## Connect to a team
 
-Get the HTTPS service URL from the team operator. In a private terminal run `th login` and enter the URL or private invitation when prompted. Confirm the destination, then authorize Google in the browser. Verify the requested team and role before accepting an invitation. Keep the URL fragment, browser callback and credentials private.
+Starting a new team? Follow the [operator and Owner setup](team-setup.md) first. For an existing team, get the HTTPS service URL from the operator. In a private terminal run `th login` and enter the URL or private invitation when prompted. Confirm the destination, then authorize Google in the browser. Verify the requested team and role before accepting an invitation. Keep the URL fragment, browser callback and credentials private.
 
 Login needs a browser on the same machine, an available loopback port 13315 and a writable home directory. On Linux, install `xdg-open` to launch the browser. Use the team alias from the login result.
 
-`th` saves a [private plaintext session](../SECURITY.md) for each connection under `~/.th/credentials/`. It stays in place when the CLI updates. If you previously signed in using a system credential store, sign in once per account with the team URL. Your aliases and workspaces remain registered. Current members can reuse the URL without a new invitation.
+`th` saves a [private plaintext session](../SECURITY.md) for each connection under `~/.th/credentials/`. It stays in place when the CLI updates. Current members can reuse the URL without a new invitation.
 
 ```sh
 th whoami --team example

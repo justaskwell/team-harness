@@ -16,6 +16,10 @@ Check the executable, directory and account first. Run `th --version`, `th docto
 | A repository is missing or hidden | `PROJECT_NOT_VISIBLE` leaves both possibilities open. Check the name and account before changing the catalog or an existing checkout. |
 | The project lookup failed | Check `th doctor --repo owner/name --json`. For `PROJECT_CLIENT_FAILED` check the local `gh` installation. For `PROJECT_LOOKUP_FAILED` or `PROJECT_RESPONSE_INVALID` check connectivity and the CLI response. Retry a service error later. For `PROJECT_RATE_LIMITED` respect `retry_after` in seconds when supplied. |
 
+## Permissions in an agent session
+
+A read-only session can inspect existing workspaces. Sync and publication also write to the selected workspace, its Git metadata and its local operation records. If the agent cannot write those paths, keep the original workspace and request. Resume from a terminal or session with access to those specific paths. Use `th status --json` to identify unfinished work. A verified download checkpoint can be reused by `th sync`.
+
 ## An interrupted publication
 
 1. Run `th status --json` in the original workspace. Look for the saved request and preview IDs. Keep `.local/team-harness/` intact.

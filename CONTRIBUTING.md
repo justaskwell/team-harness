@@ -13,6 +13,14 @@ One [Cargo workspace](Cargo.toml) and one [lockfile](Cargo.lock) cover two indep
 
 Keep application entry points independent. The service composes the [history](modules/history/) and [publish](modules/publish/) modules. Keep business rules and adapters in the owning module. Declare dependencies in Cargo. The server build runs from the application directory so it shares [release settings](apps/th-server/.cargo/config.toml) with Cell.
 
+## Prepare a release candidate
+
+Use a clean checkout of the same commit on both platforms. The Make targets use [the release build wrapper](scripts/release_build.py) to remap local directories in native and Wasm binaries. Run `make verify integration package-cli`, `python3 scripts/command_reference.py --check`, the [service checks](docs/getting-started.md#check-the-local-service) and `make pack`.
+
+Combine the two native archives in a fresh staging directory. Check that both builds produced identical `VERSION`, `install.sh` and standalone `skills/th/` files. Confirm the archived executables, modes and Skill guidance against their builds. Generate one `SHA256SUMS` for the two archives, `VERSION` and `install.sh`. These five files are the release assets. The standalone Skill comes from the matching source revision. Keep the Cell service deployment separate.
+
+Test both installation routes in empty home directories. After publication, check the unauthenticated download, stable version lookup and checksums against the approved candidate before announcing it.
+
 ## Design commands for coding agents
 
 People and agents use the same executable and permissions. After changing a command, run `make build-cli` and `python3 scripts/command_reference.py`. Check the [rendered reference](docs/commands.md) and run `python3 scripts/command_reference.py --check` against that binary.
