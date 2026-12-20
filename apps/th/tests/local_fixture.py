@@ -116,7 +116,7 @@ def local():
     (root / "AGENTS.md").write_text("later\n")
     change = th("diff", "AGENTS.md", cwd=root)["items"][0]
     assert "+stage this" in change["staged"] and "+later" in change["unstaged"]
-    th("publish", "--all", "--dry-run", cwd=root, code=3)
+    th("publish", "--all", "--review", cwd=root, code=3)
     th("init", root, "--team", "nonexistent", code=3)
     assert (root / "AGENTS.md").read_text() == "later\n"
     (home / "alias").symlink_to(root)

@@ -52,6 +52,51 @@ impl Report {
             self.candidate(p, reason, || fs::remove_file(p));
         }
     }
+    fn reviews(&mut self, store: &crate::review::Store) -> Result<()> {
+        for entry in fs::read_dir(&store.path)? {
+            let p = entry?.path();
+            if p.extension().is_some_and(|e| e == "json")
+                && p.file_stem()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|id| store.read(id).is_ok())
+            {
+                if expired(&p) {
+                    self.candidate(&p, "expired_unsubmitted_review", || fs::remove_file(&p));
+                } else {
+                    self.protect(&p, "recent_review");
+                }
+            } else {
+                self.protect(&p, "pending_or_unverified_review");
+            }
+        }
+        Ok(())
+    }
+    fn connections(&mut self, root: &Path, config: &Value) -> Result<()> {
+        let base = root.join("reviews");
+        if !base.try_exists()? && !base.is_symlink() {
+            return Ok(());
+        }
+        if crate::review::check(&base, true).is_err() {
+            self.protect(&base, "unsafe_review_store");
+            return Ok(());
+        }
+        for entry in fs::read_dir(&base)? {
+            let p = entry?.path();
+            let Some(id) = p.file_name().and_then(|v| v.to_str()).filter(|id| {
+                config["teams"].as_object().is_some_and(|teams| {
+                    teams.values().filter(|t| t["connection_id"] == *id).count() == 1
+                })
+            }) else {
+                self.protect(&p, "unknown_connection");
+                continue;
+            };
+            match crate::review::Store::connection(id, false) {
+                Ok(store) => self.reviews(&store)?,
+                Err(e) => self.protect(&p, &e.code),
+            }
+        }
+        Ok(())
+    }
     fn checkout(&mut self, w: &Workspace) -> Result<()> {
         let state = workspace::state(&w.root);
         if state != w.root.join(workspace::STATE) {
@@ -63,6 +108,9 @@ impl Report {
         } else {
             w.locked()?
         };
+        if state.join("reviews").try_exists()? || state.join("reviews").is_symlink() {
+            self.reviews(&crate::review::Store::checkout(w, false)?)?;
+        }
         if w.binding["mode"] == "team" {
             for entry in fs::read_dir(&state)? {
                 let file = entry?;
@@ -133,7 +181,8 @@ pub fn run(explicit: Option<&str>, dry_run: bool) -> Result<Value> {
     let only = selected
         .as_ref()
         .and_then(|w| w.binding["local_id"].as_str());
-    for row in workspace::registrations(&workspace::config()?) {
+    let config = workspace::config()?;
+    for row in workspace::registrations(&config) {
         let Some(id) = row["local_id"].as_str() else {
             continue;
         };
@@ -146,6 +195,9 @@ pub fn run(explicit: Option<&str>, dry_run: bool) -> Result<Value> {
         }
     }
     if owned(&root, true) {
+        if only.is_none() {
+            report.connections(&root, &config)?;
+        }
         if let Err(e) = report.logs(&root, only) {
             report.warnings.push(json!({"code":e.code,"scope":"logs"}));
         }

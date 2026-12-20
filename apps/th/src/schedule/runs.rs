@@ -23,16 +23,6 @@ fn result(record: Value) -> Result<Value> {
     .data(record))
 }
 
-pub(super) fn replay(store: &Store, token: &str) -> Result<Option<Result<Value>>> {
-    let claims = store.runs()?;
-    for run in [claims.active, claims.manual].into_iter().flatten() {
-        if run["confirmation"] == token {
-            return Ok(Some(result(run)));
-        }
-    }
-    Ok(None)
-}
-
 fn pending(run: Value) -> Error {
     Error::new(
         5,

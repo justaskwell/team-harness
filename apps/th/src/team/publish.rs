@@ -6,6 +6,7 @@ use super::{
     invalid,
     view::{self, View},
 };
+use crate::runtime::prompt;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -13,7 +14,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{self, Write},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -116,7 +116,7 @@ impl Preview {
             warnings.push(super::PERSONAL_HISTORY.into());
         }
         Ok(json!({
-            "preview_id": self.id()?, "message": self.message,
+            "mode":"review","review_id":self.id()?,"confirm_command":["th","--workspace",team.root,"publish","--confirm",self.id()?,"--json"],"message": self.message,
             "team": team.connection["alias"], "connection_id": self.binding["connection_id"],
             "workspace_id": self.binding["workspace_id"], "account_id": self.binding["account_id"],
             "base": self.base, "head": self.head, "has_personal_commits": personal,
@@ -127,13 +127,6 @@ impl Preview {
             "remaining": self.remaining, "patch": self.patch, "warnings": warnings
         }))
     }
-}
-fn prompt(question: &str) -> Result<String> {
-    eprint!("{question} ");
-    io::stderr().flush()?;
-    let mut line = String::new();
-    io::stdin().read_line(&mut line)?;
-    Ok(line.trim().to_string())
 }
 fn too_large(id: &str, encoded_bytes: impl Into<Value>) -> Error {
     invalid(TOO_LARGE).data(json!({
@@ -293,16 +286,16 @@ impl Team<'_> {
             if !interactive {
                 return Err(Error::input(
                     "SELECTION_REQUIRED",
-                    "Choose paths or --all and preview with --dry-run",
+                    "Choose paths or --all and preview with --review",
                 )
                 .data(json!({"candidates":eligible})));
             }
             filters = choose(&eligible)?;
         }
-        if !interactive && !m.get_flag("dry-run") {
+        if !interactive && !m.get_flag("review") {
             return Err(Error::input(
                 "PREVIEW_REQUIRED",
-                "Use --dry-run, review the result, then --confirm <preview-id>",
+                "Use --review, review the result, then --confirm <review-id>",
             ));
         }
         let mut candidate = v.team.clone();
@@ -398,21 +391,34 @@ impl Team<'_> {
             return self.confirm(id);
         }
         self.ready_to_preview()?;
+        crate::review::check(&self.state, true)?;
         let preview = self.preview(m, interactive)?;
         let id = preview.id()?;
         let details = preview.details(self)?;
+        let path = self.state.join(format!("{id}.json"));
+        if path.is_symlink() || path.try_exists()? {
+            self.frozen(&id)?;
+        }
+        if self.state.join(format!("req-{id}.json")).try_exists()? {
+            return Err(conflict(
+                "REVIEW_USED",
+                "Check the existing request. To review another publication, change the selection or message.",
+            ));
+        }
         self.save(&format!("{id}.json"), &preview)?;
-        if m.get_flag("dry-run") {
+        if m.get_flag("review") {
             return Ok(details);
         }
         if details["exceeds_size_limit"] == true {
             return Err(too_large(&id, details["encoded_bytes"].clone()));
         }
         eprintln!("{}", serde_json::to_string_pretty(&details)?);
-        if prompt("Publish exactly this preview? [y/N]")?.eq_ignore_ascii_case("y") {
-            self.confirm(&id)
-        } else {
-            Err(cancelled())
+        match prompt("Publish exactly this preview? [y/N]") {
+            Ok(answer) if answer.eq_ignore_ascii_case("y") => self.confirm(&id),
+            _ => {
+                fs::remove_file(path)?;
+                Err(cancelled())
+            }
         }
     }
 
@@ -424,6 +430,7 @@ impl Team<'_> {
         if path.is_symlink() || !path.is_file() {
             return Err(invalid("Preview not found in this workspace"));
         }
+        crate::review::check(&path, false)?;
         let p: Preview = super::record(&path)?;
         if p.format != 1
             || p.id()? != id
@@ -559,10 +566,6 @@ impl Team<'_> {
     fn prepare_submission(&self, id: &str, p: &Preview) -> Result<(Submission, bool)> {
         let requests = self.requests()?;
         let previous = requests.into_iter().find(|r| r.preview_id == id);
-        // A definitive access rejection is safe to reconsider after the member
-        // gains permission. An earlier unknown outcome still requires lookup.
-        let previous = previous
-            .filter(|r| r.status != "rejected" || r.reason.as_deref() != Some("access_denied"));
         let first_attempt = previous.is_none();
         let r = if let Some(mut r) = previous {
             if r.base != p.base || r.tree != p.expected_tree {
@@ -571,7 +574,14 @@ impl Team<'_> {
             if r.pending() {
                 self.recover(&mut r)?;
             }
-            if r.pending() && r.reason.as_deref() != Some("base_current") {
+            if !r.pending() {
+                return Err(conflict(
+                    "REVIEW_USED",
+                    "The original request is resolved. Check status and sync.",
+                )
+                .data(r.summary()));
+            }
+            if r.reason.as_deref() != Some("base_current") {
                 return Err(r.unresolved());
             }
             r
@@ -596,6 +606,7 @@ impl Team<'_> {
     }
 
     fn confirm(&self, id: &str) -> Result<Value> {
+        crate::review::check(&self.state, true)?;
         let p = self.frozen(id)?;
         let (mut r, first_attempt) = self.prepare_submission(id, &p)?;
         if r.pending() {

@@ -55,7 +55,7 @@ class Profile:
                                         *args], env=self.env, cwd=self.root).decode().strip()
 
     def preview(self, *paths):
-        return self.th("publish", *paths, "--dry-run")["preview_id"]
+        return self.th("publish", *paths, "--review")["review_id"]
 
     def confirm(self, preview, **flags):
         return self.th("publish", "--confirm", preview, **flags)
@@ -255,13 +255,13 @@ def interrupted_publication(profile, fixture):
     assert row["alignment_pending"] == request["commit"] and row["total_items"] == 0
     lookup = ("status", "--request", request["request_id"])
     assert profile.th(*lookup)["alignment_pending"]
-    assert profile.confirm(preview, exit_code=6)["alignment_pending"]
+    assert profile.confirm(preview, exit_code=4)["commit"] == request["commit"]
     (fixture.repository / "AGENTS.md").write_text("Newer team instructions\n")
     latest = fixture.commit("Publish while the previous checkout is incomplete")
     resumed = profile.th("sync")
     assert resumed["adopted"] == resumed["downloaded"] == resumed["target"] == request["commit"]
     assert resumed["latest"] == latest and not profile.th(*lookup)["alignment_pending"]
-    assert profile.confirm(preview)["commit"] == request["commit"]
+    assert profile.confirm(preview, exit_code=4)["commit"] == request["commit"]
     assert fixture.sends == count + 2 and not profile.git("status", "--porcelain")
     assert profile.th("sync")["adopted"] == latest
     profile.root = daily
@@ -275,10 +275,10 @@ def oversized_publication(profile, fixture):
     path = profile.root / "README.md"
     path.write_bytes(raw)
     before = fixture.sends
-    preview = profile.th("publish", "README.md", "--dry-run")
+    preview = profile.th("publish", "README.md", "--review")
     assert preview["raw_bytes"] == len(raw) < 4 * 1024**2 < preview["encoded_bytes"]
     assert preview["exceeds_size_limit"] and any("4 MiB" in w for w in preview["warnings"])
-    frozen = preview["preview_id"]
+    frozen = preview["review_id"]
     blocked = profile.confirm(frozen, exit_code=2)
     assert blocked["preview_id"] == frozen and blocked["encoded_bytes"] == preview["encoded_bytes"]
     assert fixture.sends == before and path.read_bytes() == raw
@@ -322,14 +322,14 @@ def upgrade_legacy_peer(peer):
     peer.binary = sys.argv[1]
     a = peer.th("workspace", "list")
     assert a["user_migration_pending"] and len(a["items"]) == 3
-    assert peer.th("status", "--preview", preview["preview_id"]) == preview
+    assert peer.th("status", "--preview", preview["preview_id"])["review_id"] == preview["preview_id"]
     assert (peer.home / ".config/th/config.json").exists()
     assert peer.th("init", str(personal))["local_id"] == ids[str(personal)]
     assert not (peer.home / ".config/th/config.json").exists()
     assert (peer.root / ".local/team-harness/workspace.json").is_file()
     peer.th("sync", "--fetch-only")
     shutil.rmtree(peer.root / ".local")
-    assert peer.th("status", "--preview", preview["preview_id"]) == preview
+    assert peer.th("status", "--preview", preview["preview_id"])["review_id"] == preview["preview_id"]
     assert draft.read_text() == "Legacy unsent edit\n"
     offline.rename(trial)
     peer.th("sync", cwd=trial)
@@ -367,10 +367,10 @@ workspace = Path(os.environ['TH_WORKSPACE_ROOT'])
 assert (workspace / 'repositories.yaml').is_file()
 (workspace / '.git' / 'discovered').write_text('checked')
 """)
-    preview = a.th("publish", package, "--dry-run")
+    preview = a.th("publish", package, "--review")
     expected = {package + "/" + path for path in ("SKILL.md", "schedules.yaml", "scripts/discover.py")}
     assert set(preview["paths"]) == expected
-    commit = a.confirm(preview["preview_id"])["commit"]
+    commit = a.confirm(preview["review_id"])["commit"]
     checkouts = [(a, a.root), (b, b.root), (b, trial)]
     for directory in [b.root, trial]:
         assert b.th("sync", cwd=directory)["adopted"] == commit
@@ -392,9 +392,9 @@ assert (workspace / 'repositories.yaml').is_file()
         assert not (peer.root / ".git/discovered").exists()
         assert not (peer.home / ".th/schedules").exists()
         upgrade_legacy_peer(peer)
-    preview = b.th("schedule", "run", task, "--dry-run")
-    b.th("schedule", "run", task, "--confirm", preview["preview_id"], cwd=trial, exit_code=4)
-    result = b.th("schedule", "run", task, "--confirm", preview["preview_id"])
+    preview = b.th("schedule", "run", task, "--review")
+    b.th("schedule", "run", "--confirm", preview["review_id"], cwd=trial, exit_code=4)
+    result = b.th("schedule", "run", "--confirm", preview["review_id"])
     assert result["outcome"] == "success", result
     for profile, directory in checkouts:
         assert (directory / ".git/discovered").exists() == (directory == b.root)
@@ -403,6 +403,25 @@ assert (workspace / 'repositories.yaml').is_file()
         assert bool(data["last_run"]) == (directory == b.root)
     print("Shared schedule: one publication, two checkouts, isolated approval and execution" +
           (", legacy peer" if peer else ""), flush=True)
+
+
+def existing_snapshot(base, server, fixture, binary):
+    # Optional real v0.2.0 writer in an isolated checkout with a loopback team.
+    member = Profile(base, "prior", server)
+    path = member.root / "README.md"
+    path.write_text("Original selection\n")
+    raw = subprocess.check_output(
+        [binary, "publish", "README.md", "--dry-run", "--json"],
+        cwd=member.root, env=member.env, timeout=30)
+    key = json.loads(raw)["data"]["preview_id"]
+    path.write_text("Later work\n")
+    review = member.th("status", "--preview", key)
+    assert review["review_id"] == key and review["message"] == "Update shared resources"
+    member.confirm(key)
+    assert fixture.sends == 1 and fixture.git("show", "HEAD:README.md") == "Original selection"
+    assert path.read_text() == "Later work\n"
+    member.confirm(key, exit_code=4)
+    assert fixture.sends == 1
 
 
 def flows(base, server, fixture):
@@ -420,14 +439,14 @@ def flows(base, server, fixture):
     assert a.th("status")["scope"] == "shared_paths"
     # Freezing the preview and adopting its receipt use only workspace scratch files.
     a.th("publish",exit_code=2)
-    a.th("publish","README.md",".local","--dry-run",exit_code=2)
-    details = a.th("publish", "README.md", "--dry-run")
+    a.th("publish","README.md",".local","--review",exit_code=2)
+    details = a.th("publish", "README.md", "--review")
     assert not details["exceeds_size_limit"]
     assert details["team"] == "team" and details["workspace_id"] == "space-work"
     assert details["connection_id"] == details["account_id"] == "alex"
     assert details["head"] == old_head and details["has_personal_commits"]
     assert any("recovery ref" in warning for warning in details["warnings"])
-    preview = details["preview_id"]
+    preview = details["review_id"]
     b.confirm(preview,exit_code=2)
     state = a.root / ".git/th"
     snapshot = state / (preview + ".json")
@@ -448,7 +467,7 @@ def flows(base, server, fixture):
     readme.write_text("Later edit\n")
     receipt = a.confirm(preview)
     del a.env["TMPDIR"]
-    assert a.confirm(preview)["commit"] == receipt["commit"]
+    assert a.confirm(preview,exit_code=4)["commit"] == receipt["commit"]
     assert fixture.sends == 1
     assert readme.read_text() == "Later edit\n"
     assert a.git("rev-parse",receipt["alignment"]["recovery_ref"]) == old_head
@@ -472,7 +491,7 @@ def flows(base, server, fixture):
     readme.write_text("Staged edit\n")
     a.git("add","README.md")
     readme.write_text("Unstaged edit\n")
-    a.th("publish","README.md","--dry-run",exit_code=2)
+    a.th("publish","README.md","--review",exit_code=2)
     staged = a.preview("--staged","README.md")
     fixture.lose_response = True
     pending = a.confirm(staged,exit_code=5)
@@ -510,7 +529,7 @@ def flows(base, server, fixture):
     assert a.git("show",":README.md") == "Staged edit"
     assert readme.read_text() == "Unstaged edit\n"
     assert a.git("diff","--cached","--name-only") == ""
-    assert a.confirm(staged)["commit"] == recovered["commit"]
+    assert a.confirm(staged,exit_code=4)["commit"] == recovered["commit"]
     assert fixture.sends == 3
     # Out-of-scope content, binary mode and exact reviewed version.
     private = a.root / "rules/legacy.md"
@@ -522,7 +541,7 @@ def flows(base, server, fixture):
     (skill/"SKILL.md").write_text("---\nname: demo\ndescription: Exercise the demo\n---\n")
     (skill/"binary").write_bytes(b"\0\xff")
     (skill/"binary").chmod(0o755)
-    all_files = a.th("publish","--all","--dry-run")["paths"]
+    all_files = a.th("publish","--all","--review")["paths"]
     assert "rules/legacy.md" not in all_files
     a.confirm(a.preview(".agents/skills/demo/"))
     assert a.git("diff","--cached","--name-only") == "rules/legacy.md"
@@ -628,7 +647,9 @@ def main():
         with ThreadingHTTPServer(("127.0.0.1",0), Handler) as server:
             threading.Thread(target=server.serve_forever,daemon=True).start()
             try:
-                if os.environ.get("TH_TEST_LARGE_HISTORY")=="1":
+                if prior := os.environ.get("TH_TEST_V020"):
+                    existing_snapshot(root, server, fixture, prior)
+                elif os.environ.get("TH_TEST_LARGE_HISTORY")=="1":
                     large_history(root,server,fixture)
                 else:
                     flows(root,server,fixture)

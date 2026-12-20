@@ -4,14 +4,11 @@ mod native;
 mod runs;
 pub(crate) mod store;
 
-use crate::{Error, Result, Workspace, page, resources::links::valid_name, workspace};
+use crate::{Error, Result, Workspace, page, resources::links::valid_name, review, workspace};
 use clap::ArgMatches;
 use engine::Task;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    io::{self, Write},
-};
+use std::collections::BTreeMap;
 use store::{Grant, Settings, Store, digest};
 
 fn validate_name(name: &str) -> Result<()> {
@@ -42,7 +39,7 @@ fn changed() -> Error {
     Error::new(
         4,
         "SCHEDULE_REVIEW_REQUIRED",
-        "The task, input files or workspace changed. Review a new preview.",
+        "The task, input files or workspace changed. Save a new review.",
     )
     .data(json!({"requires_user":true,"next_action":"schedule.show"}))
 }
@@ -262,12 +259,47 @@ fn inspect(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
     Ok(data)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Request {
+    name: String,
+    cron: Option<String>,
+    timeout: Option<u64>,
+}
+
+impl Request {
+    fn parse(m: &ArgMatches) -> Result<Self> {
+        let name = m.get_one::<String>("task").ok_or_else(unknown)?.clone();
+        validate_name(&name)?;
+        let flag = |key| m.try_get_one::<String>(key).ok().flatten();
+        let timeout = flag("timeout")
+            .map(|v| {
+                v.parse()
+                    .map_err(|_| Error::input("INVALID_TIMEOUT", "Use positive whole seconds"))
+            })
+            .transpose()?;
+        Ok(Self {
+            name,
+            cron: flag("cron").cloned(),
+            timeout,
+        })
+    }
+
+    fn store<'a>(&'a self, id: &'a str) -> Store<'a> {
+        Store {
+            id,
+            name: &self.name,
+        }
+    }
+}
+
 struct Plan {
+    digest: String,
     body: Value,
     task: Option<Task>,
     state: Settings,
 }
-fn plan(op: &str, m: &ArgMatches, w: &Workspace, store: &Store) -> Result<Plan> {
+fn plan(op: &str, request: &Request, w: &Workspace, program: Vec<String>) -> Result<Plan> {
+    let store = request.store(local_id(w)?);
     let name = store.name;
     let mut state = store.settings()?;
     let mut body = json!({"operation":op,"local_id":store.id,"task":name,"source":source(name),
@@ -305,20 +337,16 @@ fn plan(op: &str, m: &ArgMatches, w: &Workspace, store: &Store) -> Result<Plan> 
                 description: format!("Personal task {name}"),
                 cron: String::new(),
                 timeout: 300,
-                run: m.get_many::<String>("program").unwrap().cloned().collect(),
+                run: program,
             }
         } else {
             effective(defined(w, name, &state)?.ok_or_else(unknown)?, &state)
         };
-        if op != "schedule.run" {
-            if let Some(v) = m.get_one::<String>("cron") {
-                chosen.cron.clone_from(v);
-            }
-            if let Some(v) = m.get_one::<String>("timeout") {
-                chosen.timeout = v
-                    .parse()
-                    .map_err(|_| Error::input("INVALID_TIMEOUT", "Use positive whole seconds"))?;
-            }
+        if let Some(cron) = &request.cron {
+            chosen.cron.clone_from(cron);
+        }
+        if let Some(timeout) = request.timeout {
+            chosen.timeout = timeout;
         }
         let input = check_inputs(w, &chosen)?;
         let approved = fingerprint(w, &chosen, &input)?;
@@ -330,10 +358,10 @@ fn plan(op: &str, m: &ArgMatches, w: &Workspace, store: &Store) -> Result<Plan> 
                 "inactive".to_string()
             });
             body["timer_state"] = facts["timer_state"].clone();
-            if m.contains_id("cron") {
+            if request.cron.is_some() {
                 state.cron = Some(chosen.cron.clone());
             }
-            if m.contains_id("timeout") {
+            if request.timeout.is_some() {
                 state.timeout = Some(chosen.timeout);
             }
         } else if op == "schedule.run" {
@@ -349,38 +377,16 @@ fn plan(op: &str, m: &ArgMatches, w: &Workspace, store: &Store) -> Result<Plan> 
         }
         task = Some(chosen);
     }
-    body["preview_id"] = json!(digest(&(op, name, facts, &body["plan"]))?);
-    Ok(Plan { body, task, state })
+    // Bind the facts used for execution, excluding the time-dependent next wake estimate.
+    let digest = digest(&(op, name, facts, &body["plan"]))?;
+    Ok(Plan {
+        digest,
+        body,
+        task,
+        state,
+    })
 }
 
-fn approve(plan: &Value, confirmed: Option<&String>, interactive: bool) -> Result<()> {
-    if let Some(id) = confirmed {
-        return if plan["preview_id"] == *id {
-            Ok(())
-        } else {
-            Err(changed())
-        };
-    }
-    if !interactive {
-        return Err(Error::input(
-            "SCHEDULE_CONFIRMATION_REQUIRED",
-            "Review --dry-run, then repeat with --confirm <preview-id>",
-        )
-        .data(json!({"requires_user":true,"next_action":plan["operation"],"dry_run":true})));
-    }
-    eprint!(
-        "{}Apply this action as the current user? [y/N] ",
-        crate::output::human(plan.clone())
-    );
-    io::stderr().flush()?;
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    if matches!(answer.trim(), "y" | "Y" | "yes") {
-        Ok(())
-    } else {
-        Err(Error::input("CANCELLED", "No schedule changes applied"))
-    }
-}
 fn enable(store: &Store, state: &mut Settings, task: &Task, fp: &str) -> Result<()> {
     let _lease = store.claim()?;
     if let Some(g) = &state.grant
@@ -418,65 +424,129 @@ pub fn run(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Result
     ) {
         return inspect(op, m, w);
     }
-    let name = m.get_one::<String>("task").unwrap();
-    validate_name(name)?;
-    let store = Store { id, name };
-    let confirmation = m.get_one::<String>("confirm");
-    if op == "schedule.run"
-        && let Some(token) = confirmation
-        && let Some(result) = runs::replay(&store, token)?
-    {
-        return result;
+    if matches!(op, "schedule.run" | "schedule.enable") {
+        let token = if let Some(token) = m.get_one::<String>("confirm") {
+            token.clone()
+        } else {
+            if !interactive && !m.get_flag("review") {
+                return Err(Error::input(
+                    "SCHEDULE_CONFIRMATION_REQUIRED",
+                    "Save a plan with --review, then approve with --confirm <review-id>",
+                )
+                .data(json!({"requires_user":true,"next_action":op})));
+            }
+            let request = Request::parse(m)?;
+            let guard = w.locked()?;
+            let Plan {
+                mut body, digest, ..
+            } = plan(op, &request, w, vec![])?;
+            let token = review::save(w, op, &json!({"request":request,"digest":digest}))?;
+            body["mode"] = json!("review");
+            body["review_id"] = json!(token);
+            body["confirm_command"] = json!([
+                "th",
+                "--workspace",
+                w.root,
+                "schedule",
+                op.trim_start_matches("schedule."),
+                "--confirm",
+                token,
+                "--json"
+            ]);
+            if m.get_flag("review") {
+                return Ok(body);
+            }
+            drop(guard);
+            let answer = crate::runtime::prompt(&format!(
+                "{}Apply this action as the current user? [y/N] ",
+                crate::output::human(body)
+            ));
+            if !matches!(answer.as_deref().map(str::trim), Ok("y" | "Y" | "yes")) {
+                let _guard = w.locked()?;
+                review::consume(w, op, &token)?;
+                answer?;
+                return Err(Error::input("CANCELLED", "No schedule changes applied"));
+            }
+            token
+        };
+        return confirm(w, op, &token);
     }
-    let preview = plan(op, m, w, &store)?.body;
-    if m.get_flag("dry-run") {
-        return Ok(preview);
+
+    let request = Request::parse(m)?;
+    let store = request.store(id);
+    let dry = m.get_flag("dry-run");
+    let _guard = if dry { w.read_locked()? } else { w.locked()? };
+    let program = m
+        .try_get_many::<String>("program")
+        .ok()
+        .flatten()
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    let Plan {
+        mut body,
+        mut state,
+        task,
+        ..
+    } = plan(op, &request, w, program)?;
+    if dry {
+        body["mode"] = json!("dry_run");
+        return Ok(body);
     }
-    approve(&preview, confirmation, interactive)?;
+    if op == "schedule.add" {
+        state.personal = task;
+        state.revision = uuid::Uuid::new_v4().to_string();
+        store.save(&state)?;
+    } else {
+        store.disable(&mut state, op == "schedule.remove")?;
+    }
+    outcome(&store, &state, op)
+}
+
+fn confirm(w: &Workspace, op: &str, token: &str) -> Result<Value> {
     let guard = w.locked()?;
-    // Recheck the reviewed attempt under the same lease as its durable claim.
+    let mut saved = review::load(w, op, token)?;
+    let request: Request = serde_json::from_value(saved["request"].take())?;
+    validate_name(&request.name)?;
+    let store = request.store(local_id(w)?);
     let _manual = (op == "schedule.run").then(|| store.claim()).transpose()?;
-    if let Some(token) = confirmation
-        && op == "schedule.run"
-        && let Some(result) = runs::replay(&store, token)?
-    {
-        return result;
-    }
     let Plan {
         body,
         task,
         mut state,
-    } = plan(op, m, w, &store)?;
-    if body["preview_id"] != preview["preview_id"] {
+        digest,
+    } = plan(op, &request, w, vec![])?;
+    if saved["digest"] != digest {
         return Err(changed());
     }
+    let task = task.ok_or_else(unknown)?;
+    // Consume before the effect. The run claim or pending timer state is then
+    // durable before launch or installation. Look up status after interruption.
+    review::consume(w, op, token)?;
     if op == "schedule.run" {
         return runs::start(
             w,
             &store,
-            &task.unwrap(),
+            &task,
             &body["plan"]["inputs"],
             guard,
             None,
-            body["preview_id"].as_str(),
+            Some(token),
         );
     }
-    match op {
-        "schedule.add" => {
-            state.personal = task;
-            state.revision = uuid::Uuid::new_v4().to_string();
-            store.save(&state)?;
-        }
-        "schedule.enable" => enable(
-            &store,
-            &mut state,
-            &task.unwrap(),
-            body["plan"]["fingerprint"].as_str().unwrap(),
-        )?,
-        _ => store.disable(&mut state, op == "schedule.remove")?,
-    }
+    enable(
+        &store,
+        &mut state,
+        &task,
+        body["plan"]["fingerprint"].as_str().ok_or_else(changed)?,
+    )?;
+    outcome(&store, &state, op)
+}
+
+fn outcome(store: &Store, state: &Settings, op: &str) -> Result<Value> {
     Ok(
-        json!({"local_id":id,"task":name,"enabled":state.grant.is_some(),"removed":op=="schedule.remove",
+        json!({"local_id":store.id,"task":store.name,"enabled":state.grant.is_some(),"removed":op=="schedule.remove",
         "active_run":store.runs()?.active,"revision":state.revision,"operation":op}),
     )
 }

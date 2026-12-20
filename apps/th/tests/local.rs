@@ -151,3 +151,57 @@ fn operations_describe_actual_targets_and_symmetric_conflicts() {
         }
     }
 }
+
+#[test]
+fn review_and_dry_run_are_disjoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let schema = check(home, &["schema"], 0);
+    for op in schema["data"]["operations"].as_array().unwrap() {
+        let id = op["id"].as_str().unwrap();
+        let flags = op["arguments"].as_array().unwrap();
+        let has = |flag: &str| flags.iter().any(|a| a["id"] == flag);
+        let reviewed = matches!(
+            id,
+            "publish"
+                | "schedule.enable"
+                | "schedule.run"
+                | "member.revoke"
+                | "member.remove"
+                | "member.leave"
+        );
+        assert_eq!(
+            op["action_kind"],
+            if reviewed { "reviewed" } else { "direct" }
+        );
+        assert_eq!(has("review"), reviewed);
+        assert_eq!(has("confirm"), reviewed);
+        if reviewed {
+            assert!(!has("dry-run"));
+            assert_eq!(
+                op["unattended_forms"][1]["required"],
+                serde_json::json!(["confirm"])
+            );
+            let mut args = id.split('.').collect::<Vec<_>>();
+            args.extend(["--review", "--confirm", "unexpected"]);
+            check(home, &args, 2);
+        }
+    }
+    for args in [
+        &["publish", "--all", "--dry-run"][..],
+        &["schedule", "run", "job", "--confirm", "old"],
+        &[
+            "schedule",
+            "enable",
+            "--cron",
+            "0 9 * * *",
+            "--confirm",
+            "id",
+        ],
+        &["member", "remove", "name", "--confirm", "name"],
+        &["cleanup", "--review"],
+    ] {
+        check(home, args, 2);
+    }
+    assert!(home.read_dir().unwrap().next().is_none());
+}

@@ -119,16 +119,101 @@ fn target<'a>(items: &'a [Value], query: &str) -> Result<&'a Value> {
     }
 }
 
-fn confirm(m: &ArgMatches, id: &str, action: &str, team: &str, interactive: bool) -> Result<()> {
-    match m.get_one::<String>("confirm") {
-        Some(value) if value == id => Ok(()),
-        None if interactive => login::confirm(&format!("{action} {id} in Workspace {team}?")),
-        _ => Err(Error::input(
-            "CONFIRMATION_REQUIRED",
-            "Confirm with the verified target ID.",
-        )
-        .data(json!({"target":id,"workspace_id":team}))),
+fn effect(op: &str, c: &Value, a: &Account, query: &str) -> Result<Value> {
+    let subject = match op {
+        "member.leave" => json!({"account_id":field(c,"account_id")?,"role":a.workspace["role"]}),
+        "member.revoke" => rows(a, true)?
+            .into_iter()
+            .find(|v| v["id"] == query && v["status"] == "pending")
+            .ok_or_else(|| {
+                Error::input("INVITATION_REQUIRED", "Select an active invitation ID.")
+            })?,
+        "member.remove" => {
+            let members = rows(a, false)?;
+            let item = target(&members, query)?;
+            if item["role"] == "owner" || item["account_id"] == c["account_id"] {
+                return Err(Error::new(
+                    3,
+                    "OWNER_PROTECTED",
+                    "The Owner cannot be removed.",
+                ));
+            }
+            item.clone()
+        }
+        _ => return Err(invalid()),
+    };
+    let target = field(
+        &subject,
+        if op == "member.revoke" {
+            "id"
+        } else {
+            "account_id"
+        },
+    )?;
+    Ok(
+        json!({"operation":op,"target":target,"subject":subject,"role":a.workspace["role"],"version":a.workspace["version"],
+        "connection_id":c["connection_id"],"account_id":c["account_id"],"server":c["server"],"workspace_id":c["workspace_id"],
+        "space":c["space"],"binding_id":c["binding_id"],"application_id":c["application_id"]}),
+    )
+}
+
+fn reviewed(op: &str, m: &ArgMatches, c: &Value, a: &Account, interactive: bool) -> Result<Value> {
+    let confirm = m.get_one::<String>("confirm");
+    if confirm.is_none() && !interactive && !m.get_flag("review") {
+        return Err(Error::input(
+            "REVIEW_REQUIRED",
+            "Use --review first, then --confirm <review-id> without a target.",
+        ));
     }
+    let connection = field(c, "connection_id")?;
+    let store = crate::review::Store::connection(connection, confirm.is_none())?;
+    let id = if let Some(id) = confirm {
+        id.clone()
+    } else {
+        let query = match op {
+            "member.revoke" => arg(m, "invitation")?,
+            "member.remove" => arg(m, "member")?,
+            _ => field(c, "account_id")?,
+        };
+        let plan = effect(op, c, a, query)?;
+        let id = store.save(op, &plan)?;
+        let data = json!({"mode":"review","review_id":id,"plan":plan,
+            "confirm_command":["th","member",op.trim_start_matches("member."),"--team",connection,"--confirm",id,"--json"]});
+        if m.get_flag("review") {
+            return Ok(data);
+        }
+        eprint!("{}", crate::output::human(data));
+        if let Err(e) = login::confirm("Apply this membership change?") {
+            store.consume(op, &id)?;
+            return Err(e);
+        }
+        id
+    };
+    let review = store.load(op, &id)?;
+    let subject = field(&review.data, "target")?;
+    let selected = crate::connection(Some(
+        m.get_one::<String>("team")
+            .map_or(connection, String::as_str),
+    ))?;
+    if selected["connection_id"] != connection {
+        return Err(conflict());
+    }
+    let current = Account::load(&selected)?;
+    if effect(op, &selected, &current, subject)? != review.data {
+        return Err(conflict());
+    }
+    let pending = store.submit(op, &id)?;
+    let result = change(
+        &current,
+        op.trim_start_matches("member."),
+        subject,
+        None,
+        &review.operation_id,
+    );
+    if !matches!(&result, Err(e) if matches!(e.exit,1|5)) {
+        std::fs::remove_file(pending)?;
+    }
+    result
 }
 
 pub(super) fn run(
@@ -158,26 +243,8 @@ pub(super) fn run(
                 .collect(),
         ),
         "member.invite" => invite(a, c, arg(m, "role")?, interactive),
-        "member.leave" => {
-            let id = field(c, "account_id")?;
-            confirm(m, id, "Leave as", &a.api.workspace, interactive)?;
-            change(a, "leave", id, None)
-        }
-        "member.revoke" => {
-            let id = arg(m, "invitation")?;
-            if !rows(a, true)?
-                .iter()
-                .any(|item| item["id"] == id && item["status"] == "pending")
-            {
-                return Err(Error::input(
-                    "INVITATION_REQUIRED",
-                    "Select an active invitation ID.",
-                ));
-            }
-            confirm(m, id, "Revoke invitation", &a.api.workspace, interactive)?;
-            change(a, "revoke", id, None)
-        }
-        "member.remove" | "member.role" => {
+        "member.leave" | "member.revoke" | "member.remove" => reviewed(op, m, c, a, interactive),
+        "member.role" => {
             let members = rows(a, false)?;
             let member = target(&members, arg(m, "member")?)?;
             let id = field(member, "account_id")?;
@@ -188,23 +255,17 @@ pub(super) fn run(
                     "The Owner cannot be removed or demoted.",
                 ));
             }
-            if op == "member.role" {
-                let role = arg(m, "role")?;
-                if member["role"] == role {
-                    return Ok(json!({"target":id,"role":role,"changed":false}));
-                }
-                change(a, "change", id, Some(role))
-            } else {
-                confirm(m, id, "Remove", &a.api.workspace, interactive)?;
-                change(a, "remove", id, None)
+            let role = arg(m, "role")?;
+            if member["role"] == role {
+                return Ok(json!({"target":id,"role":role,"changed":false}));
             }
+            change(a, "change", id, Some(role), &Uuid::new_v4().to_string())
         }
         _ => Err(invalid()),
     }
 }
 
-fn change(a: &Account, action: &str, target: &str, role: Option<&str>) -> Result<Value> {
-    let id = Uuid::new_v4().to_string();
+fn change(a: &Account, action: &str, target: &str, role: Option<&str>, id: &str) -> Result<Value> {
     let mut body = json!({"action":action,"operation_id":id,"workspace_id":a.api.workspace,
         "expected_version":a.workspace["version"]});
     match action {
@@ -247,7 +308,7 @@ fn change(a: &Account, action: &str, target: &str, role: Option<&str>) -> Result
         }),
     };
     if !confirmed {
-        return Err(pending(&id, action));
+        return Err(pending(id, action));
     }
     Ok(
         json!({"operation_id":id,"workspace_id":a.api.workspace,"target":target,"role":role,"verified":true}),

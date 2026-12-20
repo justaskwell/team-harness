@@ -3,6 +3,7 @@ mod cli;
 mod identity;
 mod output;
 mod resources;
+mod review;
 mod runtime;
 mod schedule;
 mod team;
@@ -269,16 +270,36 @@ fn main() -> ExitCode {
         .iter()
         .take_while(|a| *a != "--")
         .any(|a| a == "--json");
-    if update::startup(&args) {
+    let dry = args
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--dry-run");
+    let inspect = dry
+        || args.iter().take_while(|a| *a != "--").any(|a| {
+            a == "--review" || a == "--for" || a.as_encoded_bytes().starts_with(b"--for=")
+        });
+    if !inspect && update::startup(&args) {
         return ExitCode::SUCCESS;
     }
     let result = match cli::cli().try_get_matches_from(args) {
         Ok(m) => {
-            update::schedule(&cli::leaf(&m).0);
-            execute(&m)
+            if !inspect {
+                update::schedule(&cli::leaf(&m).0);
+            }
+            execute(&m).map(|mut data| {
+                if dry {
+                    data["mode"] = json!("dry_run");
+                }
+                data
+            })
         }
         Err(e) if !machine || e.exit_code() == 0 => {
             let _ = e.print();
+            if e.exit_code() != 0 && dry {
+                eprintln!(
+                    "Use --review for a saved review. See th schema <operation> --json for supported forms."
+                );
+            }
             return ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2));
         }
         Err(e) if e.kind() == clap::error::ErrorKind::ArgumentConflict => {
@@ -286,7 +307,7 @@ fn main() -> ExitCode {
         }
         Err(_) => Err(Error::input(
             "INVALID_ARGUMENT",
-            "Check the installed command with th schema --index --json",
+            "Check th schema <operation> --json. Use --review to save reviewed actions and --dry-run only for direct previews.",
         )),
     };
     match result {

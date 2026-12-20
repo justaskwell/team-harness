@@ -34,8 +34,24 @@ fn paged(c: Command) -> Command {
 fn role() -> Arg {
     arg("role", "Target role").value_parser(["editor", "viewer"])
 }
+fn review() -> Arg {
+    flag(
+        "review",
+        "Save a review for later confirmation without applying it",
+    )
+}
 fn confirm() -> Arg {
-    opt("confirm", "Confirm the exact member or invitation ID")
+    opt(
+        "confirm",
+        "Apply the saved review by ID without repeating action inputs",
+    )
+    .conflicts_with("review")
+}
+fn subject(input: Arg) -> Arg {
+    input
+        .required(false)
+        .required_unless_present("confirm")
+        .conflicts_with("confirm")
 }
 fn member() -> Command {
     let group = command("member", "Manage the connected team").subcommand_required(true);
@@ -48,7 +64,8 @@ fn member() -> Command {
             "List open invitations without credentials",
         ))),
         scope(command("revoke", "Cancel a single invitation"))
-            .arg(arg("invitation", "Invitation ID"))
+            .arg(subject(arg("invitation", "Invitation ID")))
+            .arg(review())
             .arg(confirm()),
         scope(command("role", "Assign Editor or Viewer access"))
             .arg(arg("member", "Member ID or unique name"))
@@ -57,9 +74,12 @@ fn member() -> Command {
             "remove",
             "Remove a member and revoke future access",
         ))
-        .arg(arg("member", "Member ID or unique name"))
+        .arg(subject(arg("member", "Member ID or unique name")))
+        .arg(review())
         .arg(confirm()),
-        scope(command("leave", "Leave the team and keep local files")).arg(confirm()),
+        scope(command("leave", "Leave the team and keep local files"))
+            .arg(review())
+            .arg(confirm()),
     ])
 }
 fn resources() -> [Command; 2] {
@@ -122,7 +142,7 @@ fn resources() -> [Command; 2] {
     [repo, skill]
 }
 fn dry() -> Arg {
-    flag("dry-run", "Preview without applying")
+    flag("dry-run", "Inspect without writing or saving a review")
 }
 fn schedule() -> Command {
     let name = || arg("task", "Personal name or exact skill/task");
@@ -138,38 +158,41 @@ fn schedule() -> Command {
             "Maximum run time in seconds (1-86400, default 300)",
         )
     };
-    let review = |command: Command| {
-        command.arg(dry()).arg(opt("confirm", "Repeat the reviewed arguments with the exact preview ID").conflicts_with("dry-run"))
-            .after_help("In a terminal review before applying. For automation use --dry-run --json first, then replace --dry-run with --confirm <preview-id> after approval.")
+    let reviewed = |c: Command| {
+        c.arg(review())
+            .arg(confirm())
+            .arg(subject(name()))
+            .after_help("Save with --review, then pass only --confirm <review-id> after approval.")
     };
+    let direct = |c: Command| c.arg(dry());
     command("schedule", "Inspect and manage local jobs for one workspace")
         .subcommand_required(true)
         .subcommands([
             paged(command("list","List personal tasks and Skill suggestions").arg(opt("source","Filter by task origin").value_parser(["personal","skill"]))),
             command("show","Inspect launch inputs, timing, approval and blockers").arg(name()),
-            review(command("add","Save a disabled personal command").arg(arg("task", "Personal task name (unqualified)")).arg(cron().required(true)).arg(timeout())
+            direct(command("add","Save a disabled personal command").arg(arg("task", "Personal task name (unqualified)")).arg(cron().required(true)).arg(timeout())
                 .arg(arg("program","After -- pass a program and literal arguments, including any child options").num_args(1..).last(true))),
-            review(command("enable","Approve recurring execution or update local timing").arg(name()).arg(cron()).arg(timeout())),
-            review(command("disable","Revoke future starts and remove this timer").arg(name())),
-            review(command("remove","Retire local settings while keeping Skill files").arg(name())),
-            review(command("run","Run once without changing the schedule").arg(name())),
+            reviewed(command("enable","Approve recurring execution or update local timing").arg(cron().conflicts_with("confirm")).arg(timeout().conflicts_with("confirm"))),
+            direct(command("disable","Revoke future starts and remove this timer").arg(name())),
+            direct(command("remove","Retire local settings while keeping Skill files").arg(name())),
+            reviewed(command("run","Run once without changing the schedule")),
             paged(command("status","Compare actual timers with approved tasks and inspect results").arg(name().required(false))),
             paged(command("logs","Inspect recent run summaries").arg(name()).arg(opt("run","Filter by one run ID"))),
         ])
         .after_help("Example: th schedule add health --cron '0 9 * * *' -- th doctor --json\nUse th schedule enable health to start recurring execution.")
 }
 fn publish() -> Command {
-    let confirmation = opt("confirm", "Send the exact approved local preview ID")
-        .conflicts_with_all(["paths", "all", "staged", "worktree", "message", "dry-run"]);
+    let confirmation =
+        confirm().conflicts_with_all(["paths", "all", "staged", "worktree", "message"]);
     command("publish", "Review selected files or send a previously approved snapshot")
         .arg(paths())
         .arg(flag("all", "Select all eligible changes").conflicts_with("paths"))
         .arg(flag("staged", "Use the index").conflicts_with("worktree"))
         .arg(flag("worktree", "Use working files"))
         .arg(opt("message", "Publication message").short('m'))
-        .arg(dry())
+        .arg(review())
         .arg(confirmation)
-        .after_help("Example: th publish AGENTS.md --dry-run --json\nAfter approval: th publish --confirm <preview-id> --json\nCheck pending results with th status --request <request-id>.")
+        .after_help("Example: th publish AGENTS.md --review --json\nAfter approval: th publish --confirm <review-id> --json\nCheck pending results with th status --request <request-id>.")
 }
 fn status() -> Command {
     paged(command(
@@ -356,13 +379,45 @@ pub fn allows_workspace(id: &str) -> bool {
     !matches!(id, "init" | "workspace.forget")
 }
 
+fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
+    if reviewed {
+        let mut required = vec!["review"];
+        match id {
+            "member.remove" => required.push("member"),
+            "member.revoke" => required.push("invitation"),
+            "schedule.run" | "schedule.enable" => required.push("task"),
+            _ => (),
+        }
+        v["unattended_forms"] = json!([{"required":required,"effect":"save review"},{"required":["confirm"],"effect":effect(id)}]);
+        if id == "publish" {
+            v["unattended_forms"][0]["select_one"] = json!(["all", "paths"]);
+        }
+    } else if c.get_arguments().any(|a| a.get_id() == "dry-run") {
+        v["unattended_forms"] = json!([{"preview":"dry-run","effect":effect(id)}]);
+    }
+    if matches!(id, "skill.install" | "skill.uninstall") {
+        v["unattended_forms"] = json!([{"select_one":["names","all"],"preview":"dry-run"}]);
+        if id == "skill.install" {
+            v["unattended_forms"][0]["replace-from"] =
+                json!("one explicit name and its exact previous link target, never with --all");
+        }
+    }
+    if id.starts_with("schedule.") {
+        v["workspace_required"] = json!(true);
+        if id == "schedule.add" {
+            v["separator"] =
+                json!("Place all options before --, followed by the program and its arguments");
+        }
+    }
+}
 fn describe(c: &Command, id: &str, index: bool) -> Value {
-    let mut v = json!({"id":id,"group":if id.starts_with("operator.") {"operator"} else {"member"},"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
+    let reviewed = c.get_arguments().any(|arg| arg.get_id() == "review");
+    let mut v = json!({"action_kind":if reviewed {"reviewed"}else{"direct"},"id":id,"group":if id.starts_with("operator.") {"operator"} else {"member"},"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
     "interaction":match id {
     "login"=>"browser authorization may be required",
     "skill.install"=>"optional terminal selection, explicit names or --all for automation",
     "init"=>"may prompt to replace a stale registration in a terminal",
-    id if id.starts_with("schedule.") && effect(id) != "inspect" => "review in a terminal or confirm the exact preview noninteractively",
+    "schedule.run"|"schedule.enable" => "review in a terminal or confirm the saved review by ID",
     "member.invite"=>"personal terminal required",
     "member.leave"|"member.remove"|"member.revoke"|"publish"=>"explicit confirmation",
     _=>"unattended"
@@ -370,29 +425,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     if !index {
         v["output_schema"] = contracts::output_schema(id);
         v["arguments"] = arguments(c, id);
-        if id == "publish" {
-            v["unattended_forms"] = json!([
-                {"required":["dry-run"],"select_one":["all","paths"],"effect":"freeze"},
-                {"required":["confirm"],"effect":"publish approved snapshot"}
-            ]);
-        }
-        if matches!(id, "skill.install" | "skill.uninstall") {
-            v["unattended_forms"] = json!([{"select_one":["names","all"],"preview":"dry-run"}]);
-            if id == "skill.install" {
-                v["unattended_forms"][0]["replace-from"] =
-                    json!("one explicit name and its exact previous link target, never with --all");
-            }
-        }
-        if id.starts_with("schedule.") {
-            v["workspace_required"] = json!(true);
-            if effect(id) != "inspect" {
-                v["unattended_forms"] = json!([{"required":["dry-run"],"effect":"inspect"},{"required":["confirm"],"repeat_arguments":true,"effect":effect(id)}]);
-            }
-            if id == "schedule.add" {
-                v["separator"] =
-                    json!("Place all options before --, followed by the program and its arguments");
-            }
-        }
+        forms(c, id, reviewed, &mut v);
         v["recovery"] = json!(match id {
             id if id.starts_with("schedule.") =>
                 "Inspect schedule status and logs before retrying. Review changed files and use a new preview after changes.",
@@ -418,7 +451,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
         v["output"] = json!(match id {
             "cleanup" => "dry_run, candidates, removed, protected items and warnings",
             id if id.starts_with("schedule.") && effect(id) != "inspect" =>
-                "preview_id and plan, applied task state, or run_id, outcome and child exit_code",
+                "review_id and plan for reviewed actions, applied task state, or run_id, outcome and child exit_code",
             "schedule.show" =>
                 "launch inputs, approval, timer_state, next_run_at, last_run and blockers",
             "skill.install" | "skill.uninstall" =>
@@ -428,7 +461,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             "doctor" =>
                 "workspace, instructions, official_skill, skill_summary, skills, warnings and local tool status",
             "publish" =>
-                "preview_id, team alias, workspace_id, has_personal_commits and selection, or request_id and receipt. Inspect pending requests before retrying.",
+                "review_id, team alias, workspace_id, has_personal_commits and selection, or request_id and receipt. Inspect pending requests before retrying.",
             "status" => "versions, changes, preview, receipt or operation blockers",
             "init" =>
                 "path, local_id, mode and created, or a stale registration with forget_args and retry_args",

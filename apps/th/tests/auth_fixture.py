@@ -365,8 +365,53 @@ def scenario(root, st, base):
     [lost] = a.run("member", "invitations")["items"]
     assert len(st.invites) == 1
     a.run("member", "revoke", lost["id"], "--confirm", "wrong", code=2)
+    def review(member, action, *args):
+        data = member.run("member", action, *args, "--team", "harness", "--review")
+        assert data["mode"] == "review" and data["plan"]["operation"] == "member."+action
+        assert data["confirm_command"][-2] == data["review_id"]
+        return data["review_id"]
+    revoke = review(a,"revoke",lost["id"])
+    key = a.run("whoami")["connection_id"]
+    scope = a.home/".th/reviews"/key
+    path = scope/(revoke+".json")
+    assert path.stat().st_mode & 0o777 == 0o600 and scope.stat().st_mode & 0o777 == 0o700
+    assert not any(secret in path.read_text() for secret in st.invites)
+    def confirm(member, action, token, code=0):
+        return member.run("member", action, "--team", "harness", "--confirm", token, code=code)
+    path.chmod(0o644)
+    confirm(a,"revoke",revoke,4)
+    path.chmod(0o600)
+    registry=a.home/".th/config.json"
+    original=registry.read_bytes()
+    cfg=json.loads(original)
+    cfg["teams"]["harness"]["connection_id"]=str(uuid4())
+    registry.write_text(json.dumps(cfg))
+    confirm(a,"revoke",revoke,4)
+    registry.write_bytes(original)
+    other=scope/(review(a,"revoke",lost["id"])+".json")
+    def age(p,seconds):
+        t=time.time()-seconds
+        os.utime(p,(t,t))
+    age(other,30*86400-60)
+    assert not a.run("cleanup","--dry-run")["candidates"]
+    age(other,30*86400)
+    plan=a.run("cleanup","--dry-run")
+    assert plan["mode"]=="dry_run" and "review_id" not in plan and other.exists()
+    assert any(Path(row["path"]).name==other.name for row in plan["candidates"])
+    lock=os.open(scope, os.O_RDONLY)
+    try:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        confirm(a,"revoke",revoke,4)
+        a.run("cleanup")
+        assert other.exists()
+    finally:
+        os.close(lock)
+    a.run("cleanup")
+    assert path.exists() and not other.exists()
     st.drop = "revoke"
-    a.run("member", "revoke", lost["id"], "--confirm", lost["id"])
+    confirm(a,"revoke",revoke)
+    confirm(a,"revoke",revoke,4)
+    assert not path.exists()
     assert not a.run("member", "invitations")["items"]
     link = a.invite("viewer")
     assert b.run("login", link, code=3)["code"] == "LOGIN_REQUIRED"
@@ -389,13 +434,13 @@ def scenario(root, st, base):
     script.parent.mkdir(parents=True)
     text = "---\nname: diagnose\ndescription: Diagnose timeouts.\n---\n\n# Inspect the failing request\n"
     script.write_text(text)
-    preview = b.work("publish", ".agents/skills/diagnose", "--dry-run", "-m", "Add diagnostics")
+    preview = b.work("publish", ".agents/skills/diagnose", "--review", "-m", "Add diagnostics")
     identity = b.work("whoami")
     for key in ("team", "connection_id", "workspace_id", "account_id"):
         assert preview[key] == identity[key]
     assert not preview["has_personal_commits"]
     assert not any("recovery ref" in warning for warning in preview["warnings"])
-    denial=b.work("publish", "--confirm", preview["preview_id"], code=3)
+    denial=b.work("publish", "--confirm", preview["review_id"], code=3)
     assert denial["data"]["status"] == "rejected"
     assert st.git.sends == 0
     # Force a real second Cell page during role verification after the write.
@@ -406,7 +451,9 @@ def scenario(root, st, base):
     for extra in extras:
         del st.members[extra]
     assert b.work("status", "--for", "publish")["prerequisites_met"]
-    receipt = b.work("publish", "--confirm", preview["preview_id"])
+    b.work("publish","--confirm",preview["review_id"],code=4)
+    revised=b.work("publish",".agents/skills/diagnose","--review","-m","Add diagnostic Skill")
+    receipt = b.work("publish", "--confirm", revised["review_id"])
     assert receipt["commit"] == st.git.git("rev-parse", "HEAD")
     assert st.git.sends == 1 and draft.read_text() == "A private working draft.\n"
     a.work("sync")
@@ -419,12 +466,16 @@ def scenario(root, st, base):
     first = a.run("member", "list", "--limit", "1")
     second = a.run("member", "list", "--limit", "1", "--cursor", first["next_cursor"])
     assert first["items"][0]["member_id"] != second["items"][0]["member_id"]
-    a.run("member", "remove", "blair", "--confirm", "blair")
+    stale=review(a,"remove","blair")
+    a.run("member","role","blair","viewer")
+    confirm(a,"remove",stale,4)
+    assert st.members["blair"]=="viewer"
+    confirm(a,"remove",review(a,"remove","blair"))
     assert b.run("whoami", code=3)["code"] == "ACCESS_DENIED"
     b.work("sync", code=3)
     assert draft.read_text() == "A private working draft.\n" and script.read_text() == text
     b.login(spare, "y")
-    b.run("member", "leave", "--confirm", "blair")
+    confirm(b,"leave",review(b,"leave"))
     assert "blair" not in st.members
     assert a.run("logout")["remote_confirmed"]
     assert a.run("whoami", code=3)["code"] == "LOGIN_REQUIRED"

@@ -33,7 +33,7 @@ Use `th schema --index --json` for discovery and `th schema publish --json` or a
 
 Discover operations in the installed schema first. If a requested operation is absent, stop before changing anything and explain which capability is missing. Check `th status --for schedule.enable --json` before recurring setup. Use `th schedule list --json` and `th schedule show <task> --json` in the selected workspace. A packaged `skill/task` is a suggestion. Read its code, helpers, inputs and effects before recommending it.
 
-For `schedule add`, `run`, `enable`, `disable` or `remove`, preview with `--dry-run --json`. Put CLI options before the child's `--`. Show the target ID, effective local time, timeout, command, effects and relevant blockers. When the member's authorization covers that specific action, repeat it with `--confirm <preview-id>` in place of `--dry-run`. Review changed inputs again. A manual run and recurring execution have separate approvals. Never treat a synced file as approval.
+Use `--dry-run` for optional read-only inspection of direct changes such as adding a disabled schedule, disabling it or removing settings. Put CLI options before the child's `--`. For `schedule run`, `schedule enable`, `member leave`, `member remove` and `member revoke`, save a plan with `--review --json`. Show the target, inputs, timing and effects as applicable. Only after authorization run the returned `confirm_command` with the saved review ID. Review changed inputs again. One-time and recurring execution require separate approvals. Never treat a synced file as approval.
 
 Verify the task's `approval`, `timer_state` and blockers with `th schedule status <task> --json`. Check `th schedule logs <task> --json` for actual outcomes. Reconcile an unknown run's effects before another attempt. Keep raw tool output and credentials out of task arguments and reports.
 
@@ -41,6 +41,6 @@ Use `th doctor --json` for migration, registration and timer problems. Retain le
 
 ## Share and recover
 
-Verify the original failure and a previously passing case. Check `th status --for publish --json`. Preview just the intended paths with `th publish <paths> --dry-run --json`. Match the team and account to `th whoami`. Show the exact changes, message, what stays local and any effect on personal commits. After the member approves that preview, use `th publish --confirm <preview-id> --json`. A changed selection needs a new preview and approval.
+Verify the original failure and a previously passing case. Check `th status --for publish --json`. Preview just the intended paths with `th publish <paths> --review --json`. Match the team and account to `th whoami`. Show the exact changes, message, what stays local and any effect on personal commits. After the member approves that preview, use `th publish --confirm <review-id> --json`. A changed selection needs a new preview and approval.
 
 On interruption inspect `th status --json`. Recover the original result with `th status --request <request-id> --json` before retrying. Preserve pending requests and distinguish a confirmed publication from unfinished local alignment. Check the adopted version and remaining edits. Verify that a colleague can actually use the improvement in a fresh session.

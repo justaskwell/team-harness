@@ -54,42 +54,39 @@ Save a disabled personal command.
 - `--cron` — Local minute, hour, day, month and weekday (Sunday 0)
 - `--timeout` — Maximum run time in seconds (1-86400, default 300)
 - `<program>` — After -- pass a program and literal arguments, including any child options
-- `--dry-run` — Preview without applying
-- `--confirm` — Repeat the reviewed arguments with the exact preview ID
+- `--dry-run` — Inspect without writing or saving a review
 
 ### th schedule enable
 
 Approve recurring execution or update local timing.
 
-- `<task>` — Personal name or exact skill/task
 - `--cron` — Local minute, hour, day, month and weekday (Sunday 0)
 - `--timeout` — Maximum run time in seconds (1-86400, default 300)
-- `--dry-run` — Preview without applying
-- `--confirm` — Repeat the reviewed arguments with the exact preview ID
+- `--review` — Save a review for later confirmation without applying it
+- `--confirm` — Apply the saved review by ID without repeating action inputs
+- `<task>` — Personal name or exact skill/task
 
 ### th schedule disable
 
 Revoke future starts and remove this timer.
 
 - `<task>` — Personal name or exact skill/task
-- `--dry-run` — Preview without applying
-- `--confirm` — Repeat the reviewed arguments with the exact preview ID
+- `--dry-run` — Inspect without writing or saving a review
 
 ### th schedule remove
 
 Retire local settings while keeping Skill files.
 
 - `<task>` — Personal name or exact skill/task
-- `--dry-run` — Preview without applying
-- `--confirm` — Repeat the reviewed arguments with the exact preview ID
+- `--dry-run` — Inspect without writing or saving a review
 
 ### th schedule run
 
 Run once without changing the schedule.
 
+- `--review` — Save a review for later confirmation without applying it
+- `--confirm` — Apply the saved review by ID without repeating action inputs
 - `<task>` — Personal name or exact skill/task
-- `--dry-run` — Preview without applying
-- `--confirm` — Repeat the reviewed arguments with the exact preview ID
 
 ### th schedule status
 
@@ -112,7 +109,7 @@ Inspect recent run summaries.
 
 Reclaim expired local data, keeping workspaces and pending operations.
 
-- `--dry-run` — Preview without applying
+- `--dry-run` — Inspect without writing or saving a review
 
 ### th update
 
@@ -193,7 +190,8 @@ Cancel a single invitation.
 
 - `--team` — Connection alias or ID
 - `<invitation>` — Invitation ID
-- `--confirm` — Confirm the exact member or invitation ID
+- `--review` — Save a review for later confirmation without applying it
+- `--confirm` — Apply the saved review by ID without repeating action inputs
 
 ### th member role
 
@@ -209,14 +207,16 @@ Remove a member and revoke future access.
 
 - `--team` — Connection alias or ID
 - `<member>` — Member ID or unique name
-- `--confirm` — Confirm the exact member or invitation ID
+- `--review` — Save a review for later confirmation without applying it
+- `--confirm` — Apply the saved review by ID without repeating action inputs
 
 ### th member leave
 
 Leave the team and keep local files.
 
 - `--team` — Connection alias or ID
-- `--confirm` — Confirm the exact member or invitation ID
+- `--review` — Save a review for later confirmation without applying it
+- `--confirm` — Apply the saved review by ID without repeating action inputs
 
 ### th publish
 
@@ -227,8 +227,8 @@ Review selected files or send a previously approved snapshot.
 - `--staged` — Use the index
 - `--worktree` — Use working files
 - `--message, -m` — Publication message
-- `--dry-run` — Preview without applying
-- `--confirm` — Send the exact approved local preview ID
+- `--review` — Save a review for later confirmation without applying it
+- `--confirm` — Apply the saved review by ID without repeating action inputs
 
 ### th status
 
@@ -253,7 +253,7 @@ Compare local layers or incoming changes.
 
 Fetch and adopt the team version, keeping personal changes.
 
-- `--dry-run` — Preview without applying
+- `--dry-run` — Inspect without writing or saving a review
 - `--fetch-only` — Download without adoption
 - `--to` — Adopt a reviewed full commit ID
 
@@ -315,7 +315,7 @@ Link trusted workspace Skills into ~/.agents/skills.
 
 - `<names>` — One or more workspace Skill names
 - `--all` — Select all in this workspace
-- `--dry-run` — Preview without applying
+- `--dry-run` — Inspect without writing or saving a review
 - `--replace-from` — For one name only, replace a link to this exact absolute source directory
 
 ### th skill uninstall
@@ -324,7 +324,7 @@ Remove only user links to this workspace, keeping the Skills.
 
 - `<names>` — One or more workspace Skill names
 - `--all` — Select all in this workspace
-- `--dry-run` — Preview without applying
+- `--dry-run` — Inspect without writing or saving a review
 
 ### th skill list
 

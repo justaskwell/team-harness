@@ -220,7 +220,7 @@ fn reject_invalid_resources(alex: &Profile) {
         let file = alex.root.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, content).unwrap();
-        alex.run(2, &["publish", path, "--dry-run", "-m", message]);
+        alex.run(2, &["publish", path, "--review", "-m", message]);
         fs::remove_file(file).unwrap();
 
         fixture.git(&["read-tree", "HEAD"], b"");
@@ -233,6 +233,34 @@ fn reject_invalid_resources(alex: &Profile) {
     }
     assert_eq!(fixture.trees.get(), 0);
     assert_eq!(fixture.commits.get(), 0);
+}
+
+fn prepare_draft(alex: &Profile) {
+    fs::write(alex.root.join("AGENTS.md"), "Unpublished draft\n").unwrap();
+    let directory = alex.root.join(".agents/skills/task");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(
+        directory.join("SKILL.md"),
+        "---\nname: task\ndescription: A test\n---\n",
+    )
+    .unwrap();
+    fs::write(directory.join("fixture.bin"), [0, 1, 255]).unwrap();
+    fs::write(
+        directory.join("schedules.yaml"),
+        r#"version: 1
+schedules:
+  - name: check
+    description: Write a local test marker.
+    cron: "0 9 * * 1-5"
+    run: ["sh", "check.sh"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        directory.join("check.sh"),
+        r#"touch "$TH_WORKSPACE_ROOT/.git/task-ran""#,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -262,37 +290,13 @@ fn cli_to_service() {
         assert_eq!(account["account_id"], who.user);
     }
     reject_invalid_resources(&alex);
-    fs::write(alex.root.join("AGENTS.md"), "Unpublished draft\n").unwrap();
-    let directory = alex.root.join(".agents/skills/task");
-    fs::create_dir_all(&directory).unwrap();
-    fs::write(
-        directory.join("SKILL.md"),
-        "---\nname: task\ndescription: A test\n---\n",
-    )
-    .unwrap();
-    fs::write(directory.join("fixture.bin"), [0, 1, 255]).unwrap();
-    fs::write(
-        directory.join("schedules.yaml"),
-        r#"version: 1
-schedules:
-  - name: check
-    description: Write a local test marker.
-    cron: "0 9 * * 1-5"
-    run: ["sh", "check.sh"]
-"#,
-    )
-    .unwrap();
-    fs::write(
-        directory.join("check.sh"),
-        r#"touch "$TH_WORKSPACE_ROOT/.git/task-ran""#,
-    )
-    .unwrap();
+    prepare_draft(&alex);
     let preview = alex.run(
         0,
         &[
             "publish",
             ".agents/skills/task",
-            "--dry-run",
+            "--review",
             "-m",
             "Fixture",
         ],
@@ -300,13 +304,22 @@ schedules:
     let confirm = [
         "publish",
         "--confirm",
-        preview["preview_id"].as_str().unwrap(),
+        preview["review_id"].as_str().unwrap(),
     ];
     state.drop_receipt.store(true, Ordering::Release);
-    alex.run(5, &confirm);
-    let result = alex.run(0, &confirm);
+    let pending = alex.run(5, &confirm);
+    let result = alex.run(
+        0,
+        &[
+            "status",
+            "--request",
+            pending["request_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(result["status"], "confirmed");
+    alex.run(0, &["sync"]);
     assert_eq!(result["tree"], preview["expected_tree"]);
-    assert_eq!(alex.run(0, &confirm)["commit"], result["commit"]);
+    assert_eq!(alex.run(4, &confirm)["commit"], result["commit"]);
     assert_eq!(
         fs::read_to_string(alex.root.join("AGENTS.md")).unwrap(),
         "Unpublished draft\n"

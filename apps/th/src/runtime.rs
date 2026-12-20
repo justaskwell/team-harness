@@ -259,6 +259,26 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .map_err(|_| Error::new(1, "IO_ERROR", "Invalid Git output encoding"))
 }
 
+/// Discard pasted lines before displaying a new decision. A fresh reader
+/// prevents buffered input from one question answering the next.
+pub fn prompt(question: &str) -> Result<String> {
+    use rustix::termios::{self, QueueSelector};
+    use std::io::{BufRead, BufReader, Write};
+    let mut tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")?;
+    termios::tcflush(&tty, QueueSelector::IFlush).map_err(io::Error::from)?;
+    write!(tty, "{question} ")?;
+    tty.flush()?;
+    let mut answer = String::new();
+    BufReader::new(tty).take(8194).read_line(&mut answer)?;
+    if !answer.ends_with('\n') {
+        return Err(Error::input("CANCELLED", "No complete terminal response."));
+    }
+    Ok(answer.trim().to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -80,6 +80,31 @@ pub fn human(mut value: Value) -> String {
         }
     }
     let mut out = String::new();
+    match value["mode"].as_str() {
+        Some("dry_run") => out.push_str("Dry run, nothing saved\n"),
+        Some("review") => out.push_str("Review saved\n"),
+        _ => (),
+    }
+    if let Some(args) = value.get_mut("confirm_command")
+        && let Some(command) = args.as_array()
+    {
+        *args = Value::String(
+            command
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|a| {
+                    if a.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+                    {
+                        a.to_owned()
+                    } else {
+                        format!("'{}'", a.replace(char::from(39), "'\\''"))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
     render(&mut out, 0, "", &value);
     out
 }

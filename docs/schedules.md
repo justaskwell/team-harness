@@ -4,7 +4,7 @@ Use a registered workspace on macOS or Linux. The client can run a personal comm
 
 ## Try a personal task
 
-In a terminal, open the workspace and run the following commands. Review each action when prompted.
+In a terminal, open the workspace and run the following commands. Review execution when prompted.
 
 ```sh
 th schedule add worktree --cron '0 9 * * 1-5' -- git status --short
@@ -57,7 +57,7 @@ lines = catalog.read_text(encoding="utf-8").splitlines()
 print(json.dumps({"findings": sum("TODO" in line for line in lines)}))
 ```
 
-Review the complete package with `th publish .agents/skills/catalog-review --dry-run` in a team workspace. Follow the [publication workflow](getting-started.md#share-a-tested-change) to share it. A member who syncs the Skill can inspect `th schedule list --source skill` and `th schedule show catalog-review/check` without installing any user-level links. Sync alone grants no execution permission.
+Review the complete package with `th publish .agents/skills/catalog-review --review` in a team workspace. Follow the [publication workflow](getting-started.md#share-a-tested-change) to share it. A member who syncs the Skill can inspect `th schedule list --source skill` and `th schedule show catalog-review/check` without installing any user-level links. Sync alone grants no execution permission.
 
 Each enablement applies to one local workspace ID. Disabling revokes permission for future starts and keeps settings. Removing clears that local definition or override. The shared files remain discoverable. Two members who enable a task will each run it. For a single team-wide run, choose one operator.
 
@@ -66,14 +66,16 @@ Each enablement applies to one local workspace ID. Disabling revokes permission 
 ```sh
 th status --for schedule.enable --json
 th schedule show catalog-review/check --json
-th schedule enable catalog-review/check --cron '30 8 * * 1-5' --dry-run --json
-# After approval, replace PREVIEW_ID with the returned data.preview_id.
-th schedule enable catalog-review/check --cron '30 8 * * 1-5' --confirm PREVIEW_ID --json
+th schedule enable catalog-review/check --cron '30 8 * * 1-5' --review --json
+# After approval, replace REVIEW_ID with the returned data.review_id.
+th schedule enable --confirm REVIEW_ID --json
 th schedule status catalog-review/check --json
 th schedule logs catalog-review/check --limit 5 --json
 ```
 
-Use the same preview and confirmation pattern for add, run, disable and remove. For add, put all client options before `--`. Repeat the reviewed operation with the same arguments. Changing a command, package, interpreter resolution, binding or timing requires a fresh review. To authorize one run, preview and confirm `schedule run` separately. A preview ID only identifies a plan. It grants no authority to execute, publish or edit files.
+Add, disable and remove are direct actions. Add always saves a disabled personal definition. Use `--dry-run` on these three actions for a read-only plan with no review ID. For add, put all client options before the child's `--`.
+
+Run and enable require separate approvals. Inspect the saved review including the workspace, command, inputs, timeout and timing. Confirm once in that checkout using only the operation and review ID. Repeating a task name or timing flags with `--confirm` is invalid. Saving a review grants no execution permission. Changing the command, package, interpreter resolution, binding or timing requires a fresh review. After interruption, check status and logs for the original outcome before requesting another run. An already used review ID cannot launch another task.
 
 A healthy recurring task has `enabled: true`, `approval: current`, `timer_state: installed` and no blockers. Check logs for execution evidence. A zero exit with one small JSON object containing a positive integer `findings` on stdout is reported as `findings`. Other zero exits normally mean `success`. A failed command, timeout, skipped trigger or review block has a distinct record. Inspecting records successfully says nothing about the check's outcome.
 

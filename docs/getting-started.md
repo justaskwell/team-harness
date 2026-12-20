@@ -140,18 +140,20 @@ Team `th status` and `th diff` report changes within the shared resource paths (
 
 Run `th publish` in a terminal to choose files. Explicit paths select files or directories. `--all` selects every eligible change. Eligible paths are `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml` and files under `.agents/skills/<name>/`. Review deletions and supporting files. Use `--staged` or `--worktree` to disambiguate differing versions.
 
-An agent can prepare a preview without submitting it.
+For a direct change, `--dry-run` inspects without saving anything. The JSON mode is `dry_run`. Apply by omitting the flag. For a reviewed change, `--review` saves the exact plan locally and returns mode `review`, a `review_id` and the argument array `confirm_command`. Only run that command after approval. Never repeat action inputs with `--confirm`. Check `action_kind` and `unattended_forms` in the installed schema when updating scripts.
+
+An agent can prepare a publication without submitting it.
 
 ```sh
 th status --for publish --json
 th diff --json
-th publish .agents/skills/check-release-notes --dry-run -m "Check release notes" --json
+th publish .agents/skills/check-release-notes --review -m "Check release notes" --json
 ```
 
-Review the preview ID, team, message, exact changes and remaining files. The `team` alias matches `th whoami`. Check the connection, Workspace and account IDs when you use multiple teams. If `has_personal_commits` is true, local alignment after publication saves the previous `HEAD` under a recovery ref and folds any remaining committed changes into one local commit. Only after approval, set `PREVIEW_ID` to the reviewed ID and confirm it. Never substitute a regenerated ID silently.
+Check the review ID, team, message, exact changes and remaining files. The `team` alias matches `th whoami`. Check the connection, Workspace and account IDs when you use multiple teams. If `has_personal_commits` is true, local alignment after publication saves the previous `HEAD` under a recovery ref and folds any remaining committed changes into one local commit. Only after approval, set `REVIEW_ID` to the reviewed ID and confirm it. Never substitute a regenerated ID silently.
 
 ```sh
-th publish --confirm "$PREVIEW_ID" --json
+th publish --confirm "$REVIEW_ID" --json
 th status --json
 ```
 

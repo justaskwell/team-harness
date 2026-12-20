@@ -1,8 +1,10 @@
 """Local schedules in an isolated HOME. Never register a native timer."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import pty
+import select
 import subprocess as sp
 import sys
 import tempfile
@@ -39,30 +41,56 @@ def job(*args, **kwargs):
 
 
 def review(*args, confirm=None, **kwargs):
+    if confirm is not None:
+        return job(args[0], "--confirm", confirm, **kwargs)
     pos = args.index("--") if "--" in args else len(args)
-    option = ["--dry-run"] if confirm is None else ["--confirm", confirm]
-    return job(*args[:pos], *option, *args[pos:], **kwargs)
+    option = "--review" if args[0] in ("run", "enable") else "--dry-run"
+    return job(*args[:pos], option, *args[pos:], **kwargs)
 
 
 def apply(*args, **kwargs):
     plan = review(*args)
     assert plan["task"] == args[1] and plan["local_id"] == local_id
-    return review(*args, confirm=plan["preview_id"], **kwargs)
+    if args[0] in ("run", "enable"):
+        assert plan["mode"] == "review"
+        return review(*args, confirm=plan["review_id"], **kwargs)
+    assert plan["mode"] == "dry_run" and "review_id" not in plan
+    return job(*args, **kwargs)
 
 
 def cancel(*args):
     # Exercise an actual tty prompt without a human, network or installed timer.
     master, slave = pty.openpty()
     try:
-        with sp.Popen([CLI, "schedule", *args], cwd=root, env=env, stdin=slave,
+        attach = ("import fcntl,os,sys,termios;"
+                  "fcntl.ioctl(0,termios.TIOCSCTTY,0);os.execv(sys.argv[1],sys.argv[1:])")
+        os.write(master, b"yes\n")
+        with sp.Popen([sys.executable, "-c", attach, CLI, "schedule", *args],
+                      start_new_session=True, cwd=root, env=env, stdin=slave,
                       stdout=slave, stderr=sp.PIPE, text=True) as proc:
-            os.write(master, b"n\n")
             try:
-                _, err = proc.communicate(timeout=10)
+                # Wait for the flushed prompt before responding.
+                text = b""
+                deadline = time.monotonic() + 10
+                while b"[y/N]" not in text:
+                    assert time.monotonic() < deadline
+                    if select.select([master], [], [], 0.2)[0]:
+                        data = os.read(master, 4096)
+                        assert data, text
+                        text += data
+                os.write(master, b"n\n")
+                # macOS drains a controlling terminal before the session leader exits.
+                while proc.poll() is None and time.monotonic() < deadline:
+                    if select.select([master], [], [], 0.05)[0]:
+                        try:
+                            text += os.read(master, 4096)
+                        except OSError:
+                            break
+                _, err = proc.communicate(timeout=2)
             finally:
                 if proc.poll() is None:
                     proc.kill()
-            assert proc.returncode == 2 and "CANCELLED" in err and "preview" in err, err
+            assert proc.returncode == 2 and "CANCELLED" in err and b"review" in text.lower(), (text, err)
     finally:
         os.close(master)
         os.close(slave)
@@ -107,32 +135,67 @@ echo '{"findings": 2, "detail": "private-schedule-fixture"}'
     head = invoke("git", "rev-parse", "HEAD")
     argv = ["sh", script.name, "--json", "two words", "--dry-run"]
     add = ["add", "check", "--cron", CRON, "--timeout", "6", "--", *argv]
+    def contents():
+        return {p: (p.stat().st_mtime_ns, p.stat().st_size)
+                for base in (root / ".git/th", home / ".th") for p in base.rglob("*")}
+
+    untouched = contents()
     plan = review(*add)
     assert plan["plan"]["inputs"]["argv"] == argv and plan["plan"]["execution"] == "disabled"
-    job(*add, code=2, error="SCHEDULE_CONFIRMATION_REQUIRED")
-    cancel(*add)
+    assert plan["mode"] == "dry_run" and "review_id" not in plan and "preview_id" not in plan
+    assert contents() == untouched
     assert job("list")["total_items"] == 0 and not (home / "count").exists()
-    assert not review(*add, confirm=plan["preview_id"])["enabled"]
+    assert not job(*add)["enabled"]
     row = job("show", "check")
     assert row["inputs"]["argv"] == argv and row["timeout"] == 6 and not row["enabled"]
     review(*add, code=4, error="TASK_EXISTS")
-    review("run", "check", confirm=plan["preview_id"], code=4, error="SCHEDULE_REVIEW_REQUIRED")
+    job("run", "check", code=2, error="SCHEDULE_CONFIRMATION_REQUIRED")
+    job("run", "check", "--dry-run", code=2)
+    job("disable", "check", "--review", code=2)
+    job("disable", "check", "--confirm", "bogus", code=2)
+    job("run", "--confirm", "0"*64, code=4)
+    cancel("run", "check")
+    saved = root / ".git/th/reviews"
+    assert not list(saved.glob("*.json"))
     preview = review("run", "check")
     assert not (home / "count").exists()
-    token = preview["preview_id"]
+    token = preview["review_id"]
+    assert preview["mode"] == "review" and "preview_id" not in preview
+    assert preview["confirm_command"] == ["th", "--workspace", str(root), "schedule", "run", "--confirm", token, "--json"]
+    path = saved / f"{token}.json"
+    assert path.stat().st_mode & 0o777 == 0o600 and saved.stat().st_mode & 0o777 == 0o700
+    job("enable", "--confirm", token, code=4)
+    job("run", "check", "--confirm", token, code=2)
+    job("run", "--review", "--confirm", token, code=2)
+    job("enable", "--cron", CRON, "--confirm", token, code=2)
+    path.chmod(0o644)
+    job("run", "--confirm", token, code=4)
+    path.chmod(0o600)
+    assert not (home / "count").exists()
     result = review("run", "check", confirm=token)
     assert result["outcome"] == "findings" and result["exit_code"] == 0 and result["findings"] == 2
     assert result["duration_ms"] >= 0 and not result["cleanup_incomplete"]
-    assert review("run", "check", confirm=token)["run_id"] == result["run_id"]
+    assert not path.exists()
+    job("run", "--confirm", token, code=4)
     assert (home / "count").read_text() == "x"
     row = job("status", "check")
     assert row["last_run"]["run_id"] == result["run_id"] and not row["enabled"]
     logs = job("logs", "check", "--run", result["run_id"])
     assert logs["total_items"] == 1 and logs["items"][0]["findings"] == 2
-    assert review("run", "check")["preview_id"] != token
-    stale = review("run", "check")["preview_id"]
+    assert review("run", "check")["review_id"] != token
+    can_enable = th("status", "--for", "schedule.enable")["prerequisites_met"]
+    if can_enable:
+        recurring = review("enable", "check", "--cron", "45 8 * * *", "--timeout", "42")
+        assert recurring["plan"]["overrides"] == {"cron": "45 8 * * *", "timeout": 42}
+        assert not job("show", "check")["enabled"]
+        assert not (home / "Library/LaunchAgents").exists()
+        assert not (home / ".config/systemd").exists()
+    stale = review("run", "check")["review_id"]
     script.write_text("printf stale >> \"$HOME/count\"\n")
     review("run", "check", confirm=stale, code=4, error="SCHEDULE_REVIEW_REQUIRED")
+    if can_enable:
+        job("enable", "--confirm", recurring["review_id"], code=4, error="SCHEDULE_REVIEW_REQUIRED")
+        assert not job("show", "check")["enabled"]
     assert (home / "count").read_text() == "x"
     assert not apply("disable", "check")["enabled"]
     assert apply("remove", "check")["removed"]
@@ -180,10 +243,10 @@ cat helper >> "$TH_WORKSPACE_ROOT/observed"
 """)
     helper = package / "helper"
     helper.write_text("one")
-    token = review("run", task)["preview_id"]
+    token = review("run", task)["review_id"]
     helper.write_text("two")
     review("run", task, confirm=token, code=4, error="SCHEDULE_REVIEW_REQUIRED")
-    token = review("run", task)["preview_id"]
+    token = review("run", task)["review_id"]
     recipe.write_text(recipe.read_text().replace("--audit", "--changed"))
     review("run", task, confirm=token, code=4, error="SCHEDULE_REVIEW_REQUIRED")
     recipe.write_text(recipe.read_text().replace("--changed", "--audit"))
@@ -200,7 +263,7 @@ def resolution():
     binary.parent.mkdir(exist_ok=True)
     binary.symlink_to("/usr/bin/true")
     apply("add", "example", "--cron", CRON, "--", binary.name)
-    unapproved = review("run", "example")["preview_id"]
+    unapproved = review("run", "example")["review_id"]
     binary.unlink()
     binary.symlink_to("/usr/bin/false")
     review("run", "example", confirm=unapproved, code=4, error="SCHEDULE_REVIEW_REQUIRED")
@@ -231,7 +294,7 @@ def outcomes():
         path = root / f"{name}.sh"
         path.write_text(body + "\n")
         apply("add", name, "--cron", CRON, "--timeout", "1", "--", "sh", path.name)
-        token = review("run", name)["preview_id"]
+        token = review("run", name)["review_id"]
         result = review("run", name, confirm=token, code=1, error=error)
         assert result["outcome"] == outcome and not result["cleanup_incomplete"]
         if name == "failure":
@@ -240,8 +303,8 @@ def outcomes():
             assert result["signal"] == 15 and result["exit_code"] is None
         else:
             assert 900 <= result["duration_ms"] < 6000
-        retry = review("run", name, confirm=token, code=1, error=error)
-        assert retry["run_id"] == result["run_id"]
+        job("run", "--confirm", token, code=4)
+        assert job("status", name)["last_run"]["run_id"] == result["run_id"]
         assert job("logs", name)["total_items"] == 1
     assert not (root / "leaked").exists()
 
@@ -267,8 +330,8 @@ done
 touch "$1.done"
 """)
     apply("add", name, "--cron", CRON, "--timeout", "10", "--", "sh", script.name, name)
-    token = review("run", name)["preview_id"]
-    cmd = [CLI, "--json", "schedule", "run", name, "--confirm", token]
+    token = review("run", name)["review_id"]
+    cmd = [CLI, "--json", "schedule", "run", "--confirm", token]
     with sp.Popen(cmd, cwd=root, env=env, stdout=sp.PIPE, stderr=sp.PIPE, stdin=sp.DEVNULL) as proc:
         try:
             count = root / f"{name}.count"
@@ -283,23 +346,51 @@ touch "$1.done"
             else:
                 apply("remove", name, code=4, error="SCHEDULE_BUSY")
                 assert job("show", name)["active_run_id"] == active
-            pending = review("run", name, confirm=token, code=5, error="SCHEDULE_OUTCOME_UNKNOWN")
-            assert pending["run_id"] == active
+            job("run", "--confirm", token, code=4)
+            assert job("status", name)["active_run_id"] == active
         finally:
             (root / f"{name}.finish").touch()
         wait_for(root / f"{name}.done")
         stdout, stderr = proc.communicate(timeout=5)
     if crash:
-        review("run", name, confirm=token, code=5, error="SCHEDULE_OUTCOME_UNKNOWN")
+        job("run", "--confirm", token, code=4)
         assert job("status", name)["active_run_id"] == active
         assert apply("remove", name)["removed"]
         job("show", name, code=2, error="UNKNOWN_TASK")
         assert job("logs", name, "--run", active)["items"][0]["outcome"] == "unknown"
-        review("run", name, confirm=token, code=5, error="SCHEDULE_OUTCOME_UNKNOWN")
+        job("run", "--confirm", token, code=4)
     else:
         assert not stderr and proc.returncode == 0 and json.loads(stdout)["data"]["run_id"] == active
-        assert review("run", name, confirm=token)["run_id"] == active
+        job("run", "--confirm", token, code=4)
+        assert job("status", name)["last_run"]["run_id"] == active
     assert count.read_text() == "x"
+
+
+def existing_grant():
+    # Construct the v0.2.0 grant independently of the current review ID.
+    # A missing timer must not be installed by inspection or a one-time review.
+    name = "existing"
+    task = dict(name=name, description="Personal task existing", cron=CRON,
+                timeout=300, run=["true"])
+    binding = json.loads((root / ".git/th/workspace.json").read_text())
+    plan = review("add", name, "--cron", CRON, "--", "true")
+    inputs = plan["plan"]["inputs"]
+
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+    fingerprint = digest([dict(sorted(binding.items())), None, task, inputs])
+    grant = dict(fingerprint=fingerprint, activated="2026-12-01T00:00:00Z", cron=CRON)
+    original = json.dumps(dict(name=name, revision=str(uuid.uuid4()), personal=task,
+                               cron=None, timeout=None, grant=grant, timer_pending=False))
+    path = home / ".th/schedules" / local_id / f"{digest(name)}.json"
+    path.write_text(original)
+    path.chmod(0o600)
+    status = job("show", name)
+    assert status["enabled"] and status["approval"] == "current", status
+    assert status["timer_state"] == "missing"
+    assert review("run", name)["plan"]["previously_approved"] == fingerprint
+    assert path.read_text() == original
 
 
 def log_retention():
@@ -317,14 +408,15 @@ def log_retention():
     apply("run", "logs")
     assert job("logs", "logs")["total_items"] == 256 and other.read_text() == "keep"
     # Simulate a log directory going offline after review. Keep the durable attempt.
-    token = review("run", "logs")["preview_id"]
+    token = review("run", "logs")["review_id"]
     moved = initial.parent.rename(home / "detached")
     initial.parent.touch()
     failed_log = review("run", "logs", confirm=token)
     assert failed_log["outcome"] == "success" and failed_log["log_warning"] == "LOG_WRITE_FAILED"
     initial.parent.unlink()
     moved.rename(initial.parent)
-    assert review("run", "logs", confirm=token)["run_id"] == failed_log["run_id"]
+    job("run", "--confirm", token, code=4)
+    assert job("status", "logs")["last_run"]["run_id"] == failed_log["run_id"]
     assert job("logs", "logs", "--run", failed_log["run_id"])["total_items"] == 0
     for path in (home / ".th").rglob("*"):
         if path.is_file() and not path.is_symlink():
@@ -344,6 +436,7 @@ with tempfile.TemporaryDirectory() as tmp:
     outcomes()
     interrupt(crash=False)
     interrupt(crash=True)
+    existing_grant()
     log_retention()
     assert not (root / "leaked").exists()
     assert not (home / "Library/LaunchAgents").exists()

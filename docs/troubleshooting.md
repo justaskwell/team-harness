@@ -79,7 +79,9 @@ Inspect `th workspace list --json` and `th doctor --json`. On upgrade, keep `~/.
 
 Run `th cleanup --dry-run --json` to inspect candidates, reasons and protected items. Use `th cleanup --json` to recheck and remove eligible items. Add `--workspace <root>` to restrict the scope to one registered checkout and its logs. The global command also checks abandoned installer downloads and superseded managed versions. Current, pending, in-use and rollback versions are protected. Unverified copies are left for inspection.
 
-Unsubmitted previews and local diagnostics become eligible after 30 days. Task history is also capped at 256 records per task. Publication requests and matching snapshots, recovery journals, sessions, registrations and user files are preserved. Keep all pending work intact even after a long absence.
+Membership reviews live in `~/.th/reviews/<connection_id>/` and work outside a checkout. For example, use `th member remove <member> --team <team> --review --json`, verify the account, role and subject, then use `th member remove --team <team> --confirm <review-id> --json`. The same process applies to leaving and revoking invitations. Check membership or invitation history after interruption. Global cleanup protects pending effects and skips locked connections. Workspace cleanup covers local schedules and frozen publications.
+
+Unsubmitted reviews and local diagnostics become eligible after 30 days. Task history is also capped at 256 records per task. Publication requests and matching snapshots, recovery journals, sessions, registrations and user files are preserved. Keep all pending work intact even after a long absence.
 
 ## Installation and recovery
 
