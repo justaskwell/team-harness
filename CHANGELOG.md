@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Schedule reviewed commands per checkout with `th schedule`. Discover optional Skill recipes, run once, manage user timers and inspect bounded local logs.
 - Move connections and registrations under `~/.th/` and checkout recovery data into `.git/th/` on first write. Use `th workspace list` and `th doctor` to inspect migration progress.
