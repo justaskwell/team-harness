@@ -10,7 +10,7 @@ Follow the [Codex setup](../README.md#start-with-the-th-skill). This option need
 
 ### Install the native client
 
-Download the installer from the [latest release](https://github.com/justaskwell/team-harness/releases/latest) into an empty directory. Review it before running it. The installer checks the platform archive against the release checksums. Use `--agents none` for a CLI-only setup or `--version 0.1.2` to pin a version.
+Download the installer from the [latest release](https://github.com/justaskwell/team-harness/releases/latest) into an empty directory. Review it before running it. The installer checks the platform archive against the release checksums. Use `--agents none` for a CLI-only setup or `--version 0.1.3` to pin a version.
 
 ```sh
 curl -fsSL https://github.com/justaskwell/team-harness/releases/latest/download/install.sh -o install.sh
@@ -63,6 +63,29 @@ th diff
 ```
 
 Use Git to commit changes locally. Keep everyday guidance in `AGENTS.md`. For a code project, `th repo add owner/name` records a GitHub project in `repositories.yaml`. Read the catalog with `th repo list` or `th repo search <keyword>`. Use `th repo ensure owner/name` to obtain a checkout and `th repo sync owner/name` for an explicit update. These operations use your own GitHub CLI and Git access. Removing a catalog entry leaves the checkout on disk.
+
+## Use a Skill across projects
+
+From an initialized personal or team workspace, run `th skill install` to choose by number. Enter several numbers separated by spaces or commas. Press Enter on an empty line to cancel. For an explicit selection, run these commands in the workspace or use `th --workspace <root> skill install <name>` from another project.
+
+```sh
+th skill list
+th skill install check-release-notes --dry-run
+th skill install check-release-notes
+th doctor
+```
+
+This creates a user link from `~/.agents/skills/check-release-notes` to the workspace's `.agents/skills/check-release-notes` directory. Open a fresh agent session in another project and verify the source with `th skill show check-release-notes`. The agent can now use this package wherever it loads user Skills. Review the instructions and scripts first. Local edits and future syncs change the linked contents immediately. New Skills added by a sync need a separate install.
+
+For automation, use explicit names or `--all` with `--json`. Check the plan before applying the same selection without `--dry-run`. Install only trusted packages with matching directory and Skill names, regular files and real directories. The official `th` entry is reserved. See [conflicts and recovery](troubleshooting.md#workspace-skill-links) for switching an existing link.
+
+```sh
+th skill install --all --dry-run --json
+th skill uninstall check-release-notes --dry-run --json
+th skill uninstall check-release-notes --json
+```
+
+Uninstall requires names or `--all`. It removes only direct user links to this workspace, including links whose packages were deleted. The source files, commits and team membership stay in place. Run it before moving or retiring the workspace. Forgetting a registration leaves links untouched.
 
 ## Connect to a team
 

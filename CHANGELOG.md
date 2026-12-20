@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- Link trusted workspace Skills into your user account with `th skill install`. Choose in a terminal, pass names or select `--all`. Remove links with `th skill uninstall` while preserving the packages.
+- Inspect real sources, installation status, name conflicts and broken links with `th skill list` and `th doctor`.
+- Preview local link changes with `--dry-run --json`. Review differences and switch a known link with `--replace-from` for one Skill at a time.
+
 ## 0.1.2
 
 - Remove one local registration with `th workspace forget <directory>`. The checkout, Git history, operation records and sign-in sessions stay in place.

@@ -1,6 +1,6 @@
 # Command reference
 
-Generated from `th 0.1.2` with `scripts/command_reference.py`.
+Generated from `th 0.1.3` with `scripts/command_reference.py`.
 Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
 
 Use `--workspace <directory>` to select an initialized root. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
@@ -223,9 +223,26 @@ Fast-forward the clean default branch of one project.
 
 - `<repository>` — GitHub owner/repository
 
+### th skill install
+
+Link trusted workspace Skills into ~/.agents/skills.
+
+- `<names>` — One or more workspace Skill names
+- `--all` — Select all in this workspace
+- `--dry-run` — Preview without applying
+- `--replace-from` — For one name only, replace a link to this exact absolute source directory
+
+### th skill uninstall
+
+Remove only user links to this workspace, keeping the Skills.
+
+- `<names>` — One or more workspace Skill names
+- `--all` — Select all in this workspace
+- `--dry-run` — Preview without applying
+
 ### th skill list
 
-List installed and workspace skills.
+List Skill sources, user links and conflicts.
 
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page

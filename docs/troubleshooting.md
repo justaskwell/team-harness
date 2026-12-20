@@ -17,6 +17,19 @@ Check the executable, directory and account first. Run `th --version`, `th docto
 | A repository is missing or hidden | `PROJECT_NOT_VISIBLE` leaves both possibilities open. Check the name and account before changing the catalog or an existing checkout. |
 | The project lookup failed | Check `th doctor --repo owner/name --json`. For `PROJECT_CLIENT_FAILED` check the local `gh` installation. For `PROJECT_LOOKUP_FAILED` or `PROJECT_RESPONSE_INVALID` check connectivity and the CLI response. Retry a service error later. For `PROJECT_RATE_LIMITED` respect `retry_after` in seconds when supplied. |
 
+## Workspace Skill links
+
+Run `th doctor --json` and `th skill list --json` in the workspace. Follow `next_cursor` for later pages. Each real source has one row, even if it has several entries. `installed` means the source has a user entry. `workspace_source` marks a valid source for installation from this workspace. A project-only Skill can still be visible locally. `workspace_link` identifies the direct user link to the selected workspace. `conflict` can be true on an installed Skill when another source uses its name. Use `th skill show <name> --source <absolute-directory>` to inspect each candidate. Agent discovery can vary by project. Verify the actual path in a fresh session.
+
+A `SKILL_CONFLICT` stops the batch before any link changes. Check each item's `current_source`, `source`, `target` and file comparison. A null `identical` means the comparison was inconclusive. Check both packages manually and preserve any local work. To switch a known link after review, supply its exact old directory as an absolute path.
+
+```sh
+th skill install check-release-notes --replace-from "$HOME/personal/skills/check-release-notes" --dry-run --json
+th skill install check-release-notes --replace-from "$HOME/personal/skills/check-release-notes" --json
+```
+
+This switches one link and leaves both source directories intact. It cannot replace a regular file, directory, missing target or unrelated link. For a broken link, review the destination in `th doctor` and uninstall from the owning workspace if it still exists. Otherwise inspect and repair the entry separately. After an interruption or `SKILL_LINK_FAILED`, recheck the links and preview again. Some items may already have changed.
+
 ## Stale workspace registration
 
 A directory can remain in `th workspace list` after it is removed from disk. If you moved the original checkout, use the intact copy to preserve any local work. Starting over in a new directory can fetch team history, but cannot recover personal edits from a deleted checkout.
