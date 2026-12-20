@@ -48,6 +48,54 @@ replace_link() {
         *) mv -fT "$tmp/link" "$2" ;;
     esac
 }
+# Use a literal HOME reference so paths with spaces work in future shells.
+add_to_profile() {
+    profile=$HOME/$1
+    # shellcheck disable=SC2016
+    line='case ":$PATH:" in *":$HOME/.th/bin:"*) ;; *) export PATH="${PATH:+$PATH:}$HOME/.th/bin" ;; esac'
+    [ ! -L "$profile" ] || return 1
+    if [ -e "$profile" ]; then
+        [ -f "$profile" ] && [ -r "$profile" ] && [ -w "$profile" ] || return 1
+        if grep -Fqx "$line" "$profile"; then return 0; fi
+    fi
+    printf '\n# Team Harness\n%s\n' "$line" >>"$profile" || return 1
+    printf 'Added th to %s\n' "$profile" >&2
+}
+setup_path() {
+    if [ -n "${CI+x}${GITHUB_ACTIONS+x}" ]; then return 0; fi
+    resolved=$(command -v th || :)
+    if [ -n "$resolved" ]; then
+        if [ ! "$resolved" -ef "$root/bin/th" ]; then
+            printf 'Keeping existing command %s. Use %s/bin/th for Team Harness.\n' "$resolved" "$root" >&2
+        fi
+        return 0
+    fi
+    bin=$HOME/.local/bin
+    case ":${PATH:-}:" in
+        *":$bin:"*|*":$bin/:"*)
+            [ ! -L "$HOME/.local" ] && [ ! -L "$bin" ] || return 1
+            [ ! -e "$bin/th" ] && [ ! -L "$bin/th" ] || return 1
+            mkdir -p "$bin" && ln -s "$root/bin/th" "$bin/th" || return 1
+            printf 'Linked %s/th to %s/bin/th\n' "$bin" "$root" >&2
+            return 0 ;;
+    esac
+    # Bash uses separate startup files for interactive and login shells.
+    case "${SHELL:-}" in
+        */zsh|zsh)
+            [ "${ZDOTDIR-$HOME}" = "$HOME" ] || return 1
+            add_to_profile .zshrc || return 1 ;;
+        */bash|bash)
+            add_to_profile .bashrc || return 1
+            for login in .bash_profile .bash_login .profile; do
+                if [ -e "$HOME/$login" ] || [ -L "$HOME/$login" ]; then break; fi
+            done
+            add_to_profile "$login" || return 1 ;;
+        */sh|sh|*/dash|dash|'') add_to_profile .profile || return 1 ;;
+        *) return 1 ;;
+    esac
+    # shellcheck disable=SC2016
+    printf 'Open a new terminal or run export PATH="$HOME/.th/bin:$PATH"\n' >&2
+}
 for d in "$root" "$root/bin" "$root/releases"; do
     [ ! -L "$d" ] || fail "Unexpected link at $d"
     mkdir -p "$d"
@@ -160,4 +208,5 @@ replace_link "releases/$version" "$root/current"
 if [ -L "$root/pending" ]; then unlink "$root/pending"; fi
 if [ ! -L "$root/bin/th" ]; then ln -s ../current/th "$root/bin/th"; fi
 if [ "$agents" = codex ] && [ ! -L "$entry" ]; then ln -s "$root/current/skills/th" "$entry"; fi
+setup_path || printf 'PATH setup skipped. Check your startup files and user bin, or use %s/bin/th.\n' "$root" >&2
 printf 'Installed th %s at %s/bin/th\n' "$version" "$root"

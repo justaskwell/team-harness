@@ -163,6 +163,59 @@ echo '{"id":23,"full_name":"sample/login","description":"login service","default
     assert th("repo", "list", cwd=root)["total_items"] == 0
 
 
+def install_path(releases):
+    installer = SCRIPTS / "install.sh"
+
+    def profile(name, shell):
+        directory = home / name
+        directory.mkdir()
+        (directory / "releases").symlink_to(releases)
+        return directory, {"HOME": str(directory), "SHELL": "/bin/" + shell}
+
+    user, env = profile("user with spaces", "zsh")
+    rc = user / ".zshrc"
+    rc.write_text("# Preserve my edits")
+    run("sh", installer, **env)
+    first = rc.read_text()
+    assert first.startswith("# Preserve my edits\n")
+    run("sh", installer, **env)
+    assert rc.read_text() == first
+    assert run("sh", "-c", '. "$HOME/.zshrc"; . "$HOME/.zshrc"; echo "$PATH"; th --version',
+               **env).splitlines() == [base["PATH"] + ":" + str(user / ".th/bin"), "th 9.0.0"]
+
+    user, env = profile("bash", "bash")
+    (user / ".bash_login").write_text("# Login shell\n")
+    run("sh", installer, **env)
+    for filename in (".bashrc", ".bash_login"):
+        assert run("sh", "-c", '. "$HOME/$1"; th --version', "test", filename,
+                   **env).strip() == "th 9.0.0"
+    assert not (user / ".bash_profile").exists() and not (user / ".profile").exists()
+
+    user, env = profile("ci", "zsh")
+    run("sh", installer, CI="true", **env)
+    assert not (user / ".zshrc").exists()
+    (user / ".zshrc").symlink_to(user / "unrelated")
+    run("sh", installer, **env)
+    assert not (user / "unrelated").exists()
+
+    user, env = profile("existing-command", "zsh")
+    local = user / ".local/bin"
+    local.mkdir(parents=True)
+    entry = local / "th"
+    entry.write_text("#!/bin/sh\necho foreign\n")
+    entry.chmod(0o755)
+    env["PATH"] = str(local) + ":" + base["PATH"]
+    run("sh", installer, **env)
+    assert run("th", **env).strip() == "foreign"
+    entry.unlink()
+    entry.symlink_to("missing")
+    run("sh", installer, **env)
+    assert os.readlink(entry) == "missing" and not (user / ".zshrc").exists()
+    entry.unlink()
+    run("sh", installer, **env)
+    assert entry.is_symlink() and run("th", "--version", **env).strip() == "th 9.0.0"
+
+
 def distribution():
     # A source build may have signed in before the first managed install.
     credentials = home / ".th/credentials"
@@ -221,10 +274,13 @@ exit 4
     assert not (home / ".th/current").exists()
     check_session()
     archive.write_bytes(original)
-    version = run("sh", launcher, "--version").strip()
+    path = str(home / ".local/bin") + ":" + base["PATH"]
+    version = run("sh", launcher, "--version", PATH=path).strip()
+    assert (home / ".local/bin/th").is_symlink()
+    assert run("th", "--version", PATH=path).strip() == version
     assert version == run(CLI, "--version").strip()
     assert not (home / ".agents/skills/th").exists()
-    run("sh", SCRIPTS / "install.sh", "--agents", "codex")
+    run("sh", SCRIPTS / "install.sh", "--agents", "codex", PATH=path)
     skill = home / ".agents/skills/th"
     assert skill.is_symlink() and (skill / "SKILL.md").read_bytes() == (ROOT / "skills/th/SKILL.md").read_bytes()
     installed = home / ".th/bin/th"
@@ -241,7 +297,8 @@ exit 4
     run("sh", SCRIPTS / "install.sh", "--prepare", code=1)
     assert pending.read_text() == "keep"
     pending.unlink()
-    run("sh", SCRIPTS / "install.sh", "--prepare", BACKGROUND="1")
+    run("sh", SCRIPTS / "install.sh", "--prepare", BACKGROUND="1", SHELL="/bin/zsh")
+    assert not (home / ".zshrc").exists()
     assert run(installed, "--version", TH_AUTO_UPDATE="0").strip() == version
     assert run(installed, "--version", CI="true").strip() == version
     lock = home / ".th/.install-lock"
@@ -255,6 +312,8 @@ exit 4
     assert (home / ".th/current").resolve() == current
     assert run(installed, "doctor").strip() == "activated doctor"
     assert "9.0.0" in str(skill.resolve())
+    assert run("th", "--version", PATH=path).strip() == "th 9.0.0"
+    install_path(home / "new")
     check_session()
     skill.unlink()
     skill.mkdir()
