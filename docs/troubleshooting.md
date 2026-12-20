@@ -20,6 +20,12 @@ Check the executable, directory and account first. Run `th --version`, `th docto
 
 A read-only session can inspect existing workspaces. Sync and publication also write to the selected workspace, its Git metadata and its local operation records. If the agent cannot write those paths, keep the original workspace and request. Resume from a terminal or session with access to those specific paths. Use `th status --json` to identify unfinished work. A verified download checkpoint can be reused by `th sync`.
 
+## Publication size and team limits
+
+Check `encoded_bytes` in the preview. Escaped text and binary content can make a request larger than the original files. If `exceeds_size_limit` is true, the client keeps the preview and stops before sending the change. Review a smaller selection that still works as a unit. The client limit is 4 MiB. A smaller request can still exceed the service's available capacity.
+
+For `TEAM_RATE_LIMITED`, respect `retry_after` in seconds when supplied. If capacity remains unavailable, ask the operator to check the team's quota. If a publication is pending, check its receipt before retrying.
+
 ## An interrupted publication
 
 1. Run `th status --json` in the original workspace. Look for the saved request and preview IDs. Keep `.local/team-harness/` intact.

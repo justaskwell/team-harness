@@ -203,6 +203,22 @@ def interrupted_publication(profile, fixture):
     assert profile.th("sync")["adopted"] == latest
 
 
+def oversized_publication(profile, fixture):
+    # Control bytes expand to six-byte JSON escapes in the transmitted body.
+    raw = b"\x01" * 699_051
+    path = profile.root / "README.md"
+    path.write_bytes(raw)
+    before = fixture.sends
+    preview = profile.th("publish", "README.md", "--dry-run")
+    assert preview["raw_bytes"] == len(raw) < 4 * 1024**2 < preview["encoded_bytes"]
+    assert preview["exceeds_size_limit"] and any("4 MiB" in w for w in preview["warnings"])
+    frozen = preview["preview_id"]
+    blocked = profile.confirm(frozen, exit_code=2)
+    assert blocked["preview_id"] == frozen and blocked["encoded_bytes"] == preview["encoded_bytes"]
+    assert fixture.sends == before and path.read_bytes() == raw
+    assert (profile.root / ".local/team-harness" / (frozen + ".json")).is_file()
+
+
 def large_history(base, server, fixture):
     start = time.monotonic()
     path = fixture.repository / ".agents/skills/demo"
@@ -241,6 +257,7 @@ def flows(base, server, fixture):
     a.th("publish",exit_code=2)
     a.th("publish","README.md",".local","--dry-run",exit_code=2)
     details = a.th("publish", "README.md", "--dry-run")
+    assert not details["exceeds_size_limit"]
     assert details["team"] == "team" and details["workspace_id"] == "space-work"
     assert details["connection_id"] == details["account_id"] == "alex"
     assert details["head"] == old_head and details["has_personal_commits"]
@@ -399,6 +416,7 @@ def flows(base, server, fixture):
     interrupted_adoption(b,fixture)
     nested_sources(b)
     interrupted_publication(b, fixture)
+    oversized_publication(b, fixture)
     for user in [a,b]:
         user.git("fsck","--strict","--no-dangling")
         assert not user.git("remote")

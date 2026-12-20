@@ -19,6 +19,10 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
+const MAX_PUBLICATION_BYTES: usize = 4 * 1024 * 1024;
+const TOO_LARGE: &str =
+    "Encoded request exceeds the 4 MiB client limit. Review a smaller selection.";
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Item {
     pub path: String,
@@ -106,6 +110,9 @@ impl Preview {
         // Display the current alias without making a rename invalidate a frozen approval.
         let personal = self.head != self.base;
         let mut warnings = self.warnings.clone();
+        if bytes > MAX_PUBLICATION_BYTES {
+            warnings.push(TOO_LARGE.into());
+        }
         if personal {
             warnings.push(super::PERSONAL_HISTORY.into());
         }
@@ -116,6 +123,7 @@ impl Preview {
             "base": self.base, "head": self.head, "has_personal_commits": personal,
             "expected_tree": self.expected_tree, "paths": payload["scope"],
             "files": self.changes.len(), "raw_bytes": raw, "encoded_bytes": bytes,
+            "exceeds_size_limit": bytes > MAX_PUBLICATION_BYTES,
             "capacity_verified": false, "selection": selected, "remaining_files": self.remaining.len(),
             "remaining": self.remaining, "patch": self.patch, "warnings": warnings
         }))
@@ -127,6 +135,11 @@ fn prompt(question: &str) -> Result<String> {
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
     Ok(line.trim().to_string())
+}
+fn too_large(id: &str, encoded_bytes: impl Into<Value>) -> Error {
+    invalid(TOO_LARGE).data(json!({
+        "preview_id": id, "encoded_bytes": encoded_bytes.into(), "exceeds_size_limit": true
+    }))
 }
 fn cancelled() -> Error {
     Error::input("SELECTION_REQUIRED", "No changes published")
@@ -446,6 +459,9 @@ impl Team<'_> {
         if m.get_flag("dry-run") {
             return Ok(details);
         }
+        if details["exceeds_size_limit"] == true {
+            return Err(too_large(&id, details["encoded_bytes"].clone()));
+        }
         eprintln!("{}", serde_json::to_string_pretty(&details)?);
         if prompt("Publish exactly this preview? [y/N]")?.eq_ignore_ascii_case("y") {
             self.confirm(&id)
@@ -643,6 +659,11 @@ impl Team<'_> {
                     "Finish local alignment with th sync first",
                 ));
             }
+            let payload = p.payload(&r.request_id, false);
+            let bytes = serde_json::to_vec(&payload)?.len();
+            if bytes > MAX_PUBLICATION_BYTES {
+                return Err(too_large(id, bytes));
+            }
             if self.managed()? != p.branch
                 || self.reference(BASE)?.as_ref() != Some(&p.base)
                 || self.remote()?.head != p.base
@@ -650,12 +671,6 @@ impl Team<'_> {
                 return Err(conflict(
                     "TEAM_VERSION_CHANGED",
                     "Check the original request, then sync and review a new selection",
-                ));
-            }
-            let payload = p.payload(&r.request_id, false);
-            if serde_json::to_vec(&payload)?.len() > 4 * 1024 * 1024 {
-                return Err(invalid(
-                    "Selection exceeds the 4 MiB service budget. Review a smaller selection.",
                 ));
             }
             r.reason = None;
