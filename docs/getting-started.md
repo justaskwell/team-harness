@@ -10,7 +10,7 @@ Follow the [Codex setup](../README.md#start-with-the-th-skill). This option need
 
 ### Install the native client
 
-Download the installer from the [latest release](https://github.com/justaskwell/team-harness/releases/latest) into an empty directory. Review it before running it. The installer checks the platform archive against the release checksums. Use `--agents none` for a CLI-only setup or `--version 0.1.1` to pin a version.
+Download the installer from the [latest release](https://github.com/justaskwell/team-harness/releases/latest) into an empty directory. Review it before running it. The installer checks the platform archive against the release checksums. Use `--agents none` for a CLI-only setup or `--version 0.1.2` to pin a version.
 
 ```sh
 curl -fsSL https://github.com/justaskwell/team-harness/releases/latest/download/install.sh -o install.sh
@@ -44,7 +44,7 @@ th doctor --json
 
 ## Start offline
 
-Use a new or empty directory. With no `--team`, initialization always creates a personal workspace.
+Use a new or empty directory. For a new, unregistered directory, omitting `--team` creates a personal workspace.
 
 ```sh
 th init "$HOME/my-harness"
@@ -83,6 +83,18 @@ th status
 ```
 
 Owners manage invitations and roles. Editors and Owners can publish. Viewers can read and make private edits. Use `th member --help` for membership operations. `th logout --team example` ends the shared local connection's session. Membership and local files remain.
+
+## Manage workspace registrations
+
+Run `th workspace list` to see your registered paths and teams. If you moved an intact workspace, run `th init` at its new path with the original team once the old path is gone.
+
+To remove a path from this machine’s list, run the following with the exact workspace root.
+
+```sh
+th workspace forget "$HOME/team-work"
+```
+
+Your files, Git history, unfinished work, team membership and sign-in sessions stay intact. Run `th init "$HOME/team-work" --team example` to register an intact checkout again. If a previously registered directory is empty or missing, `th init` offers to start over. See [recovery for people and agents](troubleshooting.md#stale-workspace-registration).
 
 ## Review and adopt changes
 

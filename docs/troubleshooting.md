@@ -17,6 +17,21 @@ Check the executable, directory and account first. Run `th --version`, `th docto
 | A repository is missing or hidden | `PROJECT_NOT_VISIBLE` leaves both possibilities open. Check the name and account before changing the catalog or an existing checkout. |
 | The project lookup failed | Check `th doctor --repo owner/name --json`. For `PROJECT_CLIENT_FAILED` check the local `gh` installation. For `PROJECT_LOOKUP_FAILED` or `PROJECT_RESPONSE_INVALID` check connectivity and the CLI response. Retry a service error later. For `PROJECT_RATE_LIMITED` respect `retry_after` in seconds when supplied. |
 
+## Stale workspace registration
+
+A directory can remain in `th workspace list` after it is removed from disk. If you moved the original checkout, use the intact copy to preserve any local work. Starting over in a new directory can fetch team history, but cannot recover personal edits from a deleted checkout.
+
+Run `th init "$DIR" --team "$TEAM"` for the original team, or omit `--team` for a personal workspace. If the registered directory is missing or empty, confirm the displayed target to replace its registration and initialize it again. Press Enter to cancel. Check the original binding when the requested team differs or a nonempty directory has invalid metadata.
+
+With `--json` or `--non-interactive`, a matching stale registration returns exit 4 and `STALE_REGISTRATION` without a prompt. For an authorized fresh start, check the returned path, mode, team and local ID against the intended workspace. Use the returned `data.forget_args` and `data.retry_args` as argument arrays for `th`, appending `--json` to each. For example, the two commands for a team are
+
+```sh
+th workspace forget "$DIR" --stale "$LOCAL_ID" --json
+th init "$DIR" --team "$TEAM" --json
+```
+
+Proceed to initialization only after checking the first result. A successful forget reports `forgotten: true`. If no registration remains, it reports `forgotten: false`. Recheck the target before continuing in that case. If the old ID or directory contents changed, inspect the new state. Keep the guard on recovery attempts. For `BUSY`, wait for the other operation to finish. For `WORKSPACE_CONFLICT`, verify the path and binding before changing anything.
+
 ## Permissions in an agent session
 
 A read-only session can inspect existing workspaces. Sync and publication also write to the selected workspace, its Git metadata and its local operation records. If the agent cannot write those paths, keep the original workspace and request. Resume from a terminal or session with access to those specific paths. Use `th status --json` to identify unfinished work. A verified download checkpoint can be reused by `th sync`.

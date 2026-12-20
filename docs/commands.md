@@ -1,6 +1,6 @@
 # Command reference
 
-Generated from `th 0.1.1` with `scripts/command_reference.py`.
+Generated from `th 0.1.2` with `scripts/command_reference.py`.
 Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
 
 Use `--workspace <directory>` to select an initialized root. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
@@ -43,7 +43,7 @@ Inspect agent entry points, Git and local setup.
 Start a personal workspace or join a verified team.
 
 - `--team` — Connection alias or ID
-- `<directory>` — New directory or existing workspace
+- `<directory>` — New or existing root. A stale registration requires separate confirmation
 
 ### th workspace list
 
@@ -51,6 +51,13 @@ List local workspaces and bindings.
 
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page
+
+### th workspace forget
+
+Remove a local registration and keep all files and sessions.
+
+- `<directory>` — Exact workspace root, even if missing
+- `--stale` — Require this local ID and a missing or empty directory
 
 ### th login
 

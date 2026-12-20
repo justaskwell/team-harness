@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- Remove one local registration with `th workspace forget <directory>`. The checkout, Git history, operation records and sign-in sessions stay in place.
+- Recover a registered directory that is now missing or empty. Interactive `th init` asks before starting over. Unattended calls return the original binding and arguments for a guarded recovery.
+- Use `--stale <local-id>` when acting on a stale registration. A replacement ID or a populated directory stops removal.
+
 ## 0.1.1
 
 - Show team URLs and invitation links while typing or pasting in `th login`. Accept bracketed paste and require a separate confirmation before sign-in.
