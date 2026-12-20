@@ -9,6 +9,9 @@ import tempfile
 import time
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import schema_check
+
 CLI = Path(sys.argv[1]).resolve()
 SECRET = "private-schedule-fixture"
 CRON = "0 9 * * 1-5"
@@ -24,6 +27,8 @@ def invoke(*args, code=0, cwd=None):
 
 def th(*args, code=0, error=None, cwd=None):
     result = json.loads(invoke(CLI, "--json", "--non-interactive", *args, code=code, cwd=cwd))
+    if not code:
+        schema_check.check(args, result["data"])
     if error:
         assert result["code"] == error, result
     return result["data"]

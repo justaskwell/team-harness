@@ -149,6 +149,11 @@ impl Team<'_> {
             target,
             &local,
         ]))?;
+        if !result.status.success() && result.status.code() != Some(1) {
+            let mut error = crate::runtime::git_failure(&result);
+            "MERGE_UNAVAILABLE".clone_into(&mut error.code);
+            return Err(error);
+        }
         let output = git::text(result.stdout)?;
         let mut rows = output.split('\0');
         let tree = rows.next().unwrap_or("");
@@ -158,13 +163,6 @@ impl Team<'_> {
                 "MERGE_CONFLICT",
                 "Inspect the conflicting paths. After protecting your edits, merge the exact target with Git, commit the reviewed resolution and run th sync again.",
             ).data(json!({"paths":paths,"base":merge_base,"target":target,"head":head})));
-        }
-        if !result.status.success() {
-            return Err(Error::new(
-                1,
-                "MERGE_UNAVAILABLE",
-                "Check git merge-tree support for --merge-base",
-            ));
         }
         if oid(tree)? == self.git(&["rev-parse", &format!("{target}^{{tree}}")])? {
             Ok(target.into())

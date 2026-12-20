@@ -27,7 +27,7 @@ fn execute(m: &ArgMatches) -> Result<Value> {
         && io::stdin().is_terminal()
         && io::stdout().is_terminal();
     let explicit = m.get_one::<String>("workspace").map(String::as_str);
-    if explicit.is_some() && matches!(op, "workspace.forget" | "init") {
+    if explicit.is_some() && !cli::allows_workspace(op) {
         return Err(Error::input(
             "INVALID_TARGET",
             "Pass the directory as an argument without --workspace",
@@ -133,6 +133,22 @@ fn workspace_op(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> R
     }
     Ok(result)
 }
+#[derive(Default)]
+struct Readiness {
+    blockers: Vec<Value>,
+    action: Option<String>,
+    blocked: bool,
+}
+impl Readiness {
+    fn add(&mut self, code: &str, user: bool, next: Option<&str>, known: bool) {
+        self.blockers
+            .push(json!({"code":code,"requires_user":user}));
+        self.blocked |= known;
+        if self.action.is_none() {
+            self.action = next.map(str::to_owned);
+        }
+    }
+}
 fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
     if !cli::known(id) {
         return Err(Error::input(
@@ -140,70 +156,95 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
             "Use an operation ID from th schema --index",
         ));
     }
-    let mut blockers = Vec::new();
-    let mut action = None;
-    let mut unknown = false;
+    let mut report = Readiness::default();
     let needs_root = matches!(
         id,
         "publish" | "sync" | "diff" | "status" | "skill.install" | "skill.uninstall"
     ) || id.starts_with("repo.")
         || id.starts_with("schedule.");
     let auth = cli::authority(id);
+    let mut denied = false;
     if needs_root && w.is_none() {
-        blockers.push(json!({"code":"WORKSPACE_REQUIRED","requires_user":false}));
-        action = Some("workspace.list");
-    } else if id == "schedule.enable"
-        && let Err(e) = schedule::readiness()
-    {
-        blockers.push(json!({"code":e.code,"requires_user":true}));
-        action = Some("doctor");
-    } else if id == "update" && !update::managed() {
-        blockers.push(json!({"code":"UNMANAGED_INSTALL","requires_user":false}));
-    } else if id == "publish"
-        && let Some(w) = w
-        && w.binding["mode"] == "team"
-        && let Err(e) = team::publication_blocker(w)
-    {
-        unknown = e.exit == 1;
-        blockers
-            .push(json!({"code":e.code,"request_id":e.data["request_id"],"requires_user":false}));
-        action = Some(if e.code == "ALIGNMENT_REQUIRED" {
-            "sync"
-        } else {
-            "status"
-        });
+        report.add("WORKSPACE_REQUIRED", false, Some("workspace.list"), true);
     } else if matches!(auth, "member" | "owner" | "editor" | "connection") {
         let bound = match w {
             Some(w) => w.team(),
             None => connection(None),
         };
         match bound.and_then(|t| identity::verified(&t)) {
-            Ok(v) if v["verified"] == false => unknown = true,
             Ok(v) => {
                 let role = v["role"].as_str().unwrap_or_default().to_ascii_lowercase();
-                if (auth == "owner" && role != "owner")
-                    || (auth == "editor" && !matches!(role.as_str(), "editor" | "owner"))
-                    || (id == "member.leave" && role == "owner")
-                {
-                    blockers.push(json!({"code":"ROLE_REQUIRED","requires_user":true}));
-                } else if role.is_empty() {
-                    unknown = true;
+                if v["verified"] != true || role.is_empty() {
+                    report.add("UNVERIFIED", false, None, false);
+                } else {
+                    denied = (auth == "owner" && role != "owner")
+                        || (auth == "editor" && !matches!(role.as_str(), "editor" | "owner"))
+                        || (id == "member.leave" && role == "owner");
                 }
             }
             Err(e) => {
-                unknown = !matches!(e.exit, 2..=4);
-                if e.code == "LOGIN_REQUIRED" {
-                    action = Some("login");
-                }
-                blockers.push(json!({"code":e.code,"requires_user":e.exit==3}));
+                let next = match e.code.as_str() {
+                    "LOGIN_REQUIRED" => Some("login"),
+                    "TEAM_REQUIRED" => Some("workspace.list"),
+                    _ => None,
+                };
+                report.add(&e.code, e.exit == 3, next, matches!(e.exit, 2..=4));
             }
         }
     }
-    if unknown && blockers.is_empty() {
-        blockers.push(json!({"code":"UNVERIFIED","requires_user":false}));
+    if id == "publish"
+        && let Some(w) = w
+        && w.binding["mode"] == "team"
+    {
+        match team::publication_blockers(w) {
+            Ok(pending) => {
+                for e in pending {
+                    report.add(
+                        &e.code,
+                        false,
+                        Some(if e.code == "ALIGNMENT_REQUIRED" {
+                            "sync"
+                        } else {
+                            "status"
+                        }),
+                        true,
+                    );
+                    if !e.data["request_id"].is_null() {
+                        report.blockers.last_mut().unwrap()["request_id"] =
+                            e.data["request_id"].clone();
+                    }
+                }
+            }
+            Err(e) if e.code == "LOGIN_REQUIRED" => {}
+            Err(e) => report.add(&e.code, false, Some("doctor"), e.exit != 1),
+        }
     }
+    if denied {
+        report.add("ROLE_REQUIRED", true, None, true);
+    }
+    if matches!(id, "schedule.run" | "schedule.enable")
+        && let Some(w) = w
+        && workspace::state(&w.root)
+            .join("adoption.json")
+            .try_exists()?
+    {
+        report.add("ALIGNMENT_REQUIRED", false, Some("sync"), true);
+    }
+    if id == "schedule.enable"
+        && let Err(e) = schedule::readiness()
+    {
+        report.add(&e.code, true, Some("doctor"), true);
+    }
+    if id == "update" && !update::managed() {
+        report.add("UNMANAGED_INSTALL", false, Some("doctor"), true);
+    }
+    let Readiness {
+        blocked,
+        blockers,
+        action,
+    } = report;
     Ok(
-        json!({"operation":id,"prerequisites_met":(!unknown).then_some(blockers.is_empty()),"blockers":blockers,"next_action":action,"authority":auth}),
+        json!({"operation":id,"prerequisites_met":(blocked || blockers.is_empty()).then_some(!blocked),"blockers":blockers,"next_action":action,"authority":auth}),
     )
 }
 fn main() -> ExitCode {

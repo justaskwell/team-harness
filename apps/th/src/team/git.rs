@@ -27,7 +27,7 @@ pub(super) fn oid(v: &str) -> Result<&str> {
     }
 }
 pub(super) fn run(cmd: &mut Command) -> Result<Output> {
-    crate::runtime::output(cmd, 90, u64::MAX).map_err(|e| {
+    crate::runtime::output(cmd.env("LC_ALL", "C"), 90, u64::MAX).map_err(|e| {
         if e.code == "COMMAND_TIMEOUT" {
             Error::new(
                 1,
@@ -44,12 +44,7 @@ pub(super) fn checked(cmd: &mut Command) -> Result<Vec<u8>> {
     if result.status.success() {
         Ok(result.stdout)
     } else {
-        Err(Error::new(
-            1,
-            "GIT_FAILED",
-            "Git could not complete the operation. Inspect the repository and Git version.",
-        )
-        .data(json!({"exit":result.status.code()})))
+        Err(crate::runtime::git_failure(&result))
     }
 }
 pub(super) fn text(bytes: Vec<u8>) -> Result<String> {

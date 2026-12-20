@@ -1,0 +1,163 @@
+//! Successful top-level data fields. Forms can share common fields.
+//! A trailing ? on a key means optional, on a type means nullable.
+use serde_json::{Value, json};
+
+const PAGE: &str = "items:array total_items:integer next_cursor:string?";
+const CHECKOUT: &str = "workspace:string local_id:string";
+const PERSONAL: &str = "mode:string head:string";
+const SNAPSHOT: &str = "preview_id:string message:string team:string connection_id:string workspace_id:string account_id:string base:string head:string has_personal_commits:boolean expected_tree:string paths:array files:integer raw_bytes:integer encoded_bytes:integer exceeds_size_limit:boolean capacity_verified:boolean selection:array remaining_files:integer remaining:array patch:string warnings:array";
+const RECEIPT: &str = "preview_id:string request_id:string status:string base:string commit:string? tree:string? reason:string? alignment?:object alignment_pending?:boolean";
+const MEMBER: &str =
+    "operation_id:string workspace_id:string target:string role:string? verified:boolean";
+const TASK: &str = "task:string source:string local_id:string enabled:boolean timer_state:string backend:string next_run_at:string? catch_up:string overrides?:object recommended_cron?:string recommended_timeout?:integer description?:string cron?:string timeout?:integer inputs?:object active_run?:object last_run:object? active_run_id:string? approval:string blockers:array";
+const PLAN: &str = "operation:string local_id:string task:string source:string backend:string blockers:array workspace:string user_id:integer plan:object timer_state?:string next_run_at?:string preview_id:string";
+const RUN: &str = "local_id:string task:string run_id:string started_at:string scheduled_at:string? trigger:string outcome:string revision:string digest:string confirmation:string? process_group?:integer? finished_at:string duration_ms:integer exit_code:integer? signal:integer? findings:integer? cleanup_incomplete:boolean log_warning?:string";
+
+fn variant(form: &str, parts: &[&str]) -> Value {
+    let mut fields = json!({});
+    for field in parts.iter().flat_map(|s| s.split_whitespace()) {
+        let (name, kind) = field.split_once(':').expect("field:type");
+        fields[name.trim_end_matches('?')] = json!({"type":kind.trim_end_matches('?'),"required":!name.ends_with('?'),"nullable":kind.ends_with('?')});
+    }
+    json!({"form":form,"fields":fields})
+}
+
+pub(super) fn output_schema(id: &str) -> Value {
+    let one = |fields: &str| vec![variant("result", &[fields])];
+    let variants = match id {
+        "schema" => {
+            one("cli_version:string schema_version:integer operations:array exit_codes:array")
+        }
+        "workspace.list" => vec![variant("page", &[PAGE, "user_migration_pending:boolean"])],
+        "workspace.forget" => one(
+            "path:string forgotten:boolean local_id?:string mode?:string team?:string? connection_id?:string?",
+        ),
+        "init" => one("path:string local_id:string mode:string created:boolean team?:object"),
+        "login" | "whoami" => one(
+            "team:string connection_id:string workspace_id:string account_id:string role:string verified:boolean version:integer",
+        ),
+        "logout" => one(
+            "signed_out:boolean remote_confirmed:boolean? operation_id?:string connection_id?:string",
+        ),
+        "member.role" => vec![
+            variant("changed", &[MEMBER]),
+            variant("unchanged", &["target:string role:string changed:boolean"]),
+        ],
+        "member.leave" | "member.revoke" | "member.remove" => one(MEMBER),
+        "member.invite" => one(
+            "operation_id:string workspace_id:string invitation_id:string role:string expires_at:string",
+        ),
+        "doctor" => one(
+            "cli_version:string executable:string managed:boolean git:string? instructions:array workspace:string? mode:string? connections:integer official_skill:array skill_summary:object skills:array warnings:array storage:object schedules:array repository?:object",
+        ),
+        "update" => one(
+            "previous_version:string available_version:string active_version:string updated:boolean skill:string skill_updated:boolean pending:boolean",
+        ),
+        "cleanup" => one(
+            "dry_run:boolean candidates:array removed:array protected:array warnings:array retention_days:integer",
+        ),
+        "repo.add" | "repo.remove" => {
+            one("repository:string catalog:string operation:string published:boolean")
+        }
+        "repo.show" | "repo.ensure" | "repo.sync" => one(
+            "id:integer name:string description:string url:string path:string present:boolean branch?:string head?:string dirty?:boolean problem?:string",
+        ),
+        "skill.list" | "skill.search" => vec![variant("page", &[PAGE, "warnings:array"])],
+        "skill.show" => one(
+            "name:string description:string source:string entries:array workspace_source:boolean workspace_link:boolean installed:boolean installation:string target:string conflict:boolean content:string resources:array",
+        ),
+        "skill.install" | "skill.uninstall" => one("items:array dry_run:boolean changed:integer"),
+        "publish" | "status" | "diff" | "sync" => checkout_variants(id),
+        "schedule.show" => one(TASK),
+        "schedule.list" | "schedule.status" => {
+            let mut forms = vec![variant("page", &[PAGE, "warnings:array local_id:string"])];
+            if id == "schedule.status" {
+                forms.push(variant("task", &[TASK]));
+            }
+            forms
+        }
+        "schedule.add" | "schedule.disable" | "schedule.remove" | "schedule.enable"
+        | "schedule.run" => vec![
+            variant("dry-run", &[PLAN]),
+            variant(
+                "confirm",
+                &[if id == "schedule.run" {
+                    RUN
+                } else {
+                    "local_id:string task:string enabled:boolean removed:boolean active_run:object? revision:string operation:string"
+                }],
+            ),
+        ],
+        "schedule.logs" | "repo.list" | "repo.search" | "repo.status" | "member.list"
+        | "member.invitations" => one(PAGE),
+        _ => unreachable!("Missing data contract for {id}"),
+    };
+    json!({"variants":variants})
+}
+
+fn checkout_variants(id: &str) -> Vec<Value> {
+    match id {
+        "publish" => vec![
+            variant("dry-run", &[CHECKOUT, SNAPSHOT]),
+            variant("confirm", &[CHECKOUT, RECEIPT]),
+        ],
+        "status" => vec![
+            variant(
+                "for",
+                &[
+                    "operation:string prerequisites_met:boolean? blockers:array next_action:string? authority:string",
+                ],
+            ),
+            variant("preview", &[CHECKOUT, SNAPSHOT]),
+            variant("request", &[CHECKOUT, RECEIPT]),
+            variant("personal", &[PAGE, CHECKOUT, PERSONAL]),
+            variant(
+                "team",
+                &[
+                    CHECKOUT,
+                    "base:string? published:string? downloaded:string? head:string? verified:string? last_verified:object? adoption_pending:boolean previews:array requests:array notices:array agent_entry:boolean skills:boolean latest?:string remote_error?:string alignment_pending?:string items?:array total_items?:integer next_cursor?:string? scope?:string",
+                ],
+            ),
+        ],
+        "diff" => vec![
+            variant("personal", &[CHECKOUT, PAGE, PERSONAL]),
+            variant(
+                "team",
+                &[
+                    CHECKOUT,
+                    PAGE,
+                    "base:string scope:string alignment_pending?:string",
+                ],
+            ),
+            variant(
+                "incoming",
+                &[
+                    CHECKOUT,
+                    PAGE,
+                    "base:string scope:string target:string patch:string",
+                ],
+            ),
+        ],
+        "sync" => vec![
+            variant(
+                "dry-run",
+                &[
+                    CHECKOUT,
+                    "base:string? head:string? has_personal_commits:boolean target:string? downloaded:string? verified:string? differences_known:boolean adoption_pending:boolean would_adopt:boolean? warnings?:array remote_error?:string incoming?:string local_overlap?:array",
+                ],
+            ),
+            variant(
+                "fetch-only",
+                &[CHECKOUT, "target:string downloaded:string adopted:string?"],
+            ),
+            variant(
+                "adopt",
+                &[
+                    CHECKOUT,
+                    "target?:string downloaded:string? adopted:string changed:boolean head:string latest:string recovery_ref?:string? agents_md?:boolean skills_directory?:boolean",
+                ],
+            ),
+        ],
+        _ => unreachable!(),
+    }
+}

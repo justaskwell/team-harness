@@ -178,16 +178,45 @@ pub fn capture(cmd: &mut Command, seconds: u64) -> Result<(ExitStatus, Vec<u8>)>
     }
     Ok((result.status, result.stdout))
 }
-fn git_output(cmd: &mut Command) -> Result<String> {
-    let (status, data) = capture(cmd, 90)?;
-    if !status.success() {
-        return Err(Error::new(
-            1,
+// Only allowlisted local diagnoses cross the process boundary. Stderr can
+// contain credentials, remote messages and attacker-controlled filenames.
+pub fn git_failure(result: &Output) -> Error {
+    let stderr = String::from_utf8_lossy(&result.stderr).to_ascii_lowercase();
+    let (cause, hint) = if stderr.contains("identity unknown")
+        || stderr.contains("auto-detect email")
+        || stderr.contains("empty ident name")
+        || stderr.contains("user.useconfigonly")
+    {
+        (
+            "MISSING_GIT_IDENTITY",
+            "Configure Git user.name and user.email for this checkout.",
+        )
+    } else if (stderr.contains("unknown option") || stderr.contains("unrecognized option"))
+        && (stderr.contains("write-tree") || stderr.contains("merge-base"))
+        || stderr.contains("usage: git merge-tree ")
+    {
+        (
+            "UNSUPPORTED_GIT_VERSION",
+            "Use Git with merge-tree --write-tree and --merge-base support.",
+        )
+    } else if stderr.contains("read-only file system") {
+        (
+            "READ_ONLY_FILESYSTEM",
+            "Use a writable checkout and Git directory.",
+        )
+    } else if stderr.contains("permission denied") || stderr.contains("insufficient permission") {
+        (
+            "PERMISSION_DENIED",
+            "Check ownership and access to the checkout and Git directory.",
+        )
+    } else {
+        (
             "COMMAND_FAILED",
-            "Check the local command, permissions and target",
-        ));
-    }
-    String::from_utf8(data).map_err(|_| Error::new(1, "IO_ERROR", "Invalid Git output encoding"))
+            "Check Git, permissions and checkout state.",
+        )
+    };
+    Error::new(1, "GIT_FAILED", hint)
+        .data(json!({"cause":cause,"hint":hint,"exit":result.status.code()}))
 }
 pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut c = Command::new("git");
@@ -214,15 +243,51 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
             "protocol.ext.allow=never",
         ])
         .args(args);
-    git_output(&mut c).map_err(|e| {
-        Error::new(
+    let limit = 16 * 1024 * 1024;
+    let result = output(c.stdin(Stdio::null()).env("LC_ALL", "C"), 90, limit + 1)?;
+    if !result.status.success() {
+        return Err(git_failure(&result));
+    }
+    if result.stdout.len() as u64 > limit {
+        return Err(Error::new(
             1,
-            "GIT_FAILED",
-            format!(
-                "git {} failed. Check Git, permissions and checkout state.",
-                args[0]
+            "OUTPUT_LIMIT",
+            "Narrow the query to fewer files",
+        ));
+    }
+    String::from_utf8(result.stdout)
+        .map_err(|_| Error::new(1, "IO_ERROR", "Invalid Git output encoding"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn git_diagnostics_only_report_static_remedies() {
+        for (line, cause) in [
+            ("Author identity unknown", "MISSING_GIT_IDENTITY"),
+            (
+                "error: unknown option 'write-tree'",
+                "UNSUPPORTED_GIT_VERSION",
             ),
-        )
-        .data(json!({"reason":e.code}))
-    })
+            ("Read-only file system", "READ_ONLY_FILESYSTEM"),
+            ("Permission denied", "PERMISSION_DENIED"),
+            ("", "COMMAND_FAILED"),
+        ] {
+            let error=git_failure(&Output{
+                stdout:vec![],
+                stderr:format!("{line}\nAuthorization: Bearer secret\nBasic secret\nX-Cell-Session: secret\nhttps://user:secret@private/\x1b[2J").into_bytes(),
+                status:ExitStatus::from_raw(256)
+            });
+            assert_eq!(error.data["cause"], cause);
+            let result = error.response().to_string();
+            for private in [
+                "secret", "Bearer", "Basic", "X-Cell", "https", "private", "[2J",
+            ] {
+                assert!(!result.contains(private));
+            }
+        }
+    }
 }

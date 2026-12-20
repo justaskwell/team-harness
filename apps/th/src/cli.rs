@@ -1,3 +1,4 @@
+mod contracts;
 use crate::{Error, Result};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::{Value, json};
@@ -146,7 +147,7 @@ fn schedule() -> Command {
         .subcommands([
             paged(command("list","List personal tasks and Skill suggestions").arg(opt("source","Filter by task origin").value_parser(["personal","skill"]))),
             command("show","Inspect launch inputs, timing, approval and blockers").arg(name()),
-            review(command("add","Save a disabled personal command").arg(name()).arg(cron().required(true)).arg(timeout())
+            review(command("add","Save a disabled personal command").arg(arg("task", "Personal task name (unqualified)")).arg(cron().required(true)).arg(timeout())
                 .arg(arg("program","After -- pass a program and literal arguments, including any child options").num_args(1..).last(true))),
             review(command("enable","Approve recurring execution or update local timing").arg(name()).arg(cron()).arg(timeout())),
             review(command("disable","Revoke future starts and remove this timer").arg(name())),
@@ -242,6 +243,7 @@ pub fn cli() -> Command {
         .version(VERSION)
         .about(env!("CARGO_PKG_DESCRIPTION"))
         .disable_help_subcommand(true)
+        .subcommand_help_heading("Member commands")
         .arg_required_else_help(true)
         .subcommand_required(true)
         .arg(opt("workspace", "Select an existing workspace by directory").global(true))
@@ -350,8 +352,12 @@ pub fn argument_conflict(error: &clap::Error) -> Error {
     Error::input("ARGUMENT_CONFLICT", "Choose one of the conflicting options. Check th schema <operation> --json for valid combinations.")
         .data(json!({"conflicts":flags}))
 }
+pub fn allows_workspace(id: &str) -> bool {
+    !matches!(id, "init" | "workspace.forget")
+}
+
 fn describe(c: &Command, id: &str, index: bool) -> Value {
-    let mut v = json!({"id":id,"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
+    let mut v = json!({"id":id,"group":if id.starts_with("operator.") {"operator"} else {"member"},"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
     "interaction":match id {
     "login"=>"browser authorization may be required",
     "skill.install"=>"optional terminal selection, explicit names or --all for automation",
@@ -362,17 +368,8 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     _=>"unattended"
     }});
     if !index {
-        v["arguments"] = c.get_arguments().filter(|a| !a.is_hide_set()).map(|a| {
-            json!({
-                "id": a.get_id().as_str(), "flag": a.get_long(), "short": a.get_short(),
-                "required": a.is_required_set(), "takes_value": a.get_action().takes_values(),
-                "multiple": a.get_num_args().is_some_and(|n| n.max_values()>1),
-                "allowed": a.get_possible_values().iter().map(clap::builder::PossibleValue::get_name).collect::<Vec<_>>(),
-                "defaults": a.get_default_values().iter().map(|v| v.to_string_lossy()).collect::<Vec<_>>(),
-                "conflicts": c.get_arg_conflicts_with(a).iter().map(|v| v.get_id().as_str()).collect::<Vec<_>>(),
-                "description": a.get_help().map(ToString::to_string)
-            })
-        }).collect();
+        v["output_schema"] = contracts::output_schema(id);
+        v["arguments"] = arguments(c, id);
         if id == "publish" {
             v["unattended_forms"] = json!([
                 {"required":["dry-run"],"select_one":["all","paths"],"effect":"freeze"},
@@ -500,4 +497,24 @@ pub fn known(id: &str) -> bool {
         cmd = next;
     }
     !cmd.has_subcommands() && !cmd.is_hide_set()
+}
+
+fn arguments(c: &Command, id: &str) -> Value {
+    let args: Vec<_> = c
+        .get_arguments()
+        .filter(|a| !a.is_hide_set() && (allows_workspace(id) || a.get_id() != "workspace"))
+        .collect();
+    let conflicts: Vec<_> = args.iter().map(|a| c.get_arg_conflicts_with(a)).collect();
+    args.iter().enumerate().map(|(i,a)| {
+            let peers:Vec<_>=args.iter().enumerate().filter(|(j,b)| conflicts[i].iter().any(|x| x.get_id()==b.get_id()) || conflicts[*j].iter().any(|x| x.get_id()==a.get_id())).map(|(_,b)|b.get_id().as_str()).collect();
+            json!({
+                "id": a.get_id().as_str(), "flag": a.get_long(), "short": a.get_short(),
+                "required": a.is_required_set(), "takes_value": a.get_action().takes_values(),
+                "multiple": a.get_num_args().is_some_and(|n| n.max_values()>1),
+                "allowed": a.get_possible_values().iter().map(clap::builder::PossibleValue::get_name).collect::<Vec<_>>(),
+                "defaults": a.get_default_values().iter().map(|v| v.to_string_lossy()).collect::<Vec<_>>(),
+                "conflicts": peers,
+                "description": a.get_help().map(ToString::to_string)
+            })
+        }).collect()
 }

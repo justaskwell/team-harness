@@ -1,6 +1,7 @@
 """Black-box local CLI and installer tests. No external network or real home."""
 import fcntl
 import json
+import schema_check
 import os
 from pathlib import Path
 import shutil
@@ -25,7 +26,10 @@ def run(*args, code=0, cwd=None, **env):
 
 
 def th(*args, **kwargs):
-    return json.loads(run(CLI, *args, "--json", **kwargs))["data"]
+    result = json.loads(run(CLI, *args, "--json", **kwargs))
+    if result["status"] == "ok":
+        schema_check.check(args, result["data"])
+    return result["data"]
 
 
 def project_errors(root, repo):
@@ -66,6 +70,31 @@ def project_errors(root, repo):
     assert run("git", "rev-parse", "HEAD", cwd=repo) == head and (repo / "draft").read_text() == "keep"
 
 
+def git_errors():
+    # Substitute only the local Git process in disposable personal roots.
+    stub = tools / "git"
+    stub.write_text('#!/bin/sh\necho "$DIAG" >&2\nexit 128\n')
+    stub.chmod(0o700)
+    try:
+        for diagnostic, cause in [
+            ("Author identity unknown", "MISSING_GIT_IDENTITY"),
+            ("unknown option 'write-tree'", "UNSUPPORTED_GIT_VERSION"),
+            ("Read-only file system", "READ_ONLY_FILESYSTEM"),
+            ("Permission denied", "PERMISSION_DENIED"),
+        ]:
+            for mode in ("--json", "--non-interactive"):
+                raw = diagnostic + "\nAuthorization: Bearer canary\nBasic canary\nX-Cell-Session: canary\nhttps://canary@private/\x1b[2J"
+                child = subprocess.run([CLI, "init", home / (cause + mode), mode], cwd=home,
+                                       env=dict(base, DIAG=raw), text=True, capture_output=True,
+                                       stdin=subprocess.DEVNULL, timeout=10)
+                assert child.returncode == 1
+                output = child.stdout + child.stderr
+                assert cause in output
+                assert not any(v in output for v in ("canary", "Basic", "X-Cell", "Bearer", "[2J"))
+    finally:
+        stub.unlink()
+
+
 def local():
     root = home / "personal"
     for command, a, b in [("sync", "--dry-run", "--to"), ("publish", "--all", "--confirm")]:
@@ -76,6 +105,9 @@ def local():
         assert set(error["data"]["conflicts"]) == {a, b}
     assert th("status", "--for", "update")["blockers"][0]["code"] == "UNMANAGED_INSTALL"
     first = th("init", root)
+    readiness = th("status", "--for", "publish", cwd=root)
+    assert readiness["blockers"][0]["code"] == "TEAM_REQUIRED"
+    assert readiness["prerequisites_met"] is False and readiness["next_action"] == "workspace.list"
     assert first["mode"] == "personal" and first["created"] and not (root / "rules").exists()
     assert th("init", root)["local_id"] == first["local_id"]
     assert th("status", cwd=root)["total_items"] == 0
@@ -407,6 +439,7 @@ with tempfile.TemporaryDirectory() as tmp:
     tools.mkdir()
     base = {"PATH": f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(home),
             "GIT_CONFIG_NOSYSTEM": "1", "LANG": "C"}
+    git_errors()
     local()
     workspace_recovery()
     distribution()

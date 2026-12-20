@@ -2,6 +2,7 @@
 import errno
 import fcntl
 import json
+import schema_check
 import os
 import pty
 import select
@@ -93,7 +94,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(401, dict(message="sensitive internal diagnostics"))
         if action == "account":
             if st.drop_account:
-                st.drop_account = False
+                st.drop_account -= 1
                 self.close_connection = True
                 return
             return self.reply(200, dict(account=dict(id=user),
@@ -197,6 +198,8 @@ class Member:
         assert b"sensitive internal" not in result.stdout + result.stderr
         value = json.loads(result.stdout)
         assert result.returncode == code, (args[0], result.returncode, value.get("code"))
+        if not code:
+            schema_check.check(args, value["data"])
         return value["data"] if code == 0 else value
 
     def terminal(self, *args, replies=(), code=0):
@@ -339,7 +342,11 @@ def scenario(root, st, base):
     a.login(a.team, paste="  "+a.team+"  ")
     a.login("")  # Enter reuses the only known team.
     assert a.run("whoami")["role"] == "owner"
-    st.drop_account = True
+    st.drop_account = 2
+    unknown = a.run("status", "--for", "member.list")
+    assert unknown["prerequisites_met"] is None
+    assert unknown["blockers"][0]["code"] == "IDENTITY_UNAVAILABLE"
+    st.drop_account = 1
     assert a.run("whoami")["verified"] and not st.drop_account
     st.directory_only = True
     assert a.run("whoami")["role"] == "owner"

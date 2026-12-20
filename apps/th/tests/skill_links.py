@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import schema_check
+
 CLI = Path(sys.argv[1]).resolve()
 SKILLS = Path(".agents/skills")
 
@@ -19,6 +22,8 @@ def th(*args, cwd=None, code=0, error=None):
     result = json.loads(child.stdout)
     if code == 0:
         assert result["status"] == "ok"
+    if not code:
+        schema_check.check(args, result["data"])
     if error:
         assert result["code"] == error, result
     return result.get("data")

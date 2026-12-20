@@ -1,6 +1,7 @@
 """Exercise native Git through the th executable and a loopback service double."""
 import fcntl
 import json
+import schema_check
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -43,7 +44,10 @@ class Profile:
                            capture_output=True, timeout=180, stdin=subprocess.DEVNULL)
         assert r.returncode == exit_code, (args, r.returncode, r.stdout, r.stderr)
         assert b"binding." not in (r.stdout+r.stderr)
-        return json.loads(r.stdout)["data"]
+        data = json.loads(r.stdout)["data"]
+        if not exit_code:
+            schema_check.check(args, data)
+        return data
 
     def git(self, *args):
         return subprocess.check_output(["git", "-c", "commit.gpgsign=false",
@@ -474,7 +478,9 @@ def flows(base, server, fixture):
     pending = a.confirm(staged,exit_code=5)
     readiness = a.th("status","--for","publish")
     assert not readiness["prerequisites_met"]
-    assert readiness["blockers"][0]["request_id"] == pending["request_id"]
+    assert readiness["prerequisites_met"] is False
+    assert readiness["next_action"] == "status"
+    assert any(b.get("request_id") == pending["request_id"] for b in readiness["blockers"])
     assert fixture.sends == 2
     request = state / ("req-" + staged + ".json")
     upgrade(a)
@@ -491,7 +497,15 @@ def flows(base, server, fixture):
     b.confirm(b.preview(".gitignore"))
     recovered = a.th("status","--request",pending["request_id"])
     assert recovered["status"] == "confirmed"
-    assert a.th("status","--for","publish")["blockers"][0]["code"] == "ALIGNMENT_REQUIRED"
+    combined = a.th("status", "--for", "publish")
+    assert combined["prerequisites_met"] is False
+    assert combined["next_action"] == "sync"
+    assert [b["code"] for b in combined["blockers"]] == ["IDENTITY_UNAVAILABLE", "ALIGNMENT_REQUIRED"]
+    token = a.env.pop("TH_TEST_SESSION")
+    blocked = a.th("status", "--for", "publish")
+    assert [b["code"] for b in blocked["blockers"]] == ["LOGIN_REQUIRED", "ALIGNMENT_REQUIRED"]
+    assert blocked["prerequisites_met"] is False and blocked["next_action"] == "login"
+    a.env["TH_TEST_SESSION"] = token
     a.th("sync")
     assert a.git("show",":README.md") == "Staged edit"
     assert readme.read_text() == "Unstaged edit\n"
@@ -599,6 +613,10 @@ def main():
         fixture = GitFixture(root)
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
+                if self.path == "/th/v1/info":
+                    # The Git-only fixture has no reachable identity provider.
+                    self.send_error(503)
+                    return
                 assert self.headers.get("X-Cell-Workspace") == "space-work"
                 token = self.headers.get("X-Cell-Session")
                 assert token and token.startswith("binding.")

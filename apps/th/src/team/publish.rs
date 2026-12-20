@@ -372,17 +372,26 @@ impl Team<'_> {
             warnings: warnings.into_iter().collect(),
         })
     }
-    pub(super) fn ready_to_preview(&self) -> Result<()> {
+    pub(super) fn preview_blockers(&self) -> Result<Vec<Error>> {
+        let mut blockers = Vec::new();
         if self.state.join("adoption.json").try_exists()? || self.unaligned()?.is_some() {
-            return Err(conflict(
+            blockers.push(conflict(
                 "ALIGNMENT_REQUIRED",
                 "Finish local alignment with th sync first",
             ));
         }
-        if let Some(request) = self.requests()?.into_iter().find(Submission::pending) {
-            return Err(request.unresolved());
+        for request in self.requests()? {
+            if request.pending() {
+                blockers.push(request.unresolved());
+            }
         }
-        Ok(())
+        Ok(blockers)
+    }
+    fn ready_to_preview(&self) -> Result<()> {
+        self.preview_blockers()?
+            .into_iter()
+            .next()
+            .map_or(Ok(()), Err)
     }
     pub(super) fn publish(&self, m: &ArgMatches, interactive: bool) -> Result<Value> {
         if let Some(id) = m.get_one::<String>("confirm") {

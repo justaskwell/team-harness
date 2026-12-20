@@ -20,7 +20,7 @@ def render(cli):
         f"Generated from `th {data['cli_version']}` with `scripts/command_reference.py`.",
         "Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.",
         "",
-        "Use `--workspace <directory>` to select an initialized root. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.",
+        "Use `--workspace <directory>` to select an initialized root except for `init` and `workspace forget`, which take a directory argument. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.",
         "",
         "For a paged result, pass the returned cursor to `--cursor` with the same query. Restart the inspection if its input changes.",
         "",
@@ -30,7 +30,11 @@ def render(cli):
         "",
         "Inspect the returned data even on success. A request lookup can describe a pending write.",
         "",
-        "## Operations",
+        "Read `output_schema.variants` in the full schema for successful `data` shapes. Each form lists fields with their type, requiredness and nullability. Use `group` in the index to identify the audience.",
+        "",
+        "Use `th status --for <operation> --json` for independent blockers and one suggested next action. A known blocker gives false, insufficient evidence alone gives null, and verified prerequisites give true. The operation still checks the actual inputs and authority.",
+        "",
+        "## Member operations",
     ]
     for op in data["operations"]:
         name = op["id"].replace(".", " ")

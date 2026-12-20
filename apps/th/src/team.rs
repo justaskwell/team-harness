@@ -133,15 +133,15 @@ pub fn expired_candidates(w: &crate::Workspace) -> Result<Vec<PathBuf>> {
         .collect()
 }
 
-pub fn publication_blocker(w: &crate::workspace::Workspace) -> Result<()> {
+pub fn publication_blockers(w: &crate::workspace::Workspace) -> Result<Vec<Error>> {
     let _lock = w.read_locked()?;
     let connection = w.team()?;
-    Team {
+    let team = Team {
         root: &w.root,
         connection: &connection,
         state: crate::workspace::state(&w.root),
-    }
-    .ready_to_preview()
+    };
+    team.preview_blockers()
 }
 
 pub fn run(

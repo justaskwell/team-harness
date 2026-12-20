@@ -11,6 +11,9 @@ import tempfile
 import time
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import schema_check
+
 cli = Path(sys.argv[1]).resolve()
 old = int(time.time()) - 40 * 86400
 
@@ -23,7 +26,9 @@ def th(*args):
     result = subprocess.run([cli, "--json", *args], cwd=home, env=env,
                             capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, (args, result.returncode, result.stdout)
-    return json.loads(result.stdout)["data"]
+    data = json.loads(result.stdout)["data"]
+    schema_check.check(args, data)
+    return data
 
 
 def release(version):

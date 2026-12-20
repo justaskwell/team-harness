@@ -85,3 +85,69 @@ fn local_workflows_and_distribution() {
         .unwrap();
     assert!(status.success());
 }
+
+#[test]
+fn operations_describe_actual_targets_and_symmetric_conflicts() {
+    let home = tempfile::tempdir().unwrap();
+    let doc = check(home.path(), &["schema"], 0);
+    let index = check(home.path(), &["schema", "--index"], 0);
+    for (i, row) in doc["data"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let id = row["id"].as_str().unwrap();
+        assert_eq!(row["group"], "member");
+        assert_eq!(row["group"], index["data"]["operations"][i]["group"]);
+        let args = row["arguments"].as_array().unwrap();
+        let arg = |key: &str| args.iter().find(|a| a["id"] == key).unwrap();
+        assert_eq!(
+            args.iter().any(|a| a["id"] == "workspace"),
+            !matches!(id, "init" | "workspace.forget")
+        );
+        if id == "schedule.add" {
+            assert_eq!(
+                arg("task")["description"],
+                "Personal task name (unqualified)"
+            );
+        }
+        if id == "publish" {
+            for (a, b) in [
+                ("paths", "all"),
+                ("paths", "confirm"),
+                ("worktree", "staged"),
+                ("worktree", "confirm"),
+            ] {
+                assert!(
+                    arg(a)["conflicts"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|v| v == b)
+                );
+            }
+        }
+        for a in args {
+            for b in a["conflicts"].as_array().unwrap() {
+                assert!(
+                    arg(b.as_str().unwrap())["conflicts"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&a["id"])
+                );
+            }
+        }
+        let variants = row["output_schema"]["variants"].as_array().unwrap();
+        assert_ne!(variants.len(), 0);
+        for variant in variants {
+            for field in variant["fields"].as_object().unwrap().values() {
+                assert!(field["required"].is_boolean() && field["nullable"].is_boolean());
+                assert!(matches!(
+                    field["type"].as_str().unwrap(),
+                    "integer" | "string" | "boolean" | "object" | "array"
+                ));
+            }
+        }
+    }
+}
