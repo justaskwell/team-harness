@@ -1,5 +1,6 @@
 """Run the actual CLI against isolated Cell-shaped identity and Git fixtures."""
 import errno
+import fcntl
 import json
 import os
 import pty
@@ -262,6 +263,59 @@ class Member:
         assert "synthetic-" not in config and not any(secret in config for secret in secrets)
 
 
+def recover_team(member):
+    # Keep the active work checkout registered while recovering another path.
+    root = (member.home / "retired work").resolve()
+    args = ["init", str(root), "--team", "harness"]
+    initial = member.run(*args)
+    old = root.rename(member.home / "saved")
+    registry = member.home / ".config/th/config.json"
+    saved = registry.read_bytes()
+    rejected = member.terminal(*args, replies=[(b"[y/N] ", "")], code=2)
+    assert "CANCELLED" in rejected and not root.exists() and registry.read_bytes() == saved
+    root.mkdir()
+    # An omitted or different team must never silently repurpose a registration.
+    assert member.run("init", root, code=4)["code"] == "WORKSPACE_CONFLICT"
+    assert registry.read_bytes() == saved
+    other = json.loads(saved)
+    other["teams"]["other"] = dict(other["teams"]["harness"], connection_id=str(uuid4()),
+                                    workspace_id="other", workspaces={})
+    registry.write_text(json.dumps(other))
+    mismatch = member.run("init", root, "--team", "other", code=4)
+    assert mismatch["code"] == "WORKSPACE_CONFLICT" and "forget_args" not in mismatch["data"]
+    assert json.loads(registry.read_bytes()) == other
+    registry.write_bytes(saved)
+
+    out = member.terminal(*args, "--non-interactive", code=4)
+    assert "STALE_REGISTRATION" in out and "[y/N]" not in out
+    result = json.loads(member.terminal(*args, "--json", code=4))
+    assert result["status"] == "conflict" and result["code"] == "STALE_REGISTRATION"
+    data = result["data"]
+    assert data["next_action"] == "workspace.forget" and data["mode"] == "team"
+    assert data["team"] == "harness" and data["local_id"] == initial["local_id"]
+    assert data["path"] == str(root) and data["retry_args"] == args
+    assert data["forget_args"] == ["workspace", "forget", str(root), "--stale", initial["local_id"]]
+    assert registry.read_bytes() == saved and not any(root.iterdir())
+    assert member.run(*data["forget_args"])["forgotten"]
+    recovered = member.run(*data["retry_args"])
+    assert recovered["created"] and recovered["local_id"] != initial["local_id"]
+    assert (root / "AGENTS.md").read_bytes() == (old / "AGENTS.md").read_bytes()
+
+    root.rename(member.home / "saved again")
+    root.mkdir()
+    saved = registry.read_bytes()
+    with registry.with_name("registry.lock").open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        busy = member.terminal(*args, replies=[(b"[y/N] ", "y")], code=4)
+        assert "BUSY" in busy and registry.read_bytes() == saved
+        assert not list(root.iterdir()), "busy registration left an unusable checkout"
+    member.terminal(*args, replies=[(b"[y/N] ", "y")])
+    final = member.run("--workspace", root, "whoami")
+    assert final["verified"] and final["team"] == "harness" and final["role"] == "owner"
+    assert (root / "AGENTS.md").read_bytes() == (old / "AGENTS.md").read_bytes()
+    assert member.work("whoami")["connection_id"] == final["connection_id"]
+
+
 def scenario(root, st, base):
     st.git = GitFixture(root)
     a, b = [Member(name, base, root) for name in USERS]
@@ -320,6 +374,7 @@ def scenario(root, st, base):
     a.run("member", "leave", "--confirm", "alex", code=3)
     for profile in (a, b):
         profile.run("init", "work", "--team", "harness")
+    recover_team(a)
     assert not b.work("status", "--for", "publish")["prerequisites_met"]
     draft = b.home / "work/AGENTS.md"
     draft.write_text("A private working draft.\n")

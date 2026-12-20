@@ -26,6 +26,12 @@ fn execute(m: &ArgMatches) -> Result<Value> {
         && io::stdin().is_terminal()
         && io::stdout().is_terminal();
     let explicit = m.get_one::<String>("workspace").map(String::as_str);
+    if explicit.is_some() && matches!(op, "workspace.forget" | "init") {
+        return Err(Error::input(
+            "INVALID_TARGET",
+            "Pass the directory as an argument without --workspace",
+        ));
+    }
     if let Some(root) = explicit {
         workspace::find(Some(root))?;
     }
@@ -34,13 +40,8 @@ fn execute(m: &ArgMatches) -> Result<Value> {
         "update" => return update::manual(),
         "workspace.list" => return workspace::list(m),
         "login" => return identity::run(op, m, None, interactive),
-        "init" if explicit.is_none() => return workspace::init(m, interactive),
-        "init" => {
-            return Err(Error::input(
-                "INVALID_TARGET",
-                "Use th init <directory> without --workspace",
-            ));
-        }
+        "workspace.forget" => return workspace::forget(m),
+        "init" => return workspace::init(m, interactive),
         _ => {}
     }
     let found = workspace::find(explicit)?;

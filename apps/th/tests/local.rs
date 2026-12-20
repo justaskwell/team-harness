@@ -20,7 +20,20 @@ fn discovery_is_offline_and_covers_the_parser() {
     let home = dir.path();
     let doc = check(home, &["schema"], 0);
     let entries = doc["data"]["operations"].as_array().unwrap();
-    assert_eq!(entries.len(), 30);
+    assert_eq!(entries.len(), 31);
+    let forget = entries
+        .iter()
+        .find(|v| v["id"] == "workspace.forget")
+        .unwrap();
+    assert_eq!(forget["authority"], "local");
+    assert_ne!(forget["effect"], "inspect");
+    assert!(
+        forget["arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["flag"] == "stale" && a["takes_value"] == true)
+    );
     for row in entries {
         let id = row["id"].as_str().unwrap();
         let mut args = vec!["schema"];
@@ -44,6 +57,8 @@ fn discovery_is_offline_and_covers_the_parser() {
         &["publish", "--all", "AGENTS.md"],
         &["publish", "--confirm", "p", "--dry-run"],
         &["init"],
+        &["workspace", "forget"],
+        &["workspace", "forget", ".", "--workspace", "."],
     ] {
         check(home, args, 2);
     }

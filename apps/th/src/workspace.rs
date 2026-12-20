@@ -1,5 +1,9 @@
+mod registration;
+
 use crate::{Error, Result, git, page, team};
 use clap::ArgMatches;
+pub use registration::forget;
+use registration::{check_directory, entry, resolve};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -71,14 +75,15 @@ pub fn write(file: &Path, data: &[u8]) -> Result<()> {
     File::open(dir)?.sync_all()?;
     Ok(())
 }
-pub fn modify_config(f: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
+pub fn modify_config<T>(f: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
     let dir = config_dir()?;
     fs::create_dir_all(&dir)?;
     owned(&dir)?;
     let _lock = lock(&dir.join("registry.lock"))?;
     let mut c = config()?;
-    f(&mut c)?;
-    write(&dir.join("config.json"), &serde_json::to_vec_pretty(&c)?)
+    let result = f(&mut c)?;
+    write(&dir.join("config.json"), &serde_json::to_vec_pretty(&c)?)?;
+    Ok(result)
 }
 fn owned(path: &Path) -> Result<()> {
     let meta = path.symlink_metadata()?;
@@ -161,24 +166,32 @@ impl Workspace {
         Ok(t)
     }
     pub fn locked(&self) -> Result<File> {
-        // Inspection takes the same exclusive lock as a writer. Opening an
-        // initialized lock file does not require write access to the checkout.
-        let path = self.root.join(STATE).join("operation.lock");
-        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-        let l = match File::options()
-            .read(true)
-            .custom_flags(flags.bits().cast_signed())
-            .open(&path)
-        {
-            Ok(f) if f.metadata()?.is_file() => exclusive(f)?,
-            Ok(_) => return Err(conflict()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => lock(&path)?,
-            Err(e) => return Err(e.into()),
+        let guard = match operation_lock(&self.root)? {
+            Some(f) => f,
+            None => lock(&self.root.join(STATE).join("operation.lock"))?,
         };
-        if read_binding(&self.root)? != self.binding {
+        // A concurrent forget may have run between discovery and acquisition.
+        if read_binding(&self.root)? != self.binding
+            || !entry(&config()?, &self.root)?
+                .is_some_and(|row| registry_matches(&row, &self.root, &self.binding))
+        {
             return Err(conflict());
         }
-        Ok(l)
+        Ok(guard)
+    }
+}
+// Read-only inspection and forgetting a path need no new files in the checkout.
+fn operation_lock(root: &Path) -> Result<Option<File>> {
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    match File::options()
+        .read(true)
+        .custom_flags(flags.bits().cast_signed())
+        .open(root.join(STATE).join("operation.lock"))
+    {
+        Ok(f) if f.metadata()?.is_file() => exclusive(f).map(Some),
+        Ok(_) => Err(conflict()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
     }
 }
 fn conflict() -> Error {
@@ -256,42 +269,37 @@ pub fn find(explicit: Option<&str>) -> Result<Option<Workspace>> {
     }
     Ok(None)
 }
-fn register(root: &Path, b: &Value) -> Result<()> {
+fn register(c: &mut Value, root: &Path, b: &Value) -> Result<()> {
     let id = b["local_id"].as_str().ok_or_else(conflict)?;
-    modify_config(|c| {
-        for row in registrations(c) {
-            if registry_matches(&row, root, b) {
-                // Another team can still have a conflicting row for this ID.
-                continue;
-            }
-            if row["path"] == json!(root) {
+    for row in registrations(c) {
+        if registry_matches(&row, root, b) {
+            // Another team can still have a conflicting row for this ID.
+            continue;
+        }
+        if row["path"] == json!(root) {
+            return Err(conflict());
+        }
+        if row["local_id"] == id {
+            let old = Path::new(row["path"].as_str().ok_or_else(conflict)?);
+            if old.try_exists()? || old.is_symlink() || row["connection_id"] != b["connection_id"] {
                 return Err(conflict());
             }
-            if row["local_id"] == id {
-                let old = Path::new(row["path"].as_str().ok_or_else(conflict)?);
-                if old.try_exists()?
-                    || old.is_symlink()
-                    || row["connection_id"] != b["connection_id"]
-                {
-                    return Err(conflict());
-                }
-            }
         }
-        if b["mode"] == "team" {
-            let t = c["teams"]
-                .as_object_mut()
-                .and_then(|teams| {
-                    teams
-                        .values_mut()
-                        .find(|v| v["connection_id"] == b["connection_id"])
-                })
-                .ok_or_else(conflict)?;
-            t["workspaces"][id] = json!(root);
-        } else {
-            c["personal"][id] = json!(root);
-        }
-        Ok(())
-    })
+    }
+    if b["mode"] == "team" {
+        let t = c["teams"]
+            .as_object_mut()
+            .and_then(|teams| {
+                teams
+                    .values_mut()
+                    .find(|v| v["connection_id"] == b["connection_id"])
+            })
+            .ok_or_else(conflict)?;
+        t["workspaces"][id] = json!(root);
+    } else {
+        c["personal"][id] = json!(root);
+    }
+    Ok(())
 }
 fn seed(root: &Path) -> Result<()> {
     fs::create_dir_all(root.join(".agents/skills"))?;
@@ -340,48 +348,65 @@ fn seed(root: &Path) -> Result<()> {
     Ok(())
 }
 pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
-    let target = PathBuf::from(&m.get_one::<String>("directory").unwrap());
     let selector = m.get_one::<String>("team").map(String::as_str);
     let selected = selector.map(|s| connection(Some(s))).transpose()?;
-    if !target.try_exists()? {
-        fs::create_dir_all(&target)?;
-    }
-    owned(&target)?;
-    let root = target.canonicalize()?;
-    let fresh = fs::read_dir(&root)?.next().is_none();
-    let guard = File::open(&root)?;
-    guard
-        .try_lock()
-        .map_err(|_| Error::new(4, "BUSY", "Workspace initialization in progress"))?;
-    let b = if fresh {
-        if registrations(&config()?)
-            .iter()
-            .any(|row| row["path"] == json!(root))
-            || fs::read_dir(&root)?.next().is_some()
-        {
-            return Err(conflict());
-        }
-        git(&root, &["init", "-q", "-b", "main"])?;
-        fs::write(root.join(".git/info/exclude"), "/.local/\n/repositories/\n")?;
-        fs::create_dir_all(root.join(STATE))?;
-        fs::set_permissions(root.join(STATE), fs::Permissions::from_mode(0o700))?;
-        let mut b = json!({"local_id":Uuid::new_v4().to_string(),"mode":"personal","format":1});
-        if let Some(t) = &selected {
-            b["mode"] = json!("team");
-            b["connection_id"] = t["connection_id"].clone();
-        } else {
-            seed(&root)?;
-        }
-        write(&root.join(META), &serde_json::to_vec_pretty(&b)?)?;
-        b
+    let root = resolve(m)?;
+    let fresh = if root.try_exists()? {
+        owned(&root)?;
+        fs::read_dir(&root)?.next().is_none()
     } else {
-        let existing = read_binding(&root).map_err(|_| conflict())?;
-        if selected.is_some_and(|s| s["connection_id"] != existing["connection_id"]) {
+        true
+    };
+    let replace = if fresh {
+        registration::recovery(&root, selected.as_ref(), interactive)?
+    } else {
+        None
+    };
+    // Never wait for a prompt or a remote service under the registry lock.
+    // Acquire it before writing a new binding so a busy registry cannot leave
+    // a replacement workspace paired with an old local ID.
+    let (_guard, b) = modify_config(|c| {
+        if resolve(m)? != root {
             return Err(conflict());
         }
-        existing
-    };
-    register(&root, &b)?;
+        if let Some(row) = &replace {
+            registration::remove(c, &root, row)?;
+        } else if fresh && entry(c, &root)?.is_some() {
+            return Err(conflict());
+        }
+        if fresh && !root.try_exists()? {
+            fs::create_dir_all(&root)?;
+        }
+        owned(&root)?;
+        let guard = exclusive(File::open(&root)?)?;
+        check_directory(&root, &guard)?;
+        let b = if fresh {
+            if fs::read_dir(&root)?.next().is_some() {
+                return Err(conflict());
+            }
+            git(&root, &["init", "-q", "-b", "main"])?;
+            fs::write(root.join(".git/info/exclude"), "/.local/\n/repositories/\n")?;
+            fs::create_dir_all(root.join(STATE))?;
+            fs::set_permissions(root.join(STATE), fs::Permissions::from_mode(0o700))?;
+            let mut b = json!({"local_id":Uuid::new_v4().to_string(),"mode":"personal","format":1});
+            if let Some(t) = &selected {
+                b["mode"] = json!("team");
+                b["connection_id"] = t["connection_id"].clone();
+            } else {
+                seed(&root)?;
+            }
+            write(&root.join(META), &serde_json::to_vec_pretty(&b)?)?;
+            b
+        } else {
+            let existing = read_binding(&root).map_err(|_| conflict())?;
+            if selected.is_some_and(|s| s["connection_id"] != existing["connection_id"]) {
+                return Err(conflict());
+            }
+            existing
+        };
+        register(c, &root, &b)?;
+        Ok((guard, b))
+    })?;
     let w = Workspace {
         root: root.clone(),
         binding: b.clone(),

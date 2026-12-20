@@ -154,9 +154,23 @@ pub fn cli() -> Command {
                 .num_args(1..)
                 .help("Operation or group, dotted or space separated"),
         );
-    let workspaces = command("workspace", "Locate registered workspaces")
+    let workspaces = command("workspace", "Manage local workspace registrations")
         .subcommand_required(true)
-        .subcommand(paged(command("list", "List local workspaces and bindings")));
+        .subcommand(paged(command("list", "List local workspaces and bindings")))
+        .subcommand(
+            command(
+                "forget",
+                "Remove a local registration and keep all files and sessions",
+            )
+            .arg(arg("directory", "Exact workspace root, even if missing"))
+            .arg(
+                opt(
+                    "stale",
+                    "Require this local ID and a missing or empty directory",
+                )
+                .value_name("local-id"),
+            ),
+        );
     let login = command("login", "Verify a connection or sign in to a team")
         .arg(Arg::new("target").help("Team URL or invitation link (omit to type or paste)"))
         .arg(opt("application", "Choose one discovered application"));
@@ -164,7 +178,10 @@ pub fn cli() -> Command {
         "init",
         "Start a personal workspace or join a verified team",
     ))
-    .arg(arg("directory", "New directory or existing workspace"));
+    .arg(arg(
+        "directory",
+        "New or existing root. A stale registration requires separate confirmation",
+    ));
     let diff = paged(command("diff", "Compare local layers or incoming changes"))
         .arg(flag(
             "incoming",
@@ -236,6 +253,9 @@ fn effect(op: &str) -> &'static str {
         }
         "login" | "logout" => "manage a local and remote session",
         "init" => "create or register a workspace",
+        "workspace.forget" => {
+            "remove one local registration and preserve files, Git history and sessions"
+        }
         "repo.ensure" | "repo.sync" => "write a project checkout",
         "repo.add" | "repo.remove" => "edit the local catalog",
         "update" => "replace the managed client and bundled Skill",
@@ -271,6 +291,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     let mut v = json!({"id":id,"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
     "interaction":match id {
     "login"=>"browser authorization may be required",
+    "init"=>"may prompt to replace a stale registration in a terminal",
     "member.invite"=>"personal terminal required",
     "member.leave"|"member.remove"|"member.revoke"|"publish"=>"explicit confirmation",
     _=>"unattended"
@@ -294,6 +315,10 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             ]);
         }
         v["recovery"] = json!(match id {
+            "init" =>
+                "For STALE_REGISTRATION, verify the target, run forget_args with --json, then retry_args with --json. Never drop the --stale guard.",
+            "workspace.forget" =>
+                "Check workspace list. Run init on a preserved root to register it again. Stop if the local ID or directory changed.",
             "publish" => "Inspect the original request with status --request before retrying.",
             "sync" =>
                 "Inspect status and resume from the last verified state in the same workspace.",
@@ -309,6 +334,10 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             "publish" =>
                 "preview_id, team alias, workspace_id, has_personal_commits and selection, or request_id and receipt. Inspect pending requests before retrying.",
             "status" => "versions, changes, preview, receipt or operation blockers",
+            "init" =>
+                "path, local_id, mode and created, or a stale registration with forget_args and retry_args",
+            "workspace.forget" =>
+                "path and forgotten, with the previous local_id and binding when removed",
             "login" | "whoami" => "account, connection and role or required personal step",
             "sync" =>
                 "target, adoption and preserved changes. In previews, would_adopt is null until differences are known. Check remote_error before fetching.",

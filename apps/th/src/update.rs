@@ -217,6 +217,7 @@ pub fn schedule(op: &str) {
                 | "update"
                 | "doctor"
                 | "workspace.list"
+                | "workspace.forget"
                 | "status"
                 | "init"
                 | "diff"

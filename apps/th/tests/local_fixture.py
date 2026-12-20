@@ -153,6 +153,8 @@ echo '{"id":23,"full_name":"sample/login","description":"login service","default
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         busy = json.loads(run(CLI, "repo", "list", "--json", code=4, **ro))
         assert busy["code"] == "BUSY"
+        busy = json.loads(run(CLI, "workspace", "forget", root, "--json", code=4))
+        assert busy["code"] == "BUSY"
     assert lock.stat().st_mode & 0o777 == 0o400
     lock.chmod(0o600)
     (repo / "draft").write_text("keep")
@@ -161,6 +163,78 @@ echo '{"id":23,"full_name":"sample/login","description":"login service","default
     th("repo", "remove", "sample/login", cwd=root)
     assert (repo / "draft").read_text() == "keep"
     assert th("repo", "list", cwd=root)["total_items"] == 0
+
+
+def workspace_recovery():
+    # Two identically named roots must stay independent.
+    root = home / "second home/personal"
+    local_id = th("init", root)["local_id"]
+    sibling = th("init", home / "other/personal")
+    forget = ("workspace", "forget", root)
+    guard = (*forget, "--stale", local_id)
+    registry = home / ".config/th/config.json"
+    original = json.loads(registry.read_bytes())
+    assert original["personal"].pop(local_id) == str(root)
+    (root / "AGENTS.md").write_text("staged")
+    run("git", "add", "AGENTS.md", cwd=root)
+    (root / "AGENTS.md").write_text("draft")
+    (root / ".local/team-harness/pending").write_text("keep")
+
+    def contents():
+        return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    before = contents()
+    # A replaced parent must not redirect either operation to a sibling.
+    saved = registry.read_bytes()
+    prior = root.parent.rename(home / "relocated")
+    root.parent.symlink_to(home / "other")
+    th(*forget, code=4)
+    th("init", root, code=4)
+    assert registry.read_bytes() == saved
+    root.parent.unlink()
+    prior.rename(root.parent)
+    th(*guard, code=4)
+    result = th(*forget, cwd=root)
+    assert result["forgotten"] and result["local_id"] == local_id
+    assert not th(*forget)["forgotten"]
+    assert contents() == before and json.loads(registry.read_bytes()) == original
+    assert th("init", root)["local_id"] == local_id
+
+    shutil.rmtree(root)
+    saved = registry.read_bytes()
+    stale = json.loads(run(CLI, "init", root, "--json", code=4))
+    assert stale["code"] == "STALE_REGISTRATION"
+    recovery = stale["data"]
+    assert recovery["mode"] == "personal" and recovery["team"] is None
+    assert recovery["forget_args"] == list(map(str, guard))
+    assert recovery["retry_args"] == ["init", str(root)]
+    th(*forget, "--stale", sibling["local_id"], code=4)
+    assert not root.exists() and registry.read_bytes() == saved
+    ambiguous = json.loads(saved)
+    ambiguous["personal"][sibling["local_id"]] = str(root)
+    registry.write_text(json.dumps(ambiguous))
+    th(*forget, code=4)
+    assert json.loads(registry.read_bytes()) == ambiguous
+    registry.write_bytes(saved)
+    # The target can change between discovery and a guarded retry.
+    root.symlink_to(home / "other/personal")
+    th(*guard, code=4)
+    assert root.is_symlink()
+    root.unlink()
+    root.mkdir()
+    (root / ".keep").touch()
+    th(*guard, code=4)
+    th(*forget, code=4)
+    th("init", root, code=4)
+    assert (root / ".keep").exists() and registry.read_bytes() == saved
+    (root / ".keep").unlink()
+    root.rmdir()
+    assert th(*recovery["forget_args"])["forgotten"] and not root.exists()
+    assert not th(*recovery["forget_args"])["forgotten"]
+    assert th(*recovery["retry_args"])["local_id"] != local_id
+    shutil.rmtree(root)
+    th(*guard, code=4)
+    assert th(*forget)["forgotten"] and json.loads(registry.read_bytes()) == original
 
 
 def install_path(releases):
@@ -332,4 +406,5 @@ with tempfile.TemporaryDirectory() as tmp:
     base = {"PATH": f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(home),
             "GIT_CONFIG_NOSYSTEM": "1", "LANG": "C"}
     local()
+    workspace_recovery()
     distribution()
