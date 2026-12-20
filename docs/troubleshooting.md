@@ -57,7 +57,7 @@ For `TEAM_RATE_LIMITED`, respect `retry_after` in seconds when supplied. If capa
 
 ## An interrupted publication
 
-1. Run `th status --json` in the original workspace. Look for the saved request and preview IDs. Preserve `.git/th/` and any legacy `.local/team-harness/` still awaiting migration.
+1. Run `th status --json` in the original workspace. Look for the saved request and preview IDs. Preserve `.git/th/` and the matching registration under `~/.th/workspaces/`.
 2. Inspect the exact selection with `th status --preview <id> --json`. Check the official result with `th status --request <id> --json` using the original member account. Lookup sends request metadata and follows the official history.
 3. If confirmed, verify the commit and run `th sync` when local alignment remains pending. A teammate may already have published a newer version. If still pending, preserve the original request. Check again before any retry. Only retry a still-authorized, unchanged preview with the original confirmation ID.
 4. If another publication took the same base, review incoming changes and synchronize. Prepare and approve a new preview against the adopted version.
@@ -75,7 +75,7 @@ Use `git status`, `th diff` and `th diff --incoming` to locate overlapping edits
 
 ## Storage and cleanup
 
-Inspect `th workspace list --json` and `th doctor --json`. On upgrade, keep `~/.config/th/config.json` and each `.local/team-harness/` until the corresponding migration is complete. For conflicting layouts, preserve both sides and stop using the older client. The checkout migration needs a same-filesystem rename into `.git/th/`. After a successful migration, the client can recover without the workspace's `.local/`. That directory may still contain your own files.
+Inspect `th workspace list --json` and `th doctor --json`. The CLI reads connections from `~/.th/config.json`, registrations from `~/.th/workspaces/index.json` and recovery records from each checkout's `.git/th/`. It does not import older layouts. If a registration is blocked or a directory lacks its binding, preserve the original files and recover the matching records before retrying. A workspace's `.local/` belongs to the user.
 
 Run `th cleanup --dry-run --json` to inspect candidates, reasons and protected items. Use `th cleanup --json` to recheck and remove eligible items. Add `--workspace <root>` to restrict the scope to one registered checkout and its logs. The global command also checks abandoned installer downloads and superseded managed versions. Current, pending, in-use and rollback versions are protected. Unverified copies are left for inspection.
 

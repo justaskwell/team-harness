@@ -107,11 +107,6 @@ impl Team<'_> {
         let mut notices = Vec::new();
         for mut record in self.requests()? {
             if record.pending() {
-                if self.state != self.root.join(crate::workspace::STATE) {
-                    notices
-                        .push(json!({"request_id":record.request_id,"code":"MIGRATION_REQUIRED"}));
-                    continue;
-                }
                 match self.recover(&mut record) {
                     Ok(()) => {}
                     Err(e) => notices.push(json!({"request_id":record.request_id,"code":e.code})),

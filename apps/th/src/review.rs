@@ -85,7 +85,7 @@ impl Store {
         let root = w.root.join(workspace::STATE);
         let path = root.join("reviews");
         directory(&path, create)?;
-        let id = w.binding["local_id"].as_str().ok_or_else(invalid)?;
+        let id = w.binding.local_id.as_str();
         Ok(Self {
             path,
             scope: format!("checkout:{id}"),

@@ -50,26 +50,22 @@ fn pending(id: &str, op: &str) -> Error {
 // destination before the first authenticated request. The service independently
 // checks the current session and role on every request, including after revocation.
 pub fn session(connection: &Value) -> Result<String> {
-    static VERIFIED: std::sync::OnceLock<(Value, String)> = std::sync::OnceLock::new();
-    if let Some((original, token)) = VERIFIED.get() {
-        return if original == connection {
-            Ok(token.clone())
-        } else {
-            Err(invalid())
-        };
-    }
     if Target::pinned(connection)?.local {
         return credentials::read(connection);
     }
-    let account = Account::load(connection)?;
-    let _ = VERIFIED.set((connection.clone(), account.token.clone()));
-    Ok(account.token)
+    Ok(Account::load(connection)?.token)
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Membership {
+    role: String,
+    version: u64,
 }
 
 struct Account {
     api: Api,
     token: String,
-    workspace: Value,
+    workspace: Membership,
 }
 
 impl Account {
@@ -79,7 +75,7 @@ impl Account {
         if c["account_id"] != api.account(&token)? {
             return Err(invalid());
         }
-        let workspace = api.membership(&token)?;
+        let workspace = serde_json::from_value(api.membership(&token)?)?;
         Ok(Self {
             api,
             token,
@@ -94,7 +90,7 @@ fn summary(c: &Value, workspace: &Value) -> Value {
 }
 
 pub fn verified(connection: &Value) -> Result<Value> {
-    Account::load(connection).map(|a|summary(connection,&a.workspace)).map_err(|mut e|{
+    Account::load(connection).map(|a|summary(connection,&json!(a.workspace))).map_err(|mut e|{
         if e.code=="IDENTITY_UNAVAILABLE" {
             e.data=json!({"verified":false, "cached":{"team":connection["alias"],"account_id":connection["account_id"],"role":connection["role"]}});
         }
@@ -120,7 +116,6 @@ pub fn run(
 }
 
 fn logout(c: &Value) -> Result<Value> {
-    crate::workspace::ensure_user()?;
     let token = match credentials::read(c) {
         Err(e) if e.code == "LOGIN_REQUIRED" => {
             return Ok(json!({"signed_out":true,"remote_confirmed":null}));
@@ -160,7 +155,7 @@ fn login(m: &ArgMatches, interactive: bool) -> Result<Value> {
         }
     };
     let target = if raw.is_empty() {
-        Target::pinned(&crate::connection(None)?)?
+        Target::pinned(&crate::connection(None)?.record)?
     } else {
         Target::parse(&raw)?
     };
@@ -188,7 +183,7 @@ fn login(m: &ArgMatches, interactive: bool) -> Result<Value> {
                 "Choose an account with th whoami --team.",
             ));
         }
-        return verified(&crate::connection(Some(alias))?);
+        return verified(&crate::connection(Some(alias))?.record);
     }
     login::confirm(&format!(
         "Sign in to {} (Space {}, Workspace {}, application {})?",

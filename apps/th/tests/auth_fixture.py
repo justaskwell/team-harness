@@ -320,6 +320,32 @@ def recover_team(member):
     assert member.work("whoami")["connection_id"] == final["connection_id"]
 
 
+def two_accounts(base, root):
+    profile = Member("both", base, root)
+    first = None
+    for user, role in zip(USERS, ("owner", "viewer")):
+        profile.env["TH_TEST_SESSION"] = session(user)
+        profile.login(profile.team)
+        teams = json.loads((profile.home / ".th/config.json").read_text())["teams"]
+        alias, = [k for k, v in teams.items() if v["account_id"] == user]
+        profile.run("init", user, "--team", alias)
+        who = profile.run("--workspace", user, "whoami")
+        assert (who["account_id"], who["role"]) == (user, role)
+        if first is None:
+            first = who
+    assert first["connection_id"] != who["connection_id"]
+    assert profile.run("whoami", code=2)["code"] == "TEAM_REQUIRED"
+    assert profile.run("--workspace", "alex", "whoami", "--team", alias, code=4)["code"] == "TEAM_MISMATCH"
+    assert profile.run("--workspace", "alex", "whoami", code=1)["code"] == "INVALID_IDENTITY_DATA"
+    offline = profile.home / "unmounted"
+    (profile.home / "alex").rename(offline)
+    assert any(item["storage"] == "unavailable" for item in profile.run("workspace", "list")["items"])
+    assert profile.run("--workspace", "blair", "whoami") == who
+    offline.rename(profile.home / "alex")
+    profile.env["TH_TEST_SESSION"] = session("alex")
+    assert profile.run("--workspace", "alex", "whoami") == first
+
+
 def scenario(root, st, base):
     st.git = GitFixture(root)
     a, b = [Member(name, base, root) for name in USERS]
@@ -421,6 +447,7 @@ def scenario(root, st, base):
     st.drop = "accept"
     b.login(link, "y", paste="\x1b[200~"+link+"\x1b[201~")
     assert b.run("whoami")["role"] == "viewer"
+    two_accounts(base, root)
     b.run("member", "role", "alex", "viewer", code=3)
     a.run("member", "role", "same", "editor", code=2)
     a.run("member", "role", "alex", "editor", code=3)

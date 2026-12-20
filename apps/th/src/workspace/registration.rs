@@ -1,69 +1,49 @@
 //! A registration belongs to the local path index. Its removal never deletes
 //! a checkout, its operation records, a connection or a session.
 use super::{
-    ArgMatches, Error, File, LEGACY, MetadataExt, Path, PathBuf, Result, STATE, Value, Workspace,
-    config, conflict, exclusive, fs, json, modify_config, operation_lock, owned, read_binding,
-    registrations, registry, registry_matches, state,
+    ArgMatches, Error, File, MetadataExt, Path, PathBuf, Result, Value, Workspace, config,
+    conflict, exclusive, fs, json, modify_config, operation_lock, owned, read_binding,
+    registrations, registry_matches,
 };
+use super::{Registration, TeamConnection};
 use crate::page;
 use std::path;
 
 pub fn list(m: &ArgMatches) -> Result<Value> {
-    let mut result = page(m, storage_rows()?)?;
-    result["user_migration_pending"] = json!(registry::legacy_path()?.try_exists()?);
-    Ok(result)
+    page(m, storage_rows()?)
 }
 
-fn storage_status(row: &Value) -> &'static str {
-    let path = Path::new(row["path"].as_str().unwrap_or_default());
+fn storage_status(row: &Registration) -> &'static str {
+    let path = &row.path;
     if !path.exists() && !path.is_symlink() {
         return "unavailable";
     }
     if !read_binding(path).is_ok_and(|b| registry_matches(row, path, &b)) {
         return "blocked";
     }
-    if state(path) == path.join(LEGACY) {
-        "migration_pending"
-    } else {
-        "current"
-    }
+    "current"
 }
 
 fn storage_rows() -> Result<Vec<Value>> {
-    let mut rows = registrations(&config()?);
-    for row in &mut rows {
-        let status = storage_status(row);
+    let mut rows = vec![];
+    for registration in registrations(&config()?)? {
+        let status = storage_status(&registration);
+        let mut row = json!(registration);
         row["storage"] = json!(status);
-        row["legacy_state_required"] = match status {
-            "migration_pending" => json!(true),
-            "current" => json!(false),
-            _ => Value::Null,
-        };
+        rows.push(row);
     }
     Ok(rows)
 }
 
-pub fn diagnostics(w: Option<&Workspace>) -> Result<Value> {
-    let rows = storage_rows()?;
-    Ok(json!({
-        "user_migration_pending": registry::legacy_path()?.try_exists()?,
-        "workspace_migration_pending": w.is_some_and(|w| state(&w.root)==w.root.join(LEGACY)),
-        "registrations":rows
-    }))
+pub fn diagnostics() -> Result<Value> {
+    Ok(json!({"registrations":storage_rows()?}))
 }
 
-/// A callback cannot migrate, infer a path from cwd or re-register a missing checkout.
+/// A callback cannot infer a path from cwd or re-register a missing checkout.
 pub fn by_id(id: &str) -> Result<Workspace> {
-    if registry::legacy_path()?.try_exists()? {
-        return Err(Error::new(
-            4,
-            "MIGRATION_REQUIRED",
-            "Migrate the user configuration before scheduling",
-        ));
-    }
-    let row = registrations(&config()?)
+    let row = registrations(&config()?)?
         .into_iter()
-        .find(|row| row["local_id"] == id)
+        .find(|row| row.local_id == id)
         .ok_or_else(|| {
             Error::new(
                 4,
@@ -71,7 +51,7 @@ pub fn by_id(id: &str) -> Result<Workspace> {
                 "No registration for this local ID",
             )
         })?;
-    let root = PathBuf::from(row["path"].as_str().ok_or_else(conflict)?);
+    let root = row.path.clone();
     if !root.try_exists()? {
         return Err(Error::new(
             4,
@@ -82,13 +62,6 @@ pub fn by_id(id: &str) -> Result<Workspace> {
     let binding = read_binding(&root).map_err(|_| conflict())?;
     if !registry_matches(&row, &root, &binding) {
         return Err(conflict());
-    }
-    if state(&root) != root.join(STATE) {
-        return Err(Error::new(
-            4,
-            "MIGRATION_REQUIRED",
-            "Migrate this workspace before scheduling",
-        ));
     }
     Ok(Workspace { root, binding })
 }
@@ -113,7 +86,7 @@ pub(super) fn resolve(m: &ArgMatches) -> Result<PathBuf> {
         root.push(target.strip_prefix(base).map_err(|_| conflict())?);
     }
     if root != target {
-        check_redirect(&target, &root, &registrations(&config()?))?;
+        check_redirect(&target, &root, &registrations(&config()?)?)?;
     }
     if root.to_str().is_none() {
         return Err(conflict());
@@ -121,7 +94,7 @@ pub(super) fn resolve(m: &ArgMatches) -> Result<PathBuf> {
     Ok(root)
 }
 
-pub(super) fn check_redirect(target: &Path, root: &Path, rows: &[Value]) -> Result<()> {
+pub(super) fn check_redirect(target: &Path, root: &Path, rows: &[Registration]) -> Result<()> {
     // A replaced parent link can redirect a previously registered name to
     // another checkout. Check the name before each link is followed, while
     // still accepting harmless aliases of the system temporary directory.
@@ -132,7 +105,7 @@ pub(super) fn check_redirect(target: &Path, root: &Path, rows: &[Value]) -> Resu
                 .canonicalize()?
                 .join(target.strip_prefix(parent).map_err(|_| conflict())?);
             let name = raw.to_str().ok_or_else(conflict)?;
-            if raw != root && rows.iter().any(|row| row["path"] == name) {
+            if raw != root && rows.iter().any(|row| row.path == Path::new(name)) {
                 return Err(conflict());
             }
         }
@@ -150,19 +123,17 @@ pub(super) fn check_directory(root: &Path, guard: &File) -> Result<()> {
 }
 
 // Require an unambiguous path and local identity, even across connections.
-pub(super) fn entry(c: &Value, root: &Path) -> Result<Option<Value>> {
-    let rows = registrations(c);
-    let path = json!(root);
-    let Some(row) = rows.iter().find(|r| r["path"] == path) else {
+pub(super) fn entry(c: &Value, root: &Path) -> Result<Option<Registration>> {
+    let rows = registrations(c)?;
+
+    let Some(row) = rows.iter().find(|r| r.path == root) else {
         return Ok(None);
     };
     if rows
         .iter()
-        .filter(|r| r["path"] == path || r["local_id"] == row["local_id"])
+        .filter(|r| r.path == root || r.local_id == row.local_id)
         .count()
         != 1
-        || row["local_id"].as_str().is_none_or(str::is_empty)
-        || (row["mode"] == "team" && row["connection_id"].as_str().is_none_or(str::is_empty))
     {
         return Err(conflict());
     }
@@ -171,27 +142,27 @@ pub(super) fn entry(c: &Value, root: &Path) -> Result<Option<Value>> {
 
 // Called under the registry lock. Use the full snapshot so a different
 // connection or a new registration can never be removed by an old prompt.
-pub(super) fn remove(c: &mut Value, root: &Path, row: &Value) -> Result<()> {
+pub(super) fn remove(c: &mut Value, root: &Path, row: &Registration) -> Result<()> {
     if entry(c, root)?.as_ref() != Some(row) {
         return Err(conflict());
     }
-    let list = match row["team"].as_str() {
+    let list = match row.team.as_deref() {
         Some(team) => &mut c["teams"][team]["workspaces"],
         None => &mut c["personal"],
     };
     list.as_object_mut()
         .ok_or_else(conflict)?
-        .remove(row["local_id"].as_str().ok_or_else(conflict)?);
+        .remove(&row.local_id);
     Ok(())
 }
 
 pub fn forget(m: &ArgMatches) -> Result<Value> {
     let root = resolve(m)?;
     let stale = m.get_one::<String>("stale");
-    let Some(mut row) = entry(&config()?, &root)? else {
+    let Some(row) = entry(&config()?, &root)? else {
         return Ok(json!({"path":root,"forgotten":false}));
     };
-    if stale.is_some_and(|id| row["local_id"] != id.as_str()) {
+    if stale.is_some_and(|id| row.local_id != id.as_str()) {
         return Err(conflict());
     }
     modify_config(|c| {
@@ -200,7 +171,7 @@ pub fn forget(m: &ArgMatches) -> Result<Value> {
         }
         remove(c, &root, &row)?;
         if !root.try_exists()? {
-            crate::schedule::retire(row["local_id"].as_str().ok_or_else(conflict)?)?;
+            crate::schedule::retire(&row.local_id)?;
             return Ok((None, None));
         }
         owned(&root)?;
@@ -219,40 +190,41 @@ pub fn forget(m: &ArgMatches) -> Result<Value> {
         } else {
             None
         };
-        crate::schedule::retire(row["local_id"].as_str().ok_or_else(conflict)?)?;
+        crate::schedule::retire(&row.local_id)?;
         // Keep both guards until the atomic registry write has completed.
         Ok((Some(directory), operation))
     })?;
+    let mut row = json!(row);
     row["forgotten"] = json!(true);
     Ok(row)
 }
 
 pub(super) fn recovery(
     root: &Path,
-    selected: Option<&Value>,
+    selected: Option<&TeamConnection>,
     interactive: bool,
-) -> Result<Option<Value>> {
-    let Some(mut row) = entry(&config()?, root)? else {
+) -> Result<Option<Registration>> {
+    let Some(row) = entry(&config()?, root)? else {
         return Ok(None);
     };
     let mut retry = vec![json!("init"), json!(root)];
-    if !row["team"].is_null() {
-        retry.extend([json!("--team"), row["team"].clone()]);
+    if let Some(team) = &row.team {
+        retry.extend([json!("--team"), json!(team)]);
     }
-    if selected.map(|team| &team["connection_id"])
-        != row.get("connection_id").filter(|id| !id.is_null())
-    {
-        row["retry_args"] = json!(retry);
-        return Err(Error::new(4, "WORKSPACE_CONFLICT", "The requested workspace differs from the old registration. Check the original target with th workspace list.").data(row));
+    if selected.map(|team| &team.connection_id) != row.connection_id.as_ref() {
+        let mut data = json!(row);
+        data["retry_args"] = json!(retry);
+        return Err(Error::new(4,"WORKSPACE_CONFLICT","The requested workspace differs from the old registration. Check the original target with th workspace list.").data(data));
     }
     if !interactive {
-        row["next_action"] = json!("workspace.forget");
-        row["forget_args"] = json!(["workspace", "forget", root, "--stale", row["local_id"]]);
-        row["retry_args"] = json!(retry);
-        return Err(Error::new(4, "STALE_REGISTRATION", "This registered directory is missing or empty. To start over, forget this stale registration and retry init.").data(row));
+        let mut data = json!(row);
+        data["next_action"] = json!("workspace.forget");
+        data["forget_args"] = json!(["workspace", "forget", root, "--stale", row.local_id]);
+        data["retry_args"] = json!(retry);
+        return Err(Error::new(4, "STALE_REGISTRATION", "This registered directory is missing or empty. To start over, forget this stale registration and retry init.").data(data));
     }
-    let directory = &row["path"];
-    let scope = row["team"].as_str().unwrap_or("personal");
+    let directory = json!(row.path);
+    let scope = row.team.as_deref().unwrap_or("personal");
     let answer = crate::runtime::prompt(&format!(
         "The registered directory {directory} is empty or missing. Forget the local registration for {scope:?} and initialize again? [y/N]"
     ))?;

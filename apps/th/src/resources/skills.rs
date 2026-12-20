@@ -229,7 +229,7 @@ pub fn inspect(op: &str, m: &ArgMatches, w: Option<&Workspace>) -> Result<Value>
             });
             let mut info = json!({"cli_version":crate::cli::VERSION,"executable":env::current_exe()?,"managed":crate::update::managed(),
  "git":git(&env::current_dir()?,&["--version"]).ok().map(|v|v.trim().to_owned()),"instructions":instructions,"workspace":w.map(|ws|&ws.root),
- "mode":w.map(|ws|&ws.binding["mode"]),"connections":workspace::config()?["teams"].as_object().map_or(0,serde_json::Map::len),
+ "mode":w.map(|ws|&ws.binding.mode),"connections":workspace::config()?["teams"].as_object().map_or(0,serde_json::Map::len),
  "official_skill":rows.iter().filter(|r|r["name"]=="th").map(|v|json!({"source":v["source"],"managed":tools.join("current/skills/th").canonicalize().is_ok_and(|d|json!(d)==v["source"])})).collect::<Vec<_>>(),
  "skill_summary":summary,"skills":rows,"warnings":warnings});
             if let Some(name) = m.get_one::<String>("repo") {

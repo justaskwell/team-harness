@@ -46,7 +46,7 @@ fn projection(item: &Value, invitations: bool) -> Result<Value> {
 // Read Cell's versioned, zero-based pages. Keep upstream credentials and
 // account profiles out of the CLI's cursor, projections and diagnostics.
 fn rows(a: &Account, invitations: bool) -> Result<Vec<Value>> {
-    rows_at(a, invitations, &a.workspace["version"])
+    rows_at(a, invitations, &json!(a.workspace.version))
 }
 
 fn rows_at(a: &Account, invitations: bool, version: &Value) -> Result<Vec<Value>> {
@@ -121,7 +121,7 @@ fn target<'a>(items: &'a [Value], query: &str) -> Result<&'a Value> {
 
 fn effect(op: &str, c: &Value, a: &Account, query: &str) -> Result<Value> {
     let subject = match op {
-        "member.leave" => json!({"account_id":field(c,"account_id")?,"role":a.workspace["role"]}),
+        "member.leave" => json!({"account_id":field(c,"account_id")?,"role":a.workspace.role}),
         "member.revoke" => rows(a, true)?
             .into_iter()
             .find(|v| v["id"] == query && v["status"] == "pending")
@@ -151,7 +151,7 @@ fn effect(op: &str, c: &Value, a: &Account, query: &str) -> Result<Value> {
         },
     )?;
     Ok(
-        json!({"operation":op,"target":target,"subject":subject,"role":a.workspace["role"],"version":a.workspace["version"],
+        json!({"operation":op,"target":target,"subject":subject,"role":a.workspace.role,"version":a.workspace.version,
         "connection_id":c["connection_id"],"account_id":c["account_id"],"server":c["server"],"workspace_id":c["workspace_id"],
         "space":c["space"],"binding_id":c["binding_id"],"application_id":c["application_id"]}),
     )
@@ -195,11 +195,11 @@ fn reviewed(op: &str, m: &ArgMatches, c: &Value, a: &Account, interactive: bool)
         m.get_one::<String>("team")
             .map_or(connection, String::as_str),
     ))?;
-    if selected["connection_id"] != connection {
+    if selected.connection_id != connection {
         return Err(conflict());
     }
-    let current = Account::load(&selected)?;
-    if effect(op, &selected, &current, subject)? != review.data {
+    let current = Account::load(&selected.record)?;
+    if effect(op, &selected.record, &current, subject)? != review.data {
         return Err(conflict());
     }
     let pending = store.submit(op, &id)?;
@@ -223,7 +223,7 @@ pub(super) fn run(
     a: &Account,
     interactive: bool,
 ) -> Result<Value> {
-    let owner = a.workspace["role"] == "owner";
+    let owner = a.workspace.role == "owner";
     if op == "member.list" {
         return crate::page(m, rows(a, false)?);
     }
@@ -267,7 +267,7 @@ pub(super) fn run(
 
 fn change(a: &Account, action: &str, target: &str, role: Option<&str>, id: &str) -> Result<Value> {
     let mut body = json!({"action":action,"operation_id":id,"workspace_id":a.api.workspace,
-        "expected_version":a.workspace["version"]});
+        "expected_version":a.workspace.version});
     match action {
         "revoke" => body["invite_id"] = json!(target),
         "change" | "remove" => {
@@ -343,7 +343,7 @@ fn invite(a: &Account, c: &Value, role: &str, interactive: bool) -> Result<Value
         if open.iter().any(|item| !known.contains(item)) {
             return Err(pending(old, "invite"));
         }
-        if previous["version"] == a.workspace["version"] {
+        if previous["version"] == a.workspace.version {
             if previous["role"] != role {
                 return Err(pending(old, "invite"));
             }
@@ -351,12 +351,12 @@ fn invite(a: &Account, c: &Value, role: &str, interactive: bool) -> Result<Value
         }
     }
     let record =
-        json!({"operation_id":id,"existing":open,"version":a.workspace["version"],"role":role});
+        json!({"operation_id":id,"existing":open,"version":a.workspace.version,"role":role});
     mark(c, previous, &record)?;
     let result = a.api.team(
         &a.token,
         &json!({"action":"invite","operation_id":id,
-        "workspace_id":a.api.workspace,"expected_version":a.workspace["version"],"role":role}),
+        "workspace_id":a.api.workspace,"expected_version":a.workspace.version,"role":role}),
     );
     let reply = match result {
         Ok(v) => v,

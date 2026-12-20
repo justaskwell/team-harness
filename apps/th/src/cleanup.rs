@@ -99,10 +99,6 @@ impl Report {
     }
     fn checkout(&mut self, w: &Workspace) -> Result<()> {
         let state = workspace::state(&w.root);
-        if state != w.root.join(workspace::STATE) {
-            self.protect(&w.root, "migration_pending");
-            return Ok(());
-        }
         let _guard = if self.dry_run {
             w.read_locked()?
         } else {
@@ -111,7 +107,7 @@ impl Report {
         if state.join("reviews").try_exists()? || state.join("reviews").is_symlink() {
             self.reviews(&crate::review::Store::checkout(w, false)?)?;
         }
-        if w.binding["mode"] == "team" {
+        if w.binding.mode == "team" {
             for entry in fs::read_dir(&state)? {
                 let file = entry?;
                 let name = file.file_name();
@@ -178,18 +174,14 @@ pub fn run(explicit: Option<&str>, dry_run: bool) -> Result<Value> {
             "Select a registered workspace",
         ));
     }
-    let only = selected
-        .as_ref()
-        .and_then(|w| w.binding["local_id"].as_str());
+    let only = selected.as_ref().map(|w| w.binding.local_id.as_str());
     let config = workspace::config()?;
-    for row in workspace::registrations(&config) {
-        let Some(id) = row["local_id"].as_str() else {
-            continue;
-        };
+    for row in workspace::registrations(&config)? {
+        let id = row.local_id.as_str();
         if only.is_some_and(|v| v != id) {
             continue;
         }
-        let path = Path::new(row["path"].as_str().unwrap_or_default());
+        let path = &row.path;
         if let Err(e) = workspace::by_id(id).and_then(|w| report.checkout(&w)) {
             report.protect(path, &e.code);
         }

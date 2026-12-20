@@ -1,32 +1,19 @@
 //! Keep connections and checkout registrations in separate documents.
-//! Legacy commands still use one logical map. Each ordinary mutation affects
+//! Commands use one logical map. Each ordinary mutation affects
 //! one document, and each file is committed by a same-directory rename.
 use super::{
-    Error, File, Path, PathBuf, Result, Value, conflict, fs, home, json, lock, owned,
-    registrations, write,
+    Error, File, Path, Result, Value, conflict, fs, home, json, lock, owned, registrations, write,
 };
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
 const INDEX: &str = "workspaces/index.json";
 const CONFIG: &str = "config.json";
 
-pub(super) fn legacy_path() -> Result<PathBuf> {
-    Ok(home()?.join(".config/th/config.json"))
-}
-
-fn invalid() -> Error {
+pub(super) fn invalid() -> Error {
     Error::new(
         4,
         "BAD_CONFIG",
         "Check the user configuration and workspace index. Preserve both files.",
-    )
-}
-
-fn divergent() -> Error {
-    Error::new(
-        4,
-        "MIGRATION_CONFLICT",
-        "The old and new local records disagree. Keep both copies and resolve the conflicting change.",
     )
 }
 
@@ -63,7 +50,6 @@ fn read(path: &Path) -> Result<Option<Value>> {
     Ok(Some(v))
 }
 
-#[derive(PartialEq)]
 struct Registry {
     settings: Value,
     index: Value,
@@ -72,14 +58,14 @@ struct Registry {
 impl Registry {
     fn split(mut settings: Value) -> Result<Self> {
         let mut index = json!({});
-        for row in registrations(&settings) {
-            let id = row["local_id"].as_str().ok_or_else(invalid)?;
+        for row in registrations(&settings)? {
+            let id = &row.local_id;
             if index.get(id).is_some() {
                 return Err(conflict());
             }
-            let mut item = json!({"mode":row["mode"], "path":row["path"]});
-            if row["mode"] == "team" {
-                item["connection_id"] = row["connection_id"].clone();
+            let mut item = json!({"mode":row.mode, "path":row.path});
+            if row.mode == "team" {
+                item["connection_id"] = json!(row.connection_id);
             }
             index[id] = item;
         }
@@ -113,90 +99,70 @@ impl Registry {
     fn join(&self) -> Result<Value> {
         let mut c = self.settings.clone();
         if c.get("personal").is_some() {
-            return Err(divergent());
+            return Err(invalid());
         }
         c["personal"] = json!({});
         let mut aliases = std::collections::HashMap::new();
         for (alias, team) in c["teams"].as_object_mut().ok_or_else(invalid)? {
-            let id = team["connection_id"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .ok_or_else(invalid)?;
-            if aliases.insert(id.to_owned(), alias.clone()).is_some()
+            let connection = super::TeamConnection::decode(team.clone())?;
+            if alias.is_empty()
+                || alias.chars().any(char::is_control)
+                || aliases
+                    .insert(connection.connection_id, alias.clone())
+                    .is_some()
                 || team.get("workspaces").is_some()
             {
-                return Err(divergent());
+                return Err(invalid());
             }
             team["workspaces"] = json!({});
         }
         let mut paths = std::collections::HashSet::new();
         for (id, item) in self.index.as_object().ok_or_else(invalid)? {
-            let path = item["path"].as_str().ok_or_else(invalid)?;
-            if !super::valid_id(id) || !Path::new(path).is_absolute() || !paths.insert(path) {
+            let row: super::model::IndexEntry =
+                serde_json::from_value(item.clone()).map_err(|_| invalid())?;
+            let path = row.path;
+            if !super::valid_id(id)
+                || !path.is_absolute()
+                || path
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+                || !paths.insert(path.clone())
+            {
                 return Err(conflict());
             }
-            match (item["mode"].as_str(), item.get("connection_id")) {
-                (Some("personal"), None) => c["personal"][id] = json!(path),
-                (Some("team"), Some(connection)) => {
-                    let alias = aliases
-                        .get(connection.as_str().ok_or_else(invalid)?)
-                        .ok_or_else(conflict)?;
-                    c["teams"][alias]["workspaces"][id] = json!(path);
-                }
-                _ => return Err(invalid()),
+            if !super::model::valid_mode(&row.mode, row.connection_id.as_deref())
+                || item.get("connection_id").is_some() != row.connection_id.is_some()
+            {
+                return Err(invalid());
+            }
+            if let Some(connection) = row.connection_id {
+                let alias = aliases.get(&connection).ok_or_else(conflict)?;
+                c["teams"][alias]["workspaces"][id] = json!(path);
+            } else {
+                c["personal"][id] = json!(path);
             }
         }
         Ok(c)
     }
 
-    // Old settings remain authoritative until both new files match exactly.
-    // A crash after the first rename leaves a valid, resumable subset.
-    fn load(dir: &Path, old: &Path, migrate: bool) -> Result<Self> {
-        // Read the source first. A reader racing its retirement can never
-        // mistake an import in progress for a brand new, empty installation.
-        let source = read(old)?;
+    fn load(dir: &Path, create: bool) -> Result<Self> {
         let settings = read(&dir.join(CONFIG))?;
         let index = read(&dir.join(INDEX))?;
-        if let Some(data) = source {
-            let legacy = Self::split(data)?;
-            if settings.as_ref().is_some_and(|s| s != &legacy.settings)
-                || index.as_ref().is_some_and(|i| i != &legacy.index)
-            {
-                return Err(divergent());
-            }
-            if migrate {
-                if settings.is_none() {
-                    store(&dir.join(CONFIG), &legacy.settings)?;
-                }
-                if index.is_none() {
-                    store(&dir.join(INDEX), &legacy.index)?;
-                }
-                if read(&dir.join(CONFIG))?.as_ref() != Some(&legacy.settings)
-                    || read(&dir.join(INDEX))?.as_ref() != Some(&legacy.index)
-                    || Self::split(read(old)?.ok_or_else(divergent)?)? != legacy
-                {
-                    return Err(divergent());
-                }
-                fs::remove_file(old)?;
-                File::open(old.parent().ok_or_else(invalid)?)?.sync_all()?;
-            }
-            return Ok(legacy);
-        }
         if settings.is_none() && index.is_some() {
             return Err(invalid());
         }
-        let empty = Self {
+        let registry = Self {
             settings: settings.unwrap_or_else(|| json!({"teams":{}})),
             index: index.unwrap_or_else(|| json!({})),
         };
-        if migrate {
-            for (path, value) in [(CONFIG, &empty.settings), (INDEX, &empty.index)] {
+        if create {
+            for (path, value) in [(CONFIG, &registry.settings), (INDEX, &registry.index)] {
                 if !dir.join(path).try_exists()? {
                     store(&dir.join(path), value)?;
                 }
             }
         }
-        Ok(empty)
+        Ok(registry)
     }
 }
 
@@ -208,18 +174,7 @@ pub fn config() -> Result<Value> {
     let dir = home()?.join(".th");
     directory(&dir, false)?;
     directory(&dir.join("workspaces"), false)?;
-    let old = legacy_path()?;
-    if old.try_exists()? {
-        directory(old.parent().ok_or_else(invalid)?, false)?;
-    }
-    Registry::load(&dir, &old, false)?.join()
-}
-
-pub fn ensure_user() -> Result<()> {
-    if legacy_path()?.try_exists()? {
-        modify_config(|_| Ok(()))?;
-    }
-    Ok(())
+    Registry::load(&dir, false)?.join()
 }
 
 pub fn modify_config<T>(f: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
@@ -227,15 +182,7 @@ pub fn modify_config<T>(f: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
     directory(&dir, true)?;
     let _guard = lock(&dir.join("registry.lock"))?;
     directory(&dir.join("workspaces"), true)?;
-    let old = legacy_path()?;
-    let _legacy_guard = if old.try_exists()? {
-        let parent = old.parent().ok_or_else(invalid)?;
-        directory(parent, false)?;
-        Some(lock(&parent.join("registry.lock"))?)
-    } else {
-        None
-    };
-    let before = Registry::load(&dir, &old, true)?;
+    let before = Registry::load(&dir, true)?;
     let mut c = before.join()?;
     let result = f(&mut c)?;
     let after = Registry::split(c)?;

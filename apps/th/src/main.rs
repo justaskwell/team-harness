@@ -50,7 +50,7 @@ fn execute(m: &ArgMatches) -> Result<Value> {
     let found = workspace::find(explicit)?;
     if op == "doctor" {
         let mut data = resources::inspect(op, m, found.as_ref())?;
-        data["storage"] = workspace::diagnostics(found.as_ref())?;
+        data["storage"] = workspace::diagnostics()?;
         data["schedules"] = schedule::diagnostics(found.as_ref())?;
         return Ok(data);
     }
@@ -65,10 +65,9 @@ fn execute(m: &ArgMatches) -> Result<Value> {
     if op.starts_with("member.") || matches!(op, "logout" | "whoami") {
         let selector = m.get_one::<String>("team").map(String::as_str);
         let current = match &found {
-            Some(w) if w.binding["mode"] == "team" => {
+            Some(w) if w.binding.mode == "team" => {
                 let bound = w.team()?;
-                if selector.is_some()
-                    && connection(selector)?["connection_id"] != bound["connection_id"]
+                if selector.is_some() && connection(selector)?.connection_id != bound.connection_id
                 {
                     return Err(Error::new(
                         4,
@@ -86,7 +85,7 @@ fn execute(m: &ArgMatches) -> Result<Value> {
             }
             _ => connection(selector)?,
         };
-        return identity::run(op, m, Some(&current), interactive);
+        return identity::run(op, m, Some(&current.record), interactive);
     }
     let w = found.ok_or_else(|| {
         Error::input(
@@ -117,20 +116,20 @@ fn workspace_op(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> R
     if op.starts_with("repo.") {
         return resources::repo(op, m, &w.root);
     }
-    let mut result = if w.binding["mode"] == "personal" {
+    let mut result = if w.binding.mode == "personal" {
         resources::personal(op, m, &w.root)?
     } else {
         team::run(op, m, &w.root, &w.team()?, interactive)?
     };
     if result.is_object() {
-        if w.binding["mode"] == "team"
+        if w.binding.mode == "team"
             && matches!(op, "status" | "diff")
             && result.get("items").is_some()
         {
             result["scope"] = json!("shared_paths");
         }
         result["workspace"] = json!(w.root);
-        result["local_id"] = w.binding["local_id"].clone();
+        result["local_id"] = json!(w.binding.local_id);
     }
     Ok(result)
 }
@@ -172,7 +171,7 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
             Some(w) => w.team(),
             None => connection(None),
         };
-        match bound.and_then(|t| identity::verified(&t)) {
+        match bound.and_then(|t| identity::verified(&t.record)) {
             Ok(v) => {
                 let role = v["role"].as_str().unwrap_or_default().to_ascii_lowercase();
                 if v["verified"] != true || role.is_empty() {
@@ -195,7 +194,7 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
     }
     if id == "publish"
         && let Some(w) = w
-        && w.binding["mode"] == "team"
+        && w.binding.mode == "team"
     {
         match team::publication_blockers(w) {
             Ok(pending) => {

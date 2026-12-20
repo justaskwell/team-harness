@@ -36,7 +36,7 @@ pub(super) struct Item {
 #[derive(Serialize, Deserialize)]
 pub(super) struct Preview {
     format: u8,
-    binding: Value,
+    binding: super::OperationBinding,
     pub branch: String,
     pub base: String,
     pub head: String,
@@ -50,7 +50,7 @@ pub(super) struct Preview {
 #[derive(Serialize, Deserialize)]
 pub(super) struct Submission {
     format: u8,
-    binding: Value,
+    binding: super::OperationBinding,
     pub preview_id: String,
     pub request_id: String,
     pub base: String,
@@ -117,8 +117,8 @@ impl Preview {
         }
         Ok(json!({
             "mode":"review","review_id":self.id()?,"confirm_command":["th","--workspace",team.root,"publish","--confirm",self.id()?,"--json"],"message": self.message,
-            "team": team.connection["alias"], "connection_id": self.binding["connection_id"],
-            "workspace_id": self.binding["workspace_id"], "account_id": self.binding["account_id"],
+            "team": team.connection.record["alias"], "connection_id": self.binding.connection_id,
+            "workspace_id": self.binding.workspace_id, "account_id": self.binding.account_id,
             "base": self.base, "head": self.head, "has_personal_commits": personal,
             "expected_tree": self.expected_tree, "paths": payload["scope"],
             "files": self.changes.len(), "raw_bytes": raw, "encoded_bytes": bytes,

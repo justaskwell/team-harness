@@ -29,7 +29,7 @@ pub(super) fn output_schema(id: &str) -> Value {
         "schema" => {
             one("cli_version:string schema_version:integer operations:array exit_codes:array")
         }
-        "workspace.list" => vec![variant("page", &[PAGE, "user_migration_pending:boolean"])],
+        "workspace.list" => vec![variant("page", &[PAGE])],
         "workspace.forget" => one(
             "path:string forgotten:boolean local_id?:string mode?:string team?:string? connection_id?:string?",
         ),

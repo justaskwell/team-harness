@@ -1,8 +1,9 @@
-mod migration;
+mod model;
+pub use model::{Binding, Registration, TeamConnection};
 mod registration;
 mod registry;
 
-pub use registry::{config, ensure_user, modify_config};
+pub use registry::{config, modify_config};
 
 use crate::{Error, Result, git, team};
 use clap::ArgMatches;
@@ -18,10 +19,7 @@ use std::{
 use uuid::Uuid;
 
 pub const STATE: &str = ".git/th";
-const LEGACY: &str = ".local/team-harness";
 const META: &str = ".git/th/workspace.json";
-const OLD_META: &str = ".local/team-harness/workspace.json";
-
 pub fn home() -> Result<PathBuf> {
     env::var_os("HOME")
         .map(PathBuf::from)
@@ -84,7 +82,7 @@ fn owned(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn connection(selector: Option<&str>) -> Result<Value> {
+pub fn connection(selector: Option<&str>) -> Result<TeamConnection> {
     let c = config()?;
     let mut teams = Vec::new();
     let mut choices = Vec::new();
@@ -103,7 +101,7 @@ pub fn connection(selector: Option<&str>) -> Result<Value> {
         }
     }
     match teams.len() {
-        1 => Ok(teams.remove(0)),
+        1 => TeamConnection::decode(teams.remove(0)),
         0 => Err(Error::new(
             3,
             "LOGIN_REQUIRED",
@@ -116,18 +114,28 @@ pub fn connection(selector: Option<&str>) -> Result<Value> {
         ),
     }
 }
-pub fn registrations(c: &Value) -> Vec<Value> {
+pub fn registrations(c: &Value) -> Result<Vec<Registration>> {
     let mut rows = Vec::new();
-    let mut add = |list: &Value, team: &Value, alias: Option<&str>| {
+    let mut add = |list: &Value, team: Option<(&String, String)>| -> Result<()> {
         for (id, path) in list.as_object().into_iter().flatten() {
-            rows.push(json!({"local_id":id,"path":path,"team":alias,"connection_id":team["connection_id"],"mode":if alias.is_some(){"team"}else{"personal"}}));
+            rows.push(Registration {
+                local_id: id.clone(),
+                path: PathBuf::from(path.as_str().ok_or_else(conflict)?),
+                team: team.as_ref().map(|t| t.0.clone()),
+                connection_id: team.as_ref().map(|t| t.1.clone()),
+                mode: if team.is_some() { "team" } else { "personal" }.to_owned(),
+            });
         }
+        Ok(())
     };
-    add(&c["personal"], &Value::Null, None);
-    for (alias, team) in c["teams"].as_object().into_iter().flatten() {
-        add(&team["workspaces"], team, Some(alias));
+    add(&c["personal"], None)?;
+    for (alias, data) in c["teams"].as_object().into_iter().flatten() {
+        add(
+            &data["workspaces"],
+            Some((alias, TeamConnection::decode(data.clone())?.connection_id)),
+        )?;
     }
-    rows
+    Ok(rows)
 }
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -137,24 +145,16 @@ fn valid_id(id: &str) -> bool {
 }
 
 pub fn state(root: &Path) -> PathBuf {
-    if root
-        .join(STATE)
-        .symlink_metadata()
-        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        && root.join(LEGACY).is_dir()
-    {
-        return root.join(LEGACY);
-    }
     root.join(STATE)
 }
 
 pub struct Workspace {
     pub root: PathBuf,
-    pub binding: Value,
+    pub binding: Binding,
 }
 impl Workspace {
-    pub fn team(&self) -> Result<Value> {
-        let id = self.binding["connection_id"].as_str().ok_or_else(|| {
+    pub fn team(&self) -> Result<TeamConnection> {
+        let id = self.binding.connection_id.as_deref().ok_or_else(|| {
             Error::new(
                 3,
                 "TEAM_REQUIRED",
@@ -162,7 +162,7 @@ impl Workspace {
             )
         })?;
         let t = connection(Some(id))?;
-        if t["connection_id"] != id {
+        if t.connection_id != id {
             return Err(conflict());
         }
         Ok(t)
@@ -171,12 +171,7 @@ impl Workspace {
         self.guard(false)
     }
     pub fn locked(&self) -> Result<File> {
-        ensure_user()?;
-        let guard = self.guard(true)?;
-        if state(&self.root) == self.root.join(LEGACY) {
-            migration::checkout(self)?;
-        }
-        Ok(guard)
+        self.guard(true)
     }
     fn guard(&self, create: bool) -> Result<File> {
         if read_binding(&self.root)? != self.binding {
@@ -220,26 +215,13 @@ fn conflict() -> Error {
         "Check the original directory, local ID and connection with th workspace list",
     )
 }
-fn read_binding(root: &Path) -> Result<Value> {
+pub fn read_binding(root: &Path) -> Result<Binding> {
     owned(root)?;
     owned(&root.join(".git"))?;
     if !root.join(".git/HEAD").symlink_metadata()?.is_file() || root.canonicalize()? != root {
         return Err(conflict());
     }
     let storage = state(root);
-    if storage == root.join(LEGACY) {
-        owned(&root.join(".local"))?;
-    } else if !root.join(".local").is_symlink()
-        && !root.join(LEGACY).is_symlink()
-        && root.join(LEGACY).is_dir()
-        && (root.join(OLD_META).try_exists()? || root.join(OLD_META).is_symlink())
-    {
-        return Err(Error::new(
-            4,
-            "MIGRATION_CONFLICT",
-            "Both checkout layouts contain a binding. Preserve both and compare their operation records.",
-        ));
-    }
     owned(&storage)?;
     let p = storage.join("workspace.json");
     let metadata = p.symlink_metadata()?;
@@ -249,23 +231,13 @@ fn read_binding(root: &Path) -> Result<Value> {
     {
         return Err(conflict());
     }
-    let b: Value = serde_json::from_slice(&fs::read(p)?)?;
-    if b["format"] != 1
-        || !b["local_id"].as_str().is_some_and(valid_id)
-        || !matches!(
-            (b["mode"].as_str(), b["connection_id"].as_str()),
-            (Some("personal"), None) | (Some("team"), Some(_))
-        )
-    {
-        return Err(conflict());
-    }
-    Ok(b)
+    Binding::decode(&serde_json::from_slice(&fs::read(p)?)?)
 }
-fn registry_matches(row: &Value, root: &Path, b: &Value) -> bool {
-    row["path"] == json!(root)
-        && row["mode"] == b["mode"]
-        && row["local_id"] == b["local_id"]
-        && row["connection_id"] == b["connection_id"]
+fn registry_matches(row: &Registration, root: &Path, b: &Binding) -> bool {
+    row.path == root
+        && row.mode == b.mode
+        && row.local_id == b.local_id
+        && row.connection_id == b.connection_id
 }
 pub fn find(explicit: Option<&str>) -> Result<Option<Workspace>> {
     let not_root = || {
@@ -284,22 +256,19 @@ pub fn find(explicit: Option<&str>) -> Result<Option<Workspace>> {
             }
             _ => e.into(),
         })?;
-    let rows = registrations(&config()?);
+    let rows = registrations(&config()?)?;
     if let Some(name) = explicit {
         let target: PathBuf = std::path::absolute(name)?.components().collect();
         registration::check_redirect(&target, &dir, &rows)?;
     }
     for path in dir.ancestors() {
-        let marked = [META, OLD_META].iter().any(|item| {
-            let p = path.join(item);
-            p.is_file() || p.is_symlink()
-        });
-        let registered = rows.iter().any(|row| row["path"] == json!(path));
-        if marked || registered {
+        let marker = path.join(META);
+        let registered = rows.iter().any(|row| row.path == path);
+        if marker.is_file() || marker.is_symlink() || registered {
             let b = read_binding(path).map_err(|_| conflict())?;
             if rows
                 .iter()
-                .filter(|row| row["path"] == json!(path) || row["local_id"] == b["local_id"])
+                .filter(|row| row.path == path || row.local_id == b.local_id)
                 .count()
                 != 1
                 || !rows.iter().any(|row| registry_matches(row, path, &b))
@@ -317,30 +286,30 @@ pub fn find(explicit: Option<&str>) -> Result<Option<Workspace>> {
     }
     Ok(None)
 }
-fn register(c: &mut Value, root: &Path, b: &Value) -> Result<()> {
-    let id = b["local_id"].as_str().ok_or_else(conflict)?;
-    for row in registrations(c) {
+fn register(c: &mut Value, root: &Path, b: &Binding) -> Result<()> {
+    let id = b.local_id.as_str();
+    for row in registrations(c)? {
         if registry_matches(&row, root, b) {
             // Another team can still have a conflicting row for this ID.
             continue;
         }
-        if row["path"] == json!(root) {
+        if row.path == root {
             return Err(conflict());
         }
-        if row["local_id"] == id {
-            let old = Path::new(row["path"].as_str().ok_or_else(conflict)?);
-            if old.try_exists()? || old.is_symlink() || row["connection_id"] != b["connection_id"] {
+        if row.local_id == id {
+            let old = &row.path;
+            if old.try_exists()? || old.is_symlink() || row.connection_id != b.connection_id {
                 return Err(conflict());
             }
         }
     }
-    if b["mode"] == "team" {
+    if b.mode == "team" {
         let t = c["teams"]
             .as_object_mut()
             .and_then(|teams| {
                 teams
                     .values_mut()
-                    .find(|v| v["connection_id"] == b["connection_id"])
+                    .find(|v| v["connection_id"].as_str() == b.connection_id.as_deref())
             })
             .ok_or_else(conflict)?;
         t["workspaces"][id] = json!(root);
@@ -422,7 +391,7 @@ pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
             if root.try_exists()? && fs::read_dir(&root)?.next().is_some() {
                 return Err(conflict());
             }
-            crate::schedule::retire(row["local_id"].as_str().ok_or_else(conflict)?)?;
+            crate::schedule::retire(&row.local_id)?;
         } else if fresh && entry(c, &root)?.is_some() {
             return Err(conflict());
         }
@@ -443,15 +412,15 @@ pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
             let mut b = json!({"local_id":Uuid::new_v4().to_string(),"mode":"personal","format":1});
             if let Some(t) = &selected {
                 b["mode"] = json!("team");
-                b["connection_id"] = t["connection_id"].clone();
+                b["connection_id"] = json!(t.connection_id);
             } else {
                 seed(&root)?;
             }
             write(&root.join(META), &serde_json::to_vec_pretty(&b)?)?;
-            b
+            Binding::decode(&b)?
         } else {
             let existing = read_binding(&root).map_err(|_| conflict())?;
-            if selected.is_some_and(|s| s["connection_id"] != existing["connection_id"]) {
+            if selected.is_some_and(|s| Some(s.connection_id) != existing.connection_id) {
                 return Err(conflict());
             }
             existing
@@ -464,8 +433,8 @@ pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
         binding: b.clone(),
     };
     let _lock = w.locked()?;
-    let mut result = json!({"path":root,"local_id":b["local_id"],"mode":b["mode"],"created":fresh});
-    if b["mode"] == "team" {
+    let mut result = json!({"path":root,"local_id":b.local_id,"mode":b.mode,"created":fresh});
+    if b.mode == "team" {
         let t = w.team()?;
         result["team"] = team::run("init", m, &root, &t, interactive)?;
     }

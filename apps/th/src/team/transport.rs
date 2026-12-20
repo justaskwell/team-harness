@@ -34,9 +34,29 @@ fn failed() -> Error {
     )
 }
 
+pub(super) struct Session {
+    token: String,
+    client: Client,
+}
 impl Team<'_> {
+    // One command, one immutable connection. A changed account creates a
+    // fresh Team and cannot inherit another account's verification or pool.
+    fn session(&self) -> Result<&Session> {
+        if let Some(session) = self.session.get() {
+            return Ok(session);
+        }
+        let token = crate::identity::session(&self.connection.record)?;
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(45))
+            .build()
+            .map_err(|_| failed())?;
+        Ok(self.session.get_or_init(|| Session { token, client }))
+    }
+
     fn url(&self, path: &str) -> Result<String> {
-        let url = self.connection["server"].as_str().ok_or_else(failed)?;
+        let url = &self.connection.server;
         let parsed = url::Url::parse(url).map_err(|_| failed())?;
         if !(parsed.scheme() == "https"
             || parsed.scheme() == "http"
@@ -51,13 +71,7 @@ impl Team<'_> {
         Ok(format!("{}/v1/{path}", url.trim_end_matches('/')))
     }
     pub(super) fn api(&self, path: &str, body: Option<&Value>) -> Result<(u16, Value)> {
-        let token = crate::identity::session(self.connection)?;
-        let client = Client::builder()
-            .redirect(Policy::none())
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(45))
-            .build()
-            .map_err(|_| failed())?;
+        let Session { token, client } = self.session()?;
         let url = self.url(path)?;
         let req = if let Some(v) = body {
             client.post(url).json(v)
@@ -68,8 +82,8 @@ impl Team<'_> {
         let dispatch = || {
             req.try_clone()
                 .ok_or_else(failed)?
-                .header("X-Cell-Session", &token)
-                .header("X-Cell-Workspace", self.workspace()?)
+                .header("X-Cell-Session", token)
+                .header("X-Cell-Workspace", self.workspace())
                 .send()
                 .map_err(|_| failed())
         };
@@ -130,14 +144,14 @@ impl Team<'_> {
     ) -> Result<bool> {
         target.validate()?;
         let url = self.url("git/workspace")?;
-        let token = crate::identity::session(self.connection)?;
-        let workspace = self.workspace()?;
+        let token = &self.session()?.token;
+        let workspace = self.workspace();
         let proofs = [target.proof.as_deref(), proof]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
             .join(",");
-        if [&token, &proofs, workspace]
+        if [token.as_str(), &proofs, workspace]
             .iter()
             .any(|x| x.chars().any(char::is_control))
         {
@@ -381,7 +395,7 @@ impl Team<'_> {
         let mut known_previous = false;
         let proof = if let Some(tip) = previous
             && old["commit"] == tip
-            && old["binding"] == self.binding()?
+            && old["binding"] == json!(self.binding()?)
         {
             known_previous = true;
             old["proof"].as_str()
@@ -435,7 +449,7 @@ impl Team<'_> {
             return Ok(Value::Null);
         }
         let saved: Value = super::record(&path)?;
-        if saved["binding"] != self.binding()? {
+        if saved["binding"] != json!(self.binding()?) {
             return Err(invalid("Target belongs to another workspace"));
         }
         Ok(saved)

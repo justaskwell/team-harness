@@ -200,9 +200,6 @@ pub fn list(op: &str, data: Value) -> String {
     for warning in data["warnings"].as_array().into_iter().flatten() {
         render(&mut out, 0, "warning", warning);
     }
-    if data["user_migration_pending"] == true {
-        out.push_str("User migration pending\n");
-    }
     out
 }
 

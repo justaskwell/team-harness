@@ -20,7 +20,19 @@ const PERSONAL_HISTORY: &str = "When aligning with the team version, th keeps th
 struct Team<'a> {
     root: &'a Path,
     state: PathBuf,
-    connection: &'a Value,
+    connection: &'a crate::workspace::TeamConnection,
+    session: std::cell::OnceCell<transport::Session>,
+}
+
+// Sorted order preserves the exact v0.2 preview digest.
+#[derive(serde::Deserialize, Serialize, PartialEq, Clone)]
+#[serde(deny_unknown_fields)]
+struct OperationBinding {
+    account_id: String,
+    connection_id: String,
+    local_id: String,
+    server: String,
+    workspace_id: String,
 }
 
 fn record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -43,82 +55,15 @@ fn conflict(code: &str, msg: &str) -> Error {
     Error::new(4, code, msg)
 }
 
-// Reuse the wire and local record readers during migration. Never resume a
-// submission, reconcile Git refs or rewrite the user's files here.
-pub fn verify_storage(
-    w: &crate::workspace::Workspace,
-    state: &Path,
-    names: &[String],
-) -> Result<()> {
-    let connection = w.team()?;
-    let t = Team {
-        root: &w.root,
-        state: state.to_owned(),
-        connection: &connection,
-    };
-    let binding = t.binding()?;
-    let mut requests = std::collections::HashMap::new();
-    for r in t.requests()? {
-        oid(&r.base)?;
-        oid(&r.tree)?;
-        if let Some(commit) = &r.commit {
-            oid(commit)?;
-        }
-        requests.insert(r.preview_id.clone(), r);
-    }
-    for name in names {
-        if name.starts_with("req-") {
-            continue; // Parsed together by requests().
-        }
-        if name.starts_with("p_") {
-            let p = t.frozen(name)?;
-            if let Some(r) = requests.remove(name)
-                && (r.base != p.base || r.tree != p.expected_tree)
-            {
-                return Err(invalid("Submission does not match its preview"));
-            }
-            continue;
-        }
-        if name == "adoption" {
-            t.verify_pending_index()?;
-            continue;
-        }
-        let data: Value = record(&state.join(format!("{name}.json")))?;
-        if data["binding"] != binding {
-            return Err(invalid("Different team or checkout"));
-        }
-        let field = |key: &str| {
-            data[key]
-                .as_str()
-                .ok_or_else(|| invalid("Missing checkpoint field"))
-        };
-        match name.as_str() {
-            "target" => {
-                oid(field("head")?)?;
-                oid(field("tree")?)?;
-            }
-            "history-proof" => {
-                oid(field("commit")?)?;
-            }
-            _ if name.strip_prefix("review-") == Some(oid(field("target")?)?)
-                && !field("fingerprint")?.is_empty() => {}
-            _ => return Err(invalid("Unknown review record")),
-        }
-    }
-    if requests.values().any(publish::Submission::pending) {
-        return Err(invalid("The pending request is missing its preview"));
-    }
-    Ok(())
-}
-
 // Caller holds the checkout lock and separately enforces retention and ownership.
 pub fn expired_candidates(w: &crate::Workspace) -> Result<Vec<PathBuf>> {
     let state = crate::workspace::state(&w.root);
-    if w.binding["mode"] != "team" || state.join("adoption.json").try_exists()? {
+    if w.binding.mode != "team" || state.join("adoption.json").try_exists()? {
         return Ok(Vec::new());
     }
     let connection = w.team()?;
     let t = Team {
+        session: std::cell::OnceCell::new(),
         root: &w.root,
         state,
         connection: &connection,
@@ -137,6 +82,7 @@ pub fn publication_blockers(w: &crate::workspace::Workspace) -> Result<Vec<Error
     let _lock = w.read_locked()?;
     let connection = w.team()?;
     let team = Team {
+        session: std::cell::OnceCell::new(),
         root: &w.root,
         connection: &connection,
         state: crate::workspace::state(&w.root),
@@ -148,10 +94,11 @@ pub fn run(
     op: &str,
     m: &ArgMatches,
     root: &Path,
-    connection: &Value,
+    connection: &crate::workspace::TeamConnection,
     interactive: bool,
 ) -> Result<Value> {
     let ctx = Team {
+        session: std::cell::OnceCell::new(),
         root,
         connection,
         state: crate::workspace::state(root),
@@ -172,21 +119,22 @@ impl Team<'_> {
     fn save(&self, name: &str, data: &impl Serialize) -> Result<()> {
         self.save_bytes(name, &serde_json::to_vec(data)?)
     }
-    fn workspace(&self) -> Result<&str> {
-        self.connection["workspace_id"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing team ID"))
+    fn workspace(&self) -> &str {
+        &self.connection.workspace_id
     }
-    fn binding(&self) -> Result<Value> {
-        let workspace: Value =
-            serde_json::from_slice(&fs::read(self.state.join("workspace.json"))?)?;
+    fn binding(&self) -> Result<OperationBinding> {
+        let workspace = crate::workspace::read_binding(self.root)?;
         let c = self.connection;
-        if c["account_id"].as_str().is_none() || workspace["connection_id"] != c["connection_id"] {
+        if workspace.connection_id.as_ref() != Some(&c.connection_id) {
             return Err(invalid("Check workspace identity"));
         }
-        Ok(
-            json!({"local_id":workspace["local_id"],"connection_id":c["connection_id"],"workspace_id":self.workspace()?,"account_id":c["account_id"],"server":c["server"]}),
-        )
+        Ok(OperationBinding {
+            local_id: workspace.local_id,
+            account_id: c.account_id.clone(),
+            connection_id: c.connection_id.clone(),
+            workspace_id: c.workspace_id.clone(),
+            server: c.server.clone(),
+        })
     }
     fn sync(&self, m: &ArgMatches, init: bool) -> Result<Value> {
         let base = self.reference(BASE)?;
@@ -298,7 +246,7 @@ impl Team<'_> {
         }
         let review: Value = record(&path)?;
         if review["target"] != id
-            || review["binding"] != self.binding()?
+            || review["binding"] != json!(self.binding()?)
             || !self.ancestor(id, last)?
             || !self.ancestor(
                 base.ok_or_else(|| invalid("Workspace is not initialized"))?,

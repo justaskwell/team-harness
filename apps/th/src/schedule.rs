@@ -20,11 +20,6 @@ fn validate_name(name: &str) -> Result<()> {
     }
     Ok(())
 }
-fn local_id(w: &Workspace) -> Result<&str> {
-    w.binding["local_id"]
-        .as_str()
-        .ok_or_else(|| Error::new(4, "WORKSPACE_CONFLICT", "Check the registered local ID"))
-}
 fn source(name: &str) -> &'static str {
     if name.contains('/') {
         "skill"
@@ -50,14 +45,14 @@ fn unknown() -> Error {
     )
 }
 fn fingerprint(w: &Workspace, t: &Task, inputs: &Value) -> Result<String> {
-    let owner = if w.binding["mode"] == "team" {
+    let owner = if w.binding.mode == "team" {
         let c = w.team()?;
         json!([
-            c["server"],
-            c["workspace_id"],
-            c["account_id"],
-            c["binding_id"],
-            c["application_id"]
+            c.server,
+            c.workspace_id,
+            c.account_id,
+            c.binding_id,
+            c.application_id
         ])
     } else {
         Value::Null
@@ -208,7 +203,7 @@ fn details(
 }
 
 fn inspect(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
-    let id = local_id(w)?;
+    let id = w.binding.local_id.as_str();
     let name = m
         .try_get_one::<String>("task")
         .ok()
@@ -299,7 +294,7 @@ struct Plan {
     state: Settings,
 }
 fn plan(op: &str, request: &Request, w: &Workspace, program: Vec<String>) -> Result<Plan> {
-    let store = request.store(local_id(w)?);
+    let store = request.store(w.binding.local_id.as_str());
     let name = store.name;
     let mut state = store.settings()?;
     let mut body = json!({"operation":op,"local_id":store.id,"task":name,"source":source(name),
@@ -417,7 +412,7 @@ fn enable(store: &Store, state: &mut Settings, task: &Task, fp: &str) -> Result<
     store.save(state)
 }
 pub fn run(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Result<Value> {
-    let id = local_id(w)?;
+    let id = w.binding.local_id.as_str();
     if matches!(
         op,
         "schedule.list" | "schedule.show" | "schedule.status" | "schedule.logs"
@@ -509,7 +504,7 @@ fn confirm(w: &Workspace, op: &str, token: &str) -> Result<Value> {
     let mut saved = review::load(w, op, token)?;
     let request: Request = serde_json::from_value(saved["request"].take())?;
     validate_name(&request.name)?;
-    let store = request.store(local_id(w)?);
+    let store = request.store(w.binding.local_id.as_str());
     let _manual = (op == "schedule.run").then(|| store.claim()).transpose()?;
     let Plan {
         body,
@@ -556,7 +551,7 @@ pub use runs::worker;
 pub fn diagnostics(w: Option<&Workspace>) -> Result<Value> {
     let dir = workspace::home()?.join(".th/schedules");
     let mut findings = Vec::new();
-    let rows = workspace::registrations(&workspace::config()?);
+    let rows = workspace::registrations(&workspace::config()?)?;
     let mut timers = match native::managed_labels() {
         Ok(timers) => timers,
         Err(e) => {
@@ -566,8 +561,8 @@ pub fn diagnostics(w: Option<&Workspace>) -> Result<Value> {
     };
     for entry in store::directories(&dir)? {
         let id = entry.file_name().unwrap().to_string_lossy();
-        let registered = rows.iter().any(|r| r["local_id"] == id.as_ref());
-        let local = w.filter(|ws| ws.binding["local_id"] == id.as_ref());
+        let registered = rows.iter().any(|r| r.local_id == id.as_ref());
+        let local = w.filter(|ws| ws.binding.local_id == id.as_ref());
         let tasks = match store::all(&id) {
             Ok(v) => v,
             Err(e) => {

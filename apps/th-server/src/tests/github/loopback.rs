@@ -145,12 +145,12 @@ struct Profile {
 impl Profile {
     fn new(user: &str, origin: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join(".config/th");
+        let dir = home.path().join(".th");
         fs::create_dir_all(&dir).unwrap();
         let cfg = json!({"teams":{"demo":{
             "connection_id":"connection","workspace_id":"team","application_id":"app","space":"demo",
-            "account_id":user,"server":format!("{origin}/service/"),"workspaces":{},"binding_id":"binding"
-        }},"personal":{}});
+            "account_id":user,"server":format!("{origin}/service/"),"role":if user=="alex" {"editor"} else {"viewer"},"binding_id":"binding"
+        }}});
         fs::write(dir.join("config.json"), cfg.to_string()).unwrap();
         let cli = std::env::current_exe()
             .unwrap()
