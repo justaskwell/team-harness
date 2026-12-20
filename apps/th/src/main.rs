@@ -39,6 +39,7 @@ fn execute(m: &ArgMatches) -> Result<Value> {
         workspace::find(Some(root))?;
     }
     match op {
+        "operator.bootstrap" => return identity::bootstrap(m, interactive),
         "schema" => return cli::schema(m),
         "update" => return update::manual(),
         "cleanup" => return cleanup::run(explicit, m.get_flag("dry-run")),
@@ -164,6 +165,9 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
     ) || id.starts_with("repo.")
         || id.starts_with("schedule.");
     let auth = cli::authority(id);
+    if auth == "operator" {
+        report.add("PRIVATE_TERMINAL_REQUIRED", true, None, true);
+    }
     let mut denied = false;
     if needs_root && w.is_none() {
         report.add("WORKSPACE_REQUIRED", false, Some("workspace.list"), true);

@@ -21,7 +21,7 @@ fn is_local(url: &Url) -> bool {
     url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port().is_some()
 }
 
-fn local_api() -> Option<String> {
+pub(super) fn local_api() -> Option<String> {
     if !cfg!(debug_assertions) {
         return None;
     }
@@ -212,8 +212,41 @@ impl Api {
         };
         let http = builder.build().map_err(|_| network())?;
         let info = read(http.get(format!("{}v1/info", target.server)))?;
-        let space = field(&info, "space")?.to_owned();
-        if info.as_object().is_none_or(|o| o.len() != 2)
+        if info.as_object().is_none_or(|o| o.len() != 2) {
+            return Err(invalid());
+        }
+        Self::applications(
+            http,
+            &origin,
+            field(&info, "space")?.into(),
+            field(&info, "workspace_id")?.into(),
+            selected,
+        )
+    }
+    pub fn operator(space: &str, selected: Option<&str>) -> Result<Self> {
+        let local = local_api();
+        let mut builder = Client::builder()
+            .timeout(Duration::from_secs(12))
+            .redirect(redirect::Policy::none());
+        if local.is_some() {
+            builder = builder.no_proxy();
+        }
+        Self::applications(
+            builder.build().map_err(|_| network())?,
+            local.as_deref().unwrap_or(CELL),
+            space.into(),
+            String::new(),
+            selected,
+        )
+    }
+    fn applications(
+        http: Client,
+        origin: &str,
+        space: String,
+        workspace: String,
+        selected: Option<&str>,
+    ) -> Result<Self> {
+        if space.is_empty()
             || space.len() > 63
             || space.starts_with('-')
             || space.ends_with('-')
@@ -224,7 +257,6 @@ impl Api {
         {
             return Err(invalid());
         }
-        let workspace = field(&info, "workspace_id")?.to_owned();
         let base = format!("{origin}/applications/{space}/auth/");
         let found = read(
             http.post(format!("{base}applications"))
@@ -331,6 +363,19 @@ impl Api {
     }
 
     fn listed_membership(&self, token: &str) -> Result<Value> {
+        self.workspaces(token)?
+            .into_iter()
+            .find(|row| row["workspace_id"] == self.workspace)
+            .ok_or_else(|| {
+                Error::new(
+                    3,
+                    "ACCESS_DENIED",
+                    "The account is not a member of this team.",
+                )
+            })
+    }
+    pub fn workspaces(&self, token: &str) -> Result<Vec<Value>> {
+        let mut all = Vec::new();
         let start = std::time::Instant::now();
         let mut index = 0_u64;
         let mut total = None;
@@ -359,19 +404,10 @@ impl Api {
                     return Err(invalid());
                 }
             }
-            if let Some(row) = rows
-                .iter()
-                .find(|row| row["workspace_id"] == self.workspace)
-            {
-                return Ok(row.clone());
-            }
+            all.extend_from_slice(rows);
             index += 1;
             if index >= count.div_ceil(100) {
-                return Err(Error::new(
-                    3,
-                    "ACCESS_DENIED",
-                    "The account is not a member of this team.",
-                ));
+                return Ok(all);
             }
         }
     }

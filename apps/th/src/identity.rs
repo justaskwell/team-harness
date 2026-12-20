@@ -1,5 +1,7 @@
 //! Team sign-in and Workspace access use Cell application identity.
 //! The service and application API are separate trust boundaries.
+mod bootstrap;
+pub use bootstrap::bootstrap;
 mod credentials;
 mod login;
 mod members;

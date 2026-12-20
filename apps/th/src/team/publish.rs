@@ -199,27 +199,7 @@ fn select_source(view: &View, p: &str, m: &ArgMatches, interactive: bool) -> Res
 }
 impl Team<'_> {
     pub(super) fn valid_tree(&self, tree: &Tree) -> Result<()> {
-        th_resources::layout(tree.iter().map(|(p, e)| (p.as_str(), e.mode.as_str()))).map_err(
-            |error| {
-                let (reason, path) = match error {
-                    th_resources::Violation::Scope(path) => ("Invalid team resource", path),
-                    th_resources::Violation::Structure(path) => (
-                        "Check mode, path collisions and complete Skill packages",
-                        path,
-                    ),
-                };
-                invalid(reason).data(json!({"path":path}))
-            },
-        )?;
-        for (path, e) in tree {
-            if let Some(metadata) = th_resources::metadata(path)
-                && !metadata.valid(&self.contents(e)?)
-            {
-                return Err(invalid("Check repository catalog or Skill metadata")
-                    .data(json!({"path":path})));
-            }
-        }
-        Ok(())
+        git::Repository { root: self.root }.valid_tree(tree)
     }
     fn item(&self, v: &View, p: &str, staged: bool) -> Result<Option<Item>> {
         let from = if staged { &v.index } else { &v.work };
@@ -740,4 +720,30 @@ fn apply_receipt(r: &mut Submission, code: u16, data: &Value) -> Result<()> {
         _ => return Err(r.unresolved()),
     }
     Ok(())
+}
+
+impl git::Repository<'_> {
+    pub(super) fn valid_tree(&self, tree: &Tree) -> Result<()> {
+        th_resources::layout(tree.iter().map(|(p, e)| (p.as_str(), e.mode.as_str()))).map_err(
+            |error| {
+                let (reason, path) = match error {
+                    th_resources::Violation::Scope(path) => ("Invalid team resource", path),
+                    th_resources::Violation::Structure(path) => (
+                        "Check mode, path collisions and complete Skill packages",
+                        path,
+                    ),
+                };
+                invalid(reason).data(json!({"path":path}))
+            },
+        )?;
+        for (path, e) in tree {
+            if let Some(metadata) = th_resources::metadata(path)
+                && !metadata.valid(&self.contents(e)?)
+            {
+                return Err(invalid("Check repository catalog or Skill metadata")
+                    .data(json!({"path":path})));
+            }
+        }
+        Ok(())
+    }
 }

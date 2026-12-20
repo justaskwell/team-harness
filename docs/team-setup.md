@@ -21,40 +21,7 @@ In [Cell App identity](https://github.com/opncool/cell-sdk/blob/v0.13.0/docs/dev
 | Allowed origin | `http://127.0.0.1:13315` |
 | Redirect URI | `http://127.0.0.1:13315/callback` |
 
-Record the Realm ID for `TH_REALM_ID`. Verify discovery without a session.
-
-```sh
-curl -fsS -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:13315' \
-  -d '{}' "https://api.cell.cool/applications/$SPACE/auth/applications"
-```
-
-Check the default `binding_id` and the intended Google Web entry in `items`. Its `id` is the Cell application ID. The binding, Realm, application and Google client each have distinct identifiers. If several apps match, members select the Cell application with `th login --application <id>`.
-
-## Establish the first Owner
-
-Do this **before** configuring the service. A new `th` deployment needs a verified Workspace ID. Visiting its public URL or signing in to the platform cannot claim ownership.
-
-The lead needs an authenticated application client in the intended Realm for this one-time operation. Use an existing [Cell application client](https://github.com/opncool/cell-sdk/blob/v0.13.0/crates/cell-sdk/js/README.md) if available. For a new integration, follow the [Cell Web sign-in flow](https://github.com/opncool/cell-sdk/blob/v0.13.0/docs/development.md#web-applications). A trusted local client can use the registered loopback callback directly.
-
-1. Listen on `127.0.0.1:13315` before starting. POST JSON under `https://api.cell.cool/applications/<space>/auth/` with the registered Origin. Call `start` with the discovered `binding_id`, `application_id` and registered `redirect_uri`.
-2. Verify the returned binding and Google authorization destination. Open `authorization_url` in the lead's browser. Check the callback host, path and exact state. Send `complete` once with the original three fields, the attempt's `binding` and `state` and the single-use `code`.
-3. Keep the issued `session_token` in memory. Send it as `X-Cell-Session` to `account` with an empty JSON object. Verify the intended lead and application. Exclude callback parameters and session data from logs.
-
-Use [Workspace operations](https://github.com/opncool/cell-sdk/blob/v0.13.0/docs/development.md#application-workspaces) as the lead. The JavaScript examples assume a signed-in SDK client called `client`. Direct clients POST to `workspace` with the same Origin and application session. Use `{"action":"list","page_index":0,"page_size":100}` for the first page. For `get` and `members`, pass the selected `workspace_id` alongside `action`.
-
-1. Call `client.workspaces.list()` and inspect all pages. Reuse the exact intended ID if it exists. Names can repeat.
-2. For a new team only, create and save the following request with fresh UUIDs before sending it. Keep the values for recovery.
-
-   ```js
-   const request = {
-     name: "Design team",
-     workspace_id: crypto.randomUUID(),
-     operation_id: crypto.randomUUID(),
-   }
-   ```
-
-   Call `await client.workspaces.create(request)`. For a direct client, add `"action": "create"` to the request. If the response is lost, list memberships and look up the original ID. Reuse the exact request for any retry.
-3. Check `await client.workspaces.get(id)` and `await client.workspaces.members(id)` using the selected Workspace ID. Confirm an active Workspace, the intended lead as sole Owner and, for a new team, one member. Give the operator only this Workspace ID for `TH_WORKSPACE_ID`. Close the temporary application session.
+Set `TH_REALM_ID` to the verified Realm UUID. Keep it distinct from the Space binding, Cell application and Google client IDs.
 
 ## Initialize the private repository
 
@@ -74,6 +41,22 @@ git -C "$SEED" rev-parse HEAD 'HEAD^{tree}'
 For an existing repository, review **all ancestors** for disclosure and verify linear history before connecting. Members can keep every fetched commit, including deleted files. A reviewed README-only branch is sufficient. An empty branch needs its first commit. If history is unsuitable, start a fresh repository from reviewed content. Preserve the old history separately.
 
 Give the service a credential limited to that repository with Contents read/write and Metadata read-only. Keep the branch fast-forward only and make the service its only writer after setup.
+
+## Establish the first Owner
+
+The operator needs GitHub CLI (`gh`) read access to the private repository and a full local clone at the pushed branch head. Set `TH_GITHUB_REPOSITORY` to its exact `OWNER/REPO`, `TH_GITHUB_BRANCH` to the branch and `SEED` to the checkout. Freeze the branch during setup and check the seed hash again before deployment. The lead needs a local browser with the registered loopback callback. Run together in a private terminal.
+
+```sh
+th operator bootstrap --space "$SPACE" --cell "$CELL_NAME" --realm "$TH_REALM_ID" \
+  --repository "$TH_GITHUB_REPOSITORY" --branch "$TH_GITHUB_BRANCH" --seed "$SEED" \
+  --create "Design team"
+```
+
+The client checks privacy, linear history and seed contents before sign-in. Verify the displayed Space, seed and Google Web application. If discovery reports several applications, select the intended Cell ID with `--application`. The lead signs in and checks the account and all accessible Workspaces. Names can repeat. For an existing team replace `--create "Design team"` with `--reuse <workspace-id>` or omit both options and enter the exact ID at the prompt.
+
+Confirm creation only for a new team. The client saves a private request under `~/.th/bootstrap-<space>_<cell>.json` before sending. After an interruption, repeat the same command from the original home with the same account. Keep the request until setup has been verified. Recovery checks the saved Workspace ID first and uses the original operation ID for any confirmed retry.
+
+The client verifies an active Workspace, the lead as sole Owner and exactly one member for a new team. It revokes the temporary application session without storing it as a member credential. If revocation is uncertain, check the application session separately. Set `TH_WORKSPACE_ID` from the verified result and review the four printed configuration commands. Deployment remains a separate operator action.
 
 ## Configure and deploy
 

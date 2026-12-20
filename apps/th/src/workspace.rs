@@ -3,6 +3,7 @@ pub use model::{Binding, Registration, TeamConnection};
 mod registration;
 mod registry;
 
+pub(crate) use registry::directory;
 pub use registry::{config, modify_config};
 
 use crate::{Error, Result, git, team};

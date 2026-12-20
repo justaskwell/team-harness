@@ -122,47 +122,13 @@ impl Team<'_> {
     }
 
     pub(super) fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new("git");
-        for (k, _) in std::env::vars_os() {
-            if k.to_string_lossy().starts_with("GIT_") {
-                cmd.env_remove(k);
-            }
-        }
-        cmd.current_dir(self.root)
-            .stdin(Stdio::null())
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .env("GIT_LITERAL_PATHSPECS", "1")
-            .args([
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.untrackedCache=false",
-                "-c",
-                "commit.gpgSign=false",
-                "-c",
-                "core.splitIndex=false",
-            ])
-            .args(args);
-        cmd
+        Repository { root: self.root }.command(args)
     }
     pub(super) fn git(&self, args: &[&str]) -> Result<String> {
-        Ok(text(checked(&mut self.command(args))?)?
-            .trim_end()
-            .to_owned())
+        Repository { root: self.root }.git(args)
     }
     pub(super) fn reference(&self, name: &str) -> Result<Option<String>> {
-        let o = run(&mut self.command(&["rev-parse", "--verify", "--quiet", name]))?;
-        if o.status.code() == Some(1) {
-            return Ok(None);
-        }
-        if !o.status.success() {
-            return Err(invalid("Cannot resolve managed Git ref"));
-        }
-        Ok(Some(oid(text(o.stdout)?.trim())?.into()))
+        Repository { root: self.root }.reference(name)
     }
     pub(super) fn transaction(&self, updates: &str) -> Result<()> {
         let mut cmd = self.command(&["update-ref", "--stdin"]);
@@ -193,30 +159,7 @@ impl Team<'_> {
         Ok(branch)
     }
     pub(super) fn entries(&self, tree: Option<&str>) -> Result<Tree> {
-        let data = if let Some(t) = tree {
-            self.git(&["ls-tree", "-rz", oid(t)?])?
-        } else {
-            self.git(&["ls-files", "--stage", "-z"])?
-        };
-        let mut items = Tree::new();
-        for line in data.split_terminator('\0') {
-            let (info, path) = line
-                .split_once('\t')
-                .ok_or_else(|| invalid("Invalid Git entry"))?;
-            let parts: Vec<_> = info.split(' ').collect();
-            if parts.len() != 3 || (tree.is_none() && parts[2] != "0") {
-                return Err(collision(path));
-            }
-            let object = if tree.is_some() { parts[2] } else { parts[1] };
-            items.insert(
-                path.to_owned(),
-                Entry {
-                    mode: parts[0].into(),
-                    oid: oid(object)?.into(),
-                },
-            );
-        }
-        Ok(items)
+        Repository { root: self.root }.entries(tree)
     }
     pub(super) fn work(&self, index: &Tree, base: &Tree) -> Result<Tree> {
         let extra = self.git(&[
@@ -274,7 +217,7 @@ impl Team<'_> {
         .into())
     }
     pub(super) fn contents(&self, e: &Entry) -> Result<Vec<u8>> {
-        checked(&mut self.command(&["cat-file", "blob", oid(&e.oid)?]))
+        Repository { root: self.root }.contents(e)
     }
     pub(super) fn store_blob(&self, bytes: &[u8]) -> Result<String> {
         let mut cmd = self.command(&["hash-object", "-w", "--stdin"]);
@@ -292,5 +235,85 @@ impl Team<'_> {
             "--",
         ]))?;
         Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+}
+
+// A seed has Git objects but no member connection or workspace state.
+pub(super) struct Repository<'a> {
+    pub root: &'a Path,
+}
+
+impl Repository<'_> {
+    pub(super) fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new("git");
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(k);
+            }
+        }
+        cmd.current_dir(self.root)
+            .stdin(Stdio::null())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "core.splitIndex=false",
+            ])
+            .args(args);
+        cmd
+    }
+    pub(super) fn git(&self, args: &[&str]) -> Result<String> {
+        Ok(text(checked(&mut self.command(args))?)?
+            .trim_end()
+            .to_owned())
+    }
+    pub(super) fn reference(&self, name: &str) -> Result<Option<String>> {
+        let o = run(&mut self.command(&["rev-parse", "--verify", "--quiet", name]))?;
+        if o.status.code() == Some(1) {
+            return Ok(None);
+        }
+        if !o.status.success() {
+            return Err(invalid("Cannot resolve managed Git ref"));
+        }
+        Ok(Some(oid(text(o.stdout)?.trim())?.into()))
+    }
+    pub(super) fn entries(&self, tree: Option<&str>) -> Result<Tree> {
+        let data = if let Some(t) = tree {
+            self.git(&["ls-tree", "-rz", oid(t)?])?
+        } else {
+            self.git(&["ls-files", "--stage", "-z"])?
+        };
+        let mut items = Tree::new();
+        for line in data.split_terminator('\0') {
+            let (info, path) = line
+                .split_once('\t')
+                .ok_or_else(|| invalid("Invalid Git entry"))?;
+            let parts: Vec<_> = info.split(' ').collect();
+            if parts.len() != 3 || (tree.is_none() && parts[2] != "0") {
+                return Err(collision(path));
+            }
+            let object = if tree.is_some() { parts[2] } else { parts[1] };
+            items.insert(
+                path.to_owned(),
+                Entry {
+                    mode: parts[0].into(),
+                    oid: oid(object)?.into(),
+                },
+            );
+        }
+        Ok(items)
+    }
+    pub(super) fn contents(&self, e: &Entry) -> Result<Vec<u8>> {
+        checked(&mut self.command(&["cat-file", "blob", oid(&e.oid)?]))
     }
 }

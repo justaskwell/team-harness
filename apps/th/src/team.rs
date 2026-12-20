@@ -262,3 +262,22 @@ impl Team<'_> {
         Ok(())
     }
 }
+
+pub fn check_seed(root: &Path, head: &str) -> Result<()> {
+    let team = git::Repository { root };
+    if team.git(&["rev-parse", "--is-shallow-repository"])? != "false"
+        || team.reference("HEAD")?.as_deref() != Some(head)
+        || !team
+            .git(&["rev-list", "--merges", "--max-count=1", oid(head)?])?
+            .is_empty()
+    {
+        return Err(invalid(
+            "Use the full linear checkout at the private branch head.",
+        ));
+    }
+    let tree = team.entries(Some(head))?;
+    if tree.is_empty() {
+        return Err(invalid("Commit a valid seed before bootstrap."));
+    }
+    team.valid_tree(&tree)
+}

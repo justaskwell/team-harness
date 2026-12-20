@@ -3,7 +3,7 @@
 Generated from `th 0.3.0` with `scripts/command_reference.py`.
 Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
 
-Use `--workspace <directory>` to select an initialized root except for `init` and `workspace forget`, which take a directory argument. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
+Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget` and `operator bootstrap`. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
 
 For a paged result, pass the returned cursor to `--cursor` with the same query. Restart the inspection if its input changes.
 
@@ -348,3 +348,19 @@ Read one skill and list its resources.
 
 - `<name>` — Skill name
 - `--source` — Choose an exact skill directory
+
+## Operator operations
+
+### th operator bootstrap
+
+Check a private seed and establish the first Owner in a private terminal.
+
+- `--space` — Cell Space name
+- `--cell` — Cell service name
+- `--realm` — Configured Realm UUID
+- `--repository` — Private GitHub OWNER/REPO
+- `--branch` — Seed branch
+- `--seed` — Local full checkout of the pushed seed
+- `--application` — Disambiguate the Google Web application
+- `--create` — Create or resume a new Workspace by name
+- `--reuse` — Reuse a listed Workspace by exact ID

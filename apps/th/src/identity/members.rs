@@ -50,6 +50,14 @@ fn rows(a: &Account, invitations: bool) -> Result<Vec<Value>> {
 }
 
 fn rows_at(a: &Account, invitations: bool, version: &Value) -> Result<Vec<Value>> {
+    directory(&a.api, &a.token, invitations, version)
+}
+pub(super) fn directory(
+    api: &super::Api,
+    token: &str,
+    invitations: bool,
+    version: &Value,
+) -> Result<Vec<Value>> {
     let started = Instant::now();
     let mut out = vec![];
     let mut index = 0u64;
@@ -68,9 +76,9 @@ fn rows_at(a: &Account, invitations: bool, version: &Value) -> Result<Vec<Value>
                 "Member listing exceeded its time budget.",
             ));
         }
-        let page = a.api.team(
-            &a.token,
-            &json!({"action":action,"workspace_id":a.api.workspace,
+        let page = api.team(
+            token,
+            &json!({"action":action,"workspace_id":api.workspace,
             "page_index":index,"page_size":100,"order_by":[order]}),
         )?;
         let count = page["total_items"].as_u64().ok_or_else(invalid)?;
@@ -85,7 +93,7 @@ fn rows_at(a: &Account, invitations: bool, version: &Value) -> Result<Vec<Value>
         }
         for item in items {
             let id = field(item, if invitations { "id" } else { "account_id" })?;
-            if item["workspace_id"] != a.api.workspace || !seen.insert(id.to_string()) {
+            if item["workspace_id"] != api.workspace || !seen.insert(id.to_string()) {
                 return Err(conflict());
             }
             out.push(projection(item, invitations)?);
@@ -95,7 +103,7 @@ fn rows_at(a: &Account, invitations: bool, version: &Value) -> Result<Vec<Value>
             break;
         }
     }
-    if index > 1 && a.api.membership(&a.token)?["version"] != *version {
+    if index > 1 && api.membership(token)?["version"] != *version {
         return Err(conflict());
     }
     Ok(out)

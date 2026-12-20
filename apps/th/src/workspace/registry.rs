@@ -17,7 +17,7 @@ pub(super) fn invalid() -> Error {
     )
 }
 
-fn directory(path: &Path, create: bool) -> Result<()> {
+pub(crate) fn directory(path: &Path, create: bool) -> Result<()> {
     if create {
         match fs::DirBuilder::new().mode(0o700).create(path) {
             Ok(()) => File::open(path.parent().ok_or_else(invalid)?)?.sync_all()?,

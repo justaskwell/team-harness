@@ -231,6 +231,33 @@ fn sync() -> Command {
     .arg(opt("to", "Adopt a reviewed full commit ID"))
         .after_help("Inspect git status and th sync --dry-run first. Fetch with --fetch-only, inspect th diff --incoming, then use --to <commit> to adopt that exact version. Preserve local edits on conflict and check th status before retrying.")
 }
+fn operator() -> Command {
+    command(
+        "operator",
+        "Prepare a team with a private seed, operator access and the lead’s browser sign-in",
+    )
+    .hide(true)
+    .subcommand_required(true)
+    .subcommand(
+        command(
+            "bootstrap",
+            "Check a private seed and establish the first Owner in a private terminal",
+        )
+        .arg(opt("space", "Cell Space name").required(true))
+        .arg(opt("cell", "Cell service name").required(true))
+        .arg(opt("realm", "Configured Realm UUID").required(true))
+        .arg(opt("repository", "Private GitHub OWNER/REPO").required(true))
+        .arg(opt("branch", "Seed branch").required(true))
+        .arg(opt("seed", "Local full checkout of the pushed seed").required(true))
+        .arg(opt(
+            "application",
+            "Disambiguate the Google Web application",
+        ))
+        .arg(opt("create", "Create or resume a new Workspace by name").conflicts_with("reuse"))
+        .arg(opt("reuse", "Reuse a listed Workspace by exact ID")),
+    )
+}
+
 pub fn cli() -> Command {
     let discover = command("schema", "Discover installed operations offline")
         .arg(flag("index", "Return compact operation summaries"))
@@ -311,7 +338,9 @@ pub fn cli() -> Command {
         sync(),
     ])
     .subcommands(resources())
+    .subcommand(operator())
     .after_help(concat!(
+        "Operator commands:\n  operator  Prepare a team (see th operator --help)\n\n",
         "Start locally: th init ~/my-harness\nInspect: th doctor --json\n",
         "Discover: th schema --index --json\n",
         "Exit codes: 0 ok, 1 failure, 2 input, 3 access, 4 conflict, 5 pending, 6 partial."
@@ -328,6 +357,7 @@ pub fn leaf(mut m: &ArgMatches) -> (String, &ArgMatches) {
 
 pub fn authority(op: &str) -> &'static str {
     match op {
+        "operator.bootstrap" => "operator",
         "publish" => "editor",
         "member.invite" | "member.invitations" | "member.revoke" | "member.remove"
         | "member.role" => "owner",
@@ -339,6 +369,7 @@ pub fn authority(op: &str) -> &'static str {
 }
 fn effect(op: &str) -> &'static str {
     match op {
+        "operator.bootstrap" => "verify or create a Workspace and print deployment instructions",
         "cleanup" => "inspect or remove expired client-owned files",
         "schedule.add" => "save a disabled local task",
         "schedule.enable" => "authorize a recurring command and install a user timer",
@@ -390,7 +421,7 @@ pub fn argument_conflict(error: &clap::Error) -> Error {
         .data(json!({"conflicts":flags}))
 }
 pub fn allows_workspace(id: &str) -> bool {
-    !matches!(id, "init" | "workspace.forget")
+    !matches!(id, "init" | "workspace.forget" | "operator.bootstrap")
 }
 
 fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
@@ -432,7 +463,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     "skill.install"=>"optional terminal selection, explicit names or --all for automation",
     "init"=>"may prompt to replace a stale registration in a terminal",
     "schedule.run"|"schedule.enable" => "review in a terminal or confirm the saved review by ID",
-    "member.invite"=>"personal terminal required",
+    "operator.bootstrap"|"member.invite"=>"personal terminal required",
     "member.leave"|"member.remove"|"member.revoke"|"publish"=>"explicit confirmation",
     _=>"unattended"
     }});
@@ -458,6 +489,8 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 "Verify member invitations before trying another write.",
             "member.leave" | "member.role" | "member.remove" =>
                 "Read back membership before another change.",
+            "operator.bootstrap" =>
+                "Repeat the same command in the original home to check the saved Workspace ID before retrying creation.",
             "login" => "Use a personal terminal for authorization. Check whoami before retrying.",
             "update" => "Check the active version before trying the official installer.",
             _ => "Check the target, inputs and reported blockers before retrying.",
@@ -492,7 +525,10 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     v
 }
 fn operations(c: &Command, prefix: &str, items: &mut Vec<Value>, index: bool) {
-    for child in c.get_subcommands().filter(|c| !c.is_hide_set()) {
+    for child in c
+        .get_subcommands()
+        .filter(|c| !c.is_hide_set() || c.get_name() == "operator")
+    {
         let name = child.get_name();
         let id = if prefix.is_empty() {
             name.to_string()
