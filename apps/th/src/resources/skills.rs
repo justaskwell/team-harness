@@ -9,15 +9,35 @@ use std::{
 };
 
 pub(super) fn meta(path: &Path) -> Option<(String, String)> {
+    valid_metadata(&read_skill(path)?)
+}
+
+fn read_skill(path: &Path) -> Option<String> {
     let target = path.metadata().ok()?;
     if !target.is_file() || target.len() > 1024 * 1024 {
         return None;
     }
-    let raw = fs::read_to_string(path).ok()?;
-    valid_metadata(&raw)
+    fs::read_to_string(path).ok()
 }
 
 pub use th_resources::valid_metadata;
+
+fn keywords(path: &Path) -> String {
+    let Some(front) = read_skill(path).and_then(|raw| th_resources::frontmatter(&raw)) else {
+        return String::new();
+    };
+    let mut terms = Vec::new();
+    for group in [&front, &front["metadata"]] {
+        for key in ["keywords", "tags"] {
+            if let Some(list) = group[key].as_sequence() {
+                terms.extend(list.iter().filter_map(|v| v.as_str()));
+            } else if let Some(text) = group[key].as_str() {
+                terms.push(text);
+            }
+        }
+    }
+    terms.join(" ")
+}
 
 fn sources(w: Option<&Workspace>) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>)> {
     let home = workspace::home()?;
@@ -245,6 +265,10 @@ pub fn inspect(op: &str, m: &ArgMatches, w: Option<&Workspace>) -> Result<Value>
         }
         _ => {
             if op == "skill.search" {
+                for row in &mut rows {
+                    let path = Path::new(row["source"].as_str().unwrap()).join("SKILL.md");
+                    row["keywords"] = json!(keywords(&path));
+                }
                 filter(&mut rows, m);
             }
             let mut result = page(m, rows)?;

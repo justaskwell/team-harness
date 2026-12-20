@@ -111,6 +111,15 @@ pub fn layout<'a>(entries: impl Iterator<Item = (&'a str, &'a str)>) -> Result<(
 
 #[must_use]
 pub fn valid_metadata(raw: &str) -> Option<(String, String)> {
+    let value = frontmatter(raw)?;
+    let name = value["name"].as_str()?;
+    let purpose = value["description"].as_str()?;
+    (valid_name(name) && !purpose.trim().is_empty() && purpose.chars().count() <= 1024)
+        .then(|| (name.to_owned(), purpose.trim().to_owned()))
+}
+
+#[must_use]
+pub fn frontmatter(raw: &str) -> Option<serde_yaml_ng::Value> {
     let mut lines = raw.lines();
     if lines.next()? != "---" {
         return None;
@@ -118,13 +127,7 @@ pub fn valid_metadata(raw: &str) -> Option<(String, String)> {
     let mut front = String::new();
     for line in lines {
         if line == "---" {
-            let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(&front).ok()?;
-            let name = value["name"].as_str()?;
-            let purpose = value["description"].as_str()?;
-            return (valid_name(name)
-                && !purpose.trim().is_empty()
-                && purpose.chars().count() <= 1024)
-                .then(|| (name.to_owned(), purpose.trim().to_owned()));
+            return serde_yaml_ng::from_str(&front).ok();
         }
         front.push_str(line);
         front.push('\n');

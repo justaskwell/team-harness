@@ -15,12 +15,24 @@ use skills::{compare_sources, meta};
 pub use skills::{inspect, valid_metadata};
 
 fn filter(items: &mut Vec<Value>, m: &ArgMatches) {
-    let term = m.get_one::<String>("keyword").unwrap().to_lowercase();
-    items.retain(|r| {
-        ["name", "description"].iter().any(|k| {
-            r[k].as_str()
-                .is_some_and(|v| v.to_lowercase().contains(&term))
-        })
+    let query = m
+        .get_one::<String>("keyword")
+        .unwrap()
+        .trim()
+        .to_lowercase();
+    items.retain(|row| {
+        let text = format!(
+            "{} {} {}",
+            row["name"].as_str().unwrap_or_default(),
+            row["description"].as_str().unwrap_or_default(),
+            row["keywords"].as_str().unwrap_or_default()
+        )
+        .to_lowercase();
+        query.split_whitespace().all(|term| text.contains(term))
+    });
+    items.sort_by_key(|row| {
+        let name = row["name"].as_str().unwrap_or_default().to_lowercase();
+        (name != query, name)
     });
 }
 pub fn personal(op: &str, m: &ArgMatches, root: &Path) -> Result<Value> {
@@ -438,19 +450,26 @@ pub fn repo(op: &str, m: &ArgMatches, root: &Path) -> Result<Value> {
                 "Repository already registered",
             ));
         }
+        let required = || {
+            Error::input(
+                "DESCRIPTION_REQUIRED",
+                "Provide a nonempty --description for this repository",
+            )
+        };
+        let explicit = m.get_one::<String>("description").map(|s| s.trim());
+        if explicit == Some("") {
+            return Err(required());
+        }
         let r = remote(name)?;
+        let description = explicit
+            .or_else(|| r.description.as_deref().map(str::trim))
+            .filter(|s| !s.is_empty())
+            .ok_or_else(required)?
+            .to_owned();
         c.repositories.push(Entry {
             id: r.id,
             name: r.full_name,
-            description: r
-                .description
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| {
-                    Error::input(
-                        "DESCRIPTION_REQUIRED",
-                        "Register a purpose in repositories.yaml before sharing",
-                    )
-                })?,
+            description,
             url: format!("https://github.com/{name}.git"),
         });
     } else {

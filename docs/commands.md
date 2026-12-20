@@ -266,7 +266,7 @@ List registered repositories.
 
 ### th repo search
 
-Match a name or purpose.
+Match all terms across repository name and purpose.
 
 - `<keyword>` — Search text
 - `--limit` — Rows per page (default 50)
@@ -290,6 +290,7 @@ Show one catalog entry and local state.
 Register a GitHub repository in the local catalog.
 
 - `<repository>` — GitHub owner/repository
+- `--description` — Local purpose, defaults to the GitHub description
 
 ### th repo remove
 
@@ -335,7 +336,7 @@ List Skill sources, user links and conflicts.
 
 ### th skill search
 
-Search names and descriptions.
+Match all terms across names, descriptions, tags and keywords.
 
 - `<keyword>` — Search text
 - `--limit` — Rows per page (default 50)

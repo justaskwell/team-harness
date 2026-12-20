@@ -148,6 +148,13 @@ def local():
     cursor = found["next_cursor"]
     assert len(th("skill", "search", "timeout", "--cursor", cursor, cwd=root)["items"]) == 2
     th("skill", "search", "other", "--cursor", cursor, cwd=root, code=2)
+    th("skill", "search", "investigate", "--cursor", cursor, cwd=root, code=2)
+    file = d / "SKILL.md"
+    file.write_text(file.read_text().replace("description:", "tags: [故障排查, one]\nmetadata: {keywords: latency}\ndescription:"))
+    th("skill", "search", "timeout", "--cursor", cursor, cwd=root, code=2)
+    assert th("skill","search","THREE  排查 Latency timeout", cwd=root)["items"][0]["name"] == "three"
+    assert [i["name"] for i in th("skill","search","one",cwd=root)["items"]] == ["one","three"]
+    assert [i["name"] for i in th("skill","search","timeout",cwd=root)["items"]] == ["one","three","two"]
     shutil.copytree(d, personal / "three")
     th("skill", "show", "three", cwd=d, code=2)
     assert th("skill", "show", "three", "--source", d, cwd=d)["name"] == "three"
@@ -167,6 +174,15 @@ printf 'HTTP/2.0 200 OK\r\nX-Test: private-gh-fixture\r\n\r\n'
 echo '{"id":23,"full_name":"sample/login","description":"login service","default_branch":"main","archived":false}'
 """)
     gh.chmod(0o700)
+    add = ("repo", "add", "sample/login", "--description")
+    assert "DESCRIPTION_REQUIRED" in run(CLI, *add, " ", "--json", cwd=root, code=2)
+    normal = gh.read_text()
+    for desc in (normal, normal.replace('"login service"', 'null')):
+        gh.write_text(desc)
+        assert th(*add, "  账号管理  ", cwd=root)["published"] is False
+        assert th("repo","search","Sample 管理",cwd=root)["items"][0]["description"] == "账号管理"
+        th("repo","remove","sample/login",cwd=root)
+    gh.write_text(normal)
     th("repo", "add", "sample/login", cwd=root)
     assert th("repo", "search", "service", cwd=root)["items"][0]["id"] == 23
     repo = root / "repositories/sample/login"

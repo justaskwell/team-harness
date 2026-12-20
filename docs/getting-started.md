@@ -62,7 +62,7 @@ th skill show check-release-notes
 th diff
 ```
 
-Use Git to commit changes locally. Keep everyday guidance in `AGENTS.md`. For a code project, `th repo add owner/name` records a GitHub project in `repositories.yaml`. Read the catalog with `th repo list` or `th repo search <keyword>`. Use `th repo ensure owner/name` to obtain a checkout and `th repo sync owner/name` for an explicit update. These operations use your own GitHub CLI and Git access. Removing a catalog entry leaves the checkout on disk.
+Use Git to commit changes locally. Keep everyday guidance in `AGENTS.md`. For a code project, `th repo add owner/name` records a GitHub project in `repositories.yaml`. Pass `--description "Local purpose"` to override the GitHub description. A blank override is rejected. Search offline with quoted terms such as `th skill search "release 检查"`. All terms must match, and exact names sort first. Read the catalog with `th repo list` or `th repo search <keyword>`. Use `th repo ensure owner/name` to obtain a checkout and `th repo sync owner/name` for an explicit update. These operations use your own GitHub CLI and Git access. Removing a catalog entry leaves the checkout on disk.
 
 ## Use a Skill across projects
 

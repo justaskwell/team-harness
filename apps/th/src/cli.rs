@@ -87,7 +87,11 @@ fn resources() -> [Command; 2] {
         .subcommand_required(true)
         .subcommand(paged(command("list", "List registered repositories")))
         .subcommand(paged(
-            command("search", "Match a name or purpose").arg(arg("keyword", "Search text")),
+            command(
+                "search",
+                "Match all terms across repository name and purpose",
+            )
+            .arg(arg("keyword", "Search text")),
         ))
         .subcommand(paged(command(
             "status",
@@ -108,7 +112,15 @@ fn resources() -> [Command; 2] {
                 ),
             ]
             .map(|(name, about)| {
-                command(name, about).arg(arg("repository", "GitHub owner/repository"))
+                let cmd = command(name, about).arg(arg("repository", "GitHub owner/repository"));
+                if name == "add" {
+                    cmd.arg(opt(
+                        "description",
+                        "Local purpose, defaults to the GitHub description",
+                    ))
+                } else {
+                    cmd
+                }
             }),
         );
     let selection = |c: Command| {
@@ -132,7 +144,7 @@ fn resources() -> [Command; 2] {
             "List Skill sources, user links and conflicts",
         )))
         .subcommand(paged(
-            command("search", "Search names and descriptions").arg(arg("keyword", "Search text")),
+            command("search", "Match all terms across names, descriptions, tags and keywords").arg(arg("keyword", "Search text")),
         ))
         .subcommand(
             command("show", "Read one skill and list its resources")
