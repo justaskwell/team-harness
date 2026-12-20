@@ -10,17 +10,23 @@ Follow the [Codex setup](../README.md#start-with-the-th-skill). This option need
 
 ### Install the native client
 
-After v0.1.0 is published, download the installer from the [release](https://github.com/justaskwell/team-harness/releases/tag/v0.1.0) into an empty directory. Review it before running it. The installer checks the platform archive against the release checksums. Use `--agents none` for CLI-only setup. Omit `--version` to select the latest stable release.
+Download the installer from the [latest release](https://github.com/justaskwell/team-harness/releases/latest) into an empty directory. Review it before running it. The installer checks the platform archive against the release checksums. Use `--agents none` for a CLI-only setup or `--version 0.1.1` to pin a version.
 
 ```sh
-curl -fsSL https://github.com/justaskwell/team-harness/releases/download/v0.1.0/install.sh -o install.sh
-sh install.sh --version 0.1.0 --agents codex
-export PATH="$HOME/.th/bin:$PATH"
+curl -fsSL https://github.com/justaskwell/team-harness/releases/latest/download/install.sh -o install.sh
+sh install.sh --agents codex
+```
+
+The installer makes `th` available to your user. When `~/.local/bin` is already on PATH, the installer can link `th` there. Otherwise it can add `~/.th/bin` to a supported shell startup file. Follow the installer message and open a new terminal if needed. In the current shell you can always run `~/.th/bin/th`.
+
+```sh
 th --version
 th doctor --json
 ```
 
-The installer leaves shell profiles alone. The PATH change above lasts for this terminal. For a free Codex entry the installer links `~/.agents/skills/th` to the bundled Skill. It preserves an independent Skill. Start a new agent session after changing the active copy.
+If the Codex entry is free, the installer links `~/.agents/skills/th` to the bundled Skill. It preserves an independent Skill. Start a new agent session after changing the active copy.
+
+Already using v0.1.0? Automatic updates switch the client and managed Skill. To add a missing PATH entry to an existing installation, run the new installer once. See [installation and recovery](troubleshooting.md#installation-and-recovery) for shell support and conflicts.
 
 Eligible commands on a managed install can prepare a newer release in the background, at most once an hour. A later invocation activates the new executable and linked Skill together. Use `th update --json` to check immediately. Set `TH_AUTO_UPDATE=0` to disable automatic checks and activation. In CI preinstall a trusted version. See [repair, rollback and removal](troubleshooting.md) if an update fails. Client upgrades never sync a team or publish changes.
 
@@ -60,7 +66,9 @@ Use Git to commit changes locally. Keep everyday guidance in `AGENTS.md`. For a 
 
 ## Connect to a team
 
-Starting a new team? Follow the [operator and Owner setup](team-setup.md) first. For an existing team, get the HTTPS service URL from the operator. In a private terminal run `th login` and enter the URL or private invitation when prompted. Confirm the destination, then authorize Google in the browser. Verify the requested team and role before accepting an invitation. Keep the URL fragment, browser callback and credentials private.
+Starting a new team? Follow the [operator and Owner setup](team-setup.md) first. For an existing team, run `th login`. Type or paste the team URL or invitation link and press Enter. Both appear on screen. Press Enter on an empty line to reuse a single known team. You can also supply the address directly with `th login "<team-url>"`.
+
+Confirm the destination, authorize Google in the browser and check the team and role before accepting an invitation. A pasted second line cannot replace your confirmation. Keep browser callbacks and session credentials private.
 
 Login needs a browser on the same machine, an available loopback port 13315 and a writable home directory. On Linux, install `xdg-open` to launch the browser. Use the team alias from the login result.
 
@@ -118,6 +126,6 @@ Use `make integration` for a two-member local exercise and `make pack` for `apps
 
 ## Managed installations
 
-The [standalone launcher](../skills/th/scripts/th.sh) requires an available release for first use. Once assets are published, use `sh skills/th/scripts/install.sh --agents codex` for a managed client and Skill link or `--agents none` for the CLI only. The installer checks the platform archive against its release checksum. It preserves independent Skills and leaves shell profiles alone. Invoke `~/.th/bin/th` directly or add its directory to PATH.
+From the checkout, use `sh skills/th/scripts/install.sh --agents codex` for a managed release and Skill link or `--agents none` for the CLI only. Both use the [native installer](#install-the-native-client).
 
 Eligible managed operations can prepare an update in the background at most once an hour. A later launch activates the prepared CLI and Skill together. Use `TH_AUTO_UPDATE=0` to suppress both steps. CI should use a pinned preinstalled binary. `th update --json` requests an explicit update on a managed installation. It does not sync team resources or code.

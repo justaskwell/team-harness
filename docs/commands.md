@@ -1,6 +1,6 @@
 # Command reference
 
-Generated from `th 0.1.0` with `scripts/command_reference.py`.
+Generated from `th 0.1.1` with `scripts/command_reference.py`.
 Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
 
 Use `--workspace <directory>` to select an initialized root. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
@@ -54,9 +54,9 @@ List local workspaces and bindings.
 
 ### th login
 
-Verify a connection or sign in privately.
+Verify a connection or sign in to a team.
 
-- `<target>` — Service URL (prefer hidden input for invitations)
+- `<target>` — Team URL or invitation link (omit to type or paste)
 - `--application` — Choose one discovered application
 
 ### th whoami
@@ -81,7 +81,7 @@ List members and roles.
 
 ### th member invite
 
-Create one private invitation as Owner.
+Create a single-use invitation as Owner.
 
 - `--team` — Connection alias or ID
 - `--role` — Target role (`editor`, `viewer`)

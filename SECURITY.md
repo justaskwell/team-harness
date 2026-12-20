@@ -2,7 +2,7 @@
 
 Use the [service guide](apps/th-server/README.md) to configure a trusted gateway. Health and team discovery are public. Git, membership and publication require verified access. A user allowed to fetch can keep the branch's full history after access ends. Review all ancestors before sharing a repository.
 
-Treat invitation links as single-use credentials. Verify the service URL with the operator and check the account and role in the private terminal. Protect the workspace, including local previews, request records and Git recovery refs. Review instructions and scripts before using them.
+The login prompt displays team URLs and invitation links as you enter them. Anyone who can see your terminal can read them. An unused invitation can grant one person access, so share it with the intended member and revoke it if delivered to the wrong person. Check the destination, account and role before accepting. Protect the workspace, including local previews, request records and Git recovery refs. Review instructions and scripts before using them.
 
 The CLI saves one plaintext session per verified connection in `~/.th/credentials/` on macOS and Linux. It requires a private directory (`0700`) and owner-only regular files (`0600`). Other processes running as your OS user and anyone with access to unencrypted backups can read those sessions. Keep this directory out of shared storage, repositories and diagnostic bundles. Use `th logout --team <alias>` to sign out and check whether the service confirmed revocation.
 

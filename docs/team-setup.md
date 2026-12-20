@@ -114,6 +114,6 @@ th init ./team-work --team "$TEAM"
 git -C ./team-work rev-parse HEAD 'HEAD^{tree}'
 ```
 
-Compare both Git IDs to the reviewed official revision. Confirm the Owner and Workspace before granting access. When approved, run `th member invite --team "$TEAM" --role editor` privately and deliver the one-use link directly to the intended member. They enter it at the hidden `th login` prompt, verify the team, account and role, then [initialize their own copy](getting-started.md#connect-to-a-team). Check the member ID and role on both sides. If invitation creation was interrupted, inspect `th member invitations --team "$TEAM"` and revoke any undelivered invitation by its ID before replacing it.
+Compare both Git IDs to the reviewed official revision. Confirm the Owner and Workspace before granting access. When approved, run `th member invite --team "$TEAM" --role editor` privately and deliver the one-use link directly to the intended member. They type or paste it at the visible `th login` prompt, verify the team, account and role, then [initialize their own copy](getting-started.md#connect-to-a-team). Check the member ID and role on both sides. If invitation creation was interrupted, inspect `th member invitations --team "$TEAM"` and revoke any undelivered invitation by its ID before replacing it.
 
 For a first [reviewed publication](getting-started.md#share-a-tested-change), verify the other member can sync and use the selected files. Keep private edits local. Removing a member blocks new requests and leaves already downloaded files in their possession.

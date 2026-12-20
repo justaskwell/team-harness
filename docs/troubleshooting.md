@@ -7,7 +7,8 @@ Check the executable, directory and account first. Run `th --version`, `th docto
 | Symptom | Next step |
 | --- | --- |
 | The agent loads the service health Skill | Use the [client Skill](../skills/th/SKILL.md) and check its source with `th skill show th`. |
-| A command reports a personal step | Continue in a private terminal. Use `th login` for a hidden invitation prompt. Never paste the invitation or callback into a conversation. |
+| A command reports a personal step | Run `th login` in an interactive terminal. Type or paste the team URL or invitation link, press Enter and review the destination. Keep browser callbacks and session credentials private. |
+| The login prompt says “hidden” | This is the v0.1.0 prompt. Run `~/.th/bin/th update` on a managed installation and check the version. From v0.1.1 the prompt shows your input and accepts bracketed paste. |
 | Login is required after switching builds | Run `th login <service-url>` with the same account. The CLI leaves entries in older system stores untouched. |
 | The credential store is unavailable | Check that you own `~/.th` and only you can write to it. Verify ownership and modes of `~/.th/credentials/` (`0700`) and its session files (`0600`). Use real directories and regular files without links. Check metadata only. |
 | The identity service is unavailable | Keep local changes. Retry a read once connectivity returns. Cached roles alone cannot establish permission. |
@@ -39,9 +40,12 @@ Use `git status`, `th diff` and `th diff --incoming` to locate overlapping edits
 
 ## Installation and recovery
 
+- If `th` is missing, run `~/.th/bin/th --version` and `command -v th`. The [installer](getting-started.md#install-the-native-client) prefers a link at `~/.local/bin/th` when that directory is on PATH. It preserves an existing command or occupied link. Check which executable the shell resolves before using it.
+- The fallback updates `~/.zshrc` for zsh, `~/.bashrc` and the first applicable login file for Bash, or `~/.profile` for a POSIX login shell. Open a new terminal or run `export PATH="$HOME/.th/bin:$PATH"` for the current shell. CI and background updates skip this setup. For unsupported shells or custom startup files, add `~/.th/bin` to your user PATH manually.
+
 - For an unmanaged build, update through the original installation method. For a managed install, inspect `~/.th/current`, `~/.th/bin/th` and `~/.th/update.log`. Check that no installer is active before clearing a stale `.install-lock` directory.
 - To pin or roll back an available release, set `TH_AUTO_UPDATE=0` and use the trusted install script with `--version X.Y.Z`. Verify the binary and linked Skill before resuming work. Keep the last working version if a download or checksum fails.
-- To uninstall, first log out of each connection you want to revoke. Inspect the links. Remove only installer-owned files and links, including the managed Skill link pointing at `~/.th/current/skills/th`. Keep `~/.th/credentials/` for any connections you still use. Independently installed Skills, `~/.config/th`, Git checkouts and pending requests are separate. Preserve them unless you intend to retire them.
+- To uninstall, first log out of each connection you want to revoke. Remove `~/.local/bin/th` only if it points to `~/.th/bin/th`. If the installer added a `# Team Harness` PATH entry, remove just that entry. Inspect the links. Remove only installer-owned files and links, including the managed Skill link pointing at `~/.th/current/skills/th`. Keep `~/.th/credentials/` for any connections you still use. Independently installed Skills, `~/.config/th`, Git checkouts and pending requests are separate. Preserve them unless you intend to retire them.
 
 ## Building from source
 

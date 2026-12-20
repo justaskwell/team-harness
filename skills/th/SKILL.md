@@ -15,14 +15,14 @@ Use `th` on PATH or `"$HOME/.th/bin/th"`. Check the executable's version and hel
 sh "$SKILL_DIR/scripts/th.sh" --version
 ```
 
-The launcher downloads and verifies the native client on first use without editing shell profiles. It requires a published release. For a source checkout use its local build. In CI use a trusted preinstalled client. Never reinstall to retry a failed task.
+On first use the launcher downloads and verifies the published client. The installer sets up PATH for the user when possible. Use `"$HOME/.th/bin/th"` in the current session if the shell needs to reload its startup file. For a source checkout use its local build. In CI use a trusted preinstalled client. Never reinstall to retry a failed task.
 
 ## Work from the actual state
 
 Use `th schema --index --json` for discovery and `th schema publish --json` or another operation for details. Trust the installed version's capabilities. Use `--json` for unattended calls. Read the exit code, status, data and any blockers. A successful inspection may describe a pending operation.
 
 - Check setup with `th doctor --json`. Use `th workspace list --json` and `th --workspace <root> ...` when the directory matters. Preserve existing settings, history and same-named skills.
-- For personal use, initialize an empty directory with `th init <directory> --json`. To join, let the member enter the invitation privately and authorize `th login` in a personal terminal. Keep links, callback codes and credentials out of chat. Verify the account, team and role with `th whoami --json` before `th init <directory> --team <team> --json`.
+- For personal use, initialize an empty directory with `th init <directory> --json`. Run `th login` to type or paste a team URL or invitation link. The terminal displays the input. The member confirms the destination and completes browser authorization. Keep callback codes and credentials out of chat. Verify the account, team and role with `th whoami --json` before `th init <directory> --team <team> --json`.
 - Find specialist knowledge with `th skill search` and `th skill show`. Locate relevant projects with `th repo search` and prepare only the needed checkout with `th repo ensure`. In a nested checkout, use `th doctor` to find the enclosing team's instructions and available skills. Check the actual source used by the agent. Team access and project access are independent.
 - For team changes, inspect `th status` and `th diff`. Preview adoption with `th sync --dry-run`. If differences are unknown, check for a remote error or an unfetched target. To review an exact version, use `th sync --fetch-only`, `th diff --incoming` and `th sync --to <commit>`. Team status and diff cover shared paths. Also check `git status` for other local files before adoption. Explain any change to personal commit history. Updating the client with `th update` is separate from syncing a team or code repository.
 

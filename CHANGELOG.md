@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- Show team URLs and invitation links while typing or pasting in `th login`. Accept bracketed paste and require a separate confirmation before sign-in.
+- Set up the user PATH during native installation and first use of the standalone Skill. Preserve existing commands and independent Skills.
+- For installations upgraded from v0.1.0, run the [installer](docs/getting-started.md#install-the-native-client) once if `th` is missing from PATH.
+
 ## 0.1.0
 
 - Create offline personal workspaces, discover instructions and skills, and manage a GitHub project catalog.
