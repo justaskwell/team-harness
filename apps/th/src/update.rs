@@ -282,17 +282,12 @@ pub fn manual() -> Result<Value> {
             )
         })?
     };
-    let entry = workspace::home()?.join(".agents/skills/th");
-    let ownership = if fs::read_link(&entry).is_ok_and(|p| p == root.join("current/skills/th")) {
-        "managed"
-    } else if entry.exists() || entry.is_symlink() {
-        "independent"
-    } else {
-        "absent"
-    };
+    let guidance = crate::guidance::inspect(&active)?;
+    let warnings = guidance.get("warning").into_iter().collect::<Vec<_>>();
+    let ownership = &guidance["ownership"];
     Ok(
         json!({"previous_version":VERSION,"available_version":available,"active_version":active,"updated":active!=VERSION,
- "skill":ownership,"skill_updated":ownership=="managed"&&active!=VERSION,"pending":root.join("pending").is_symlink()}),
+ "guidance":guidance,"warnings":warnings,"skill":ownership,"skill_updated":ownership=="managed"&&active!=VERSION,"pending":root.join("pending").is_symlink()}),
     )
 }
 

@@ -1,6 +1,6 @@
 # Command reference
 
-Generated from `th 0.2.0` with `scripts/command_reference.py`.
+Generated from `th 0.3.0` with `scripts/command_reference.py`.
 Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
 
 Use `--workspace <directory>` to select an initialized root except for `init` and `workspace forget`, which take a directory argument. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.

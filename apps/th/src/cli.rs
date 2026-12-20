@@ -135,7 +135,7 @@ fn resources() -> [Command; 2] {
     let skill = command("skill", "Inspect Skills or manage user links to a workspace")
         .subcommand(selection(command("install","Link trusted workspace Skills into ~/.agents/skills"))
             .arg(opt("replace-from","For one name only, replace a link to this exact absolute source directory").conflicts_with("all"))
-            .after_help("In a terminal, omit names to choose. With --json, supply names or --all. Review a conflict before replacing its link. Files stay in place."))
+            .after_help("In a terminal, omit names to choose. With --json, supply names or --all. On SKILL_CONFLICT inspect both copies with th skill show <name> --source <directory>. Preserve personal files. Only switch a known link with --replace-from <old-directory> after approval. Verify workspace_link and conflict in th skill list --json."))
         .subcommand(selection(command("uninstall","Remove only user links to this workspace, keeping the Skills"))
             .after_help("Specify names or --all. Use --dry-run to check which links would be removed."))
         .subcommand_required(true)
@@ -191,7 +191,7 @@ fn schedule() -> Command {
             paged(command("status","Compare actual timers with approved tasks and inspect results").arg(name().required(false))),
             paged(command("logs","Inspect recent run summaries").arg(name()).arg(opt("run","Filter by one run ID"))),
         ])
-        .after_help("Example: th schedule add health --cron '0 9 * * *' -- th doctor --json\nUse th schedule enable health to start recurring execution.")
+        .after_help("Example: th schedule add health --cron '0 9 * * *' -- th doctor --json\nReview code, inputs and effects first. Approve schedule run for one execution or schedule enable for a timer. Check approval and timer_state with schedule status, then schedule logs. Reconcile unknown effects before retrying.")
 }
 fn publish() -> Command {
     let confirmation =
@@ -204,7 +204,7 @@ fn publish() -> Command {
         .arg(opt("message", "Publication message").short('m'))
         .arg(review())
         .arg(confirmation)
-        .after_help("Example: th publish AGENTS.md --review --json\nAfter approval: th publish --confirm <review-id> --json\nCheck pending results with th status --request <request-id>.")
+        .after_help("Example: th publish AGENTS.md --review --json\nAfter approval: th publish --confirm <review-id> --json\nCheck pending results with th status --request <request-id> before retrying. Preserve the request. If accepted, use th sync to finish alignment and inspect remaining edits with th diff.")
 }
 fn status() -> Command {
     paged(command(
@@ -229,6 +229,7 @@ fn sync() -> Command {
     .arg(dry().conflicts_with_all(["fetch-only", "to"]))
     .arg(flag("fetch-only", "Download without adoption").conflicts_with("to"))
     .arg(opt("to", "Adopt a reviewed full commit ID"))
+        .after_help("Inspect git status and th sync --dry-run first. Fetch with --fetch-only, inspect th diff --incoming, then use --to <commit> to adopt that exact version. Preserve local edits on conflict and check th status before retrying.")
 }
 pub fn cli() -> Command {
     let discover = command("schema", "Discover installed operations offline")
@@ -266,6 +267,7 @@ pub fn cli() -> Command {
         "directory",
         "New or existing root. A stale registration requires separate confirmation",
     ));
+    let init=init.after_help("On STALE_REGISTRATION check the path, team and mode. Resume a moved checkout in place. For an authorized fresh start, use the returned forget_args including --stale, then retry_args. Forget retires timers and removes the registration.");
     let diff = paged(command("diff", "Compare local layers or incoming changes"))
         .arg(flag(
             "incoming",

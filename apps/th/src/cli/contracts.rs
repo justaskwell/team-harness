@@ -52,10 +52,10 @@ pub(super) fn output_schema(id: &str) -> Value {
             "operation_id:string workspace_id:string invitation_id:string role:string expires_at:string",
         ),
         "doctor" => one(
-            "cli_version:string executable:string managed:boolean git:string? instructions:array workspace:string? mode:string? connections:integer official_skill:array skill_summary:object skills:array warnings:array storage:object schedules:array repository?:object",
+            "cli_version:string executable:string managed:boolean git:string? guidance:object agent_entries:array instructions:array workspace:string? mode:string? connections:integer official_skill:array skill_summary:object skills:array warnings:array storage:object schedules:array repository?:object",
         ),
         "update" => one(
-            "previous_version:string available_version:string active_version:string updated:boolean skill:string skill_updated:boolean pending:boolean",
+            "previous_version:string available_version:string active_version:string updated:boolean skill:string skill_updated:boolean pending:boolean guidance:object warnings:array",
         ),
         "cleanup" => one(
             "mode?:string dry_run:boolean candidates:array removed:array protected:array warnings:array retention_days:integer",

@@ -10,11 +10,11 @@ Follow the [Codex setup](../README.md#start-with-the-th-skill). This option need
 
 ### Install the native client
 
-Download the installer from the [latest release](https://github.com/justaskwell/team-harness/releases/latest) into an empty directory. Review it before running it. The installer checks the platform archive against the release checksums. Use `--agents none` for a CLI-only setup or `--version 0.1.3` to pin a version.
+For a managed client and matching Skill, use the recommended terminal installation. Download the installer from the [latest release](https://github.com/justaskwell/team-harness/releases/latest) into an empty directory. Review it before running it. The installer checks the platform archive against the release checksums. Use `--agents none` for a CLI-only setup or `--version 0.2.0` to pin a version.
 
 ```sh
 curl -fsSL https://github.com/justaskwell/team-harness/releases/latest/download/install.sh -o install.sh
-sh install.sh --agents codex
+sh install.sh
 ```
 
 The installer makes `th` available to your user. When `~/.local/bin` is already on PATH, the installer can link `th` there. Otherwise it can add `~/.th/bin` to a supported shell startup file. Follow the installer message and open a new terminal if needed. In the current shell you can always run `~/.th/bin/th`.
@@ -24,9 +24,9 @@ th --version
 th doctor --json
 ```
 
-If the Codex entry is free, the installer links `~/.agents/skills/th` to the bundled Skill. It preserves an independent Skill. Start a new agent session after changing the active copy.
+If the user entry is free, the installer links `~/.agents/skills/th` to the bundled Skill. It preserves an independent Skill. Start a new agent session after changing the active copy.
 
-Already using v0.1.0? Automatic updates switch the client and managed Skill. To add a missing PATH entry to an existing installation, run the new installer once. See [installation and recovery](troubleshooting.md#installation-and-recovery) for shell support and conflicts.
+Doctor reports observed configuration paths, which cannot prove that a running agent loaded the Skill. On `SKILL_VERSION_DRIFT`, refresh the independent copy with its original installer. Automatic updates switch the client and managed Skill. To add a missing PATH entry to an existing installation, run the new installer once. See [installation and recovery](troubleshooting.md#installation-and-recovery) for shell support and conflicts.
 
 Eligible commands on a managed install can prepare a newer release in the background, at most once an hour. A later invocation activates the new executable and linked Skill together. Use `th update --json` to check immediately. Set `TH_AUTO_UPDATE=0` to disable automatic checks and activation. In CI preinstall a trusted version. See [repair, rollback and removal](troubleshooting.md) if an update fails. Client upgrades never sync a team or publish changes.
 
@@ -171,10 +171,10 @@ Use `make integration` for a two-member local exercise and `make pack` for `apps
 
 The current client keeps connections in `~/.th/config.json`, registrations in `~/.th/workspaces/index.json` and sign-in sessions in `~/.th/credentials/`. Each checkout keeps its binding and recovery data in `.git/th/`. Personal tasks and approvals live in `~/.th/schedules/`. Logs stay under `~/.th/logs/`.
 
-A v0.1.3 upgrade imports the old settings on the first registry write. The first workspace write migrates that checkout independently. Read `th workspace list --json` and `th doctor --json` to check progress. Keep legacy files until their migration completes. See [storage recovery](troubleshooting.md#storage-and-cleanup).
+Keep the active `~/.th/` and `.git/th/` records across updates. See [storage recovery](troubleshooting.md#storage-and-cleanup).
 
 ## Managed installations
 
-From the checkout, use `sh skills/th/scripts/install.sh --agents codex` for a managed release and Skill link or `--agents none` for the CLI only. Both use the [native installer](#install-the-native-client).
+From the checkout, use `sh skills/th/scripts/install.sh` for a managed release and Skill link or `--agents none` for the CLI only. Both use the [native installer](#install-the-native-client).
 
 Eligible managed operations can prepare an update in the background at most once an hour. A later launch activates the prepared CLI and Skill together. Use `TH_AUTO_UPDATE=0` to suppress both steps. CI should use a pinned preinstalled binary. `th update --json` requests an explicit update on a managed installation. It does not sync team resources or code.

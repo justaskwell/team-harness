@@ -300,6 +300,7 @@ def install_path(releases):
     rc = user / ".zshrc"
     rc.write_text("# Preserve my edits")
     run("sh", installer, **env)
+    assert (user / ".agents/skills/th").is_symlink()
     first = rc.read_text()
     assert first.startswith("# Preserve my edits\n")
     run("sh", installer, **env)
@@ -316,7 +317,8 @@ def install_path(releases):
     assert not (user / ".bash_profile").exists() and not (user / ".profile").exists()
 
     user, env = profile("ci", "zsh")
-    run("sh", installer, CI="true", **env)
+    run("sh", installer, "--agents", "none", CI="true", **env)
+    assert not (user / ".agents").exists()
     assert not (user / ".zshrc").exists()
     (user / ".zshrc").symlink_to(user / "unrelated")
     run("sh", installer, **env)
@@ -404,7 +406,7 @@ exit 4
     assert run("th", "--version", PATH=path).strip() == version
     assert version == run(CLI, "--version").strip()
     assert not (home / ".agents/skills/th").exists()
-    run("sh", SCRIPTS / "install.sh", "--agents", "codex", PATH=path)
+    run("sh", SCRIPTS / "install.sh", PATH=path)
     skill = home / ".agents/skills/th"
     assert skill.is_symlink() and (skill / "SKILL.md").read_bytes() == (ROOT / "skills/th/SKILL.md").read_bytes()
     installed = home / ".th/bin/th"
@@ -443,7 +445,7 @@ exit 4
     skill.mkdir()
     (skill / "keep").touch()
     (releases / "SHA256SUMS").write_bytes(initial_sums)
-    run("sh", SCRIPTS / "install.sh", "--version", version.split()[1], "--agents", "codex")
+    run("sh", SCRIPTS / "install.sh", "--version", version.split()[1])
     assert (skill / "keep").exists() and (home / ".th/current").resolve() == current
     check_session()
     print("Verified standalone first use, corruption rejection, managed activation, opt-out, rollback and session preservation")
@@ -455,6 +457,22 @@ with tempfile.TemporaryDirectory() as tmp:
     tools.mkdir()
     base = {"PATH": f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(home),
             "GIT_CONFIG_NOSYSTEM": "1", "LANG": "C"}
+    custom = home / "custom"
+    custom.mkdir()
+    (custom / "config.toml").write_text("private-gh-fixture")
+    (home / ".cursor/skills").mkdir(parents=True)
+    entry = home / ".agents/skills/th"
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(custom)
+    for declared, status in [("", "unknown"), ("9.0.0", "drift"), (run(CLI,"--version").split()[1], "match")]:
+        (custom / "SKILL.md").write_text(f"---\nname: th\ndescription: Custom\nmetadata:\n  cli-version: '{declared}'\n---\n")
+        info=th("doctor",CODEX_HOME=str(custom))
+        paths={row["path"] for row in info["agent_entries"]}
+        assert {str(custom / "config.toml"),str(home / ".cursor/skills")} <= paths
+        assert info["guidance"]["status"] == status
+        assert ("SKILL_VERSION_DRIFT" in str(info["warnings"])) == (status == "drift")
+    entry.unlink()
+    entry.parent.rmdir()
     git_errors()
     local()
     workspace_recovery()

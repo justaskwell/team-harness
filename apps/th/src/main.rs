@@ -1,5 +1,6 @@
 mod cleanup;
 mod cli;
+mod guidance;
 mod identity;
 mod output;
 mod resources;

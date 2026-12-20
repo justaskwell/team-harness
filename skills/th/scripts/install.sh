@@ -7,21 +7,20 @@ fail() { printf '%s\n' "th: $*" >&2; exit 1; }
 root=${HOME:?Set HOME}/.th
 case "$HOME" in /*) ;; *) fail 'Use an absolute HOME.' ;; esac
 source=https://github.com/justaskwell/team-harness/releases
-version='' mode=install agents=auto
+version='' mode=install agents=standard
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --version) version=${2:?Missing version}; version=${version#v}; shift ;;
-        --agents) agents=${2:?Use codex or none}; shift ;;
+        --agents) agents=${2:?Use standard or none}; shift ;;
         --bootstrap) mode=bootstrap; agents=none ;;
         --prepare) mode=prepare; agents=none ;;
-        *) fail 'Usage: install.sh [--version X.Y.Z] [--agents codex|none]' ;;
+        *) fail 'Usage: install.sh [--version X.Y.Z] [--agents standard|none]' ;;
     esac
     shift
 done
 case "$agents" in
-    auto) agents=none; if command -v codex >/dev/null 2>&1; then agents=codex; fi ;;
-    codex|none) ;;
-    *) fail 'Unknown agent. Select codex or none.' ;;
+    standard|none) ;;
+    *) fail 'Unknown agent. Select standard or none.' ;;
 esac
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) platform=aarch64-apple-darwin ;;
@@ -137,7 +136,7 @@ if [ -L "$root/current" ] || [ -e "$root/current" ]; then
     check_version "$current" && [ "$target" = "releases/$current" ] || fail 'Unexpected current target.'
 fi
 entry=$HOME/.agents/skills/th
-if [ "$agents" = codex ]; then
+if [ "$agents" = standard ]; then
     if [ -L "$entry" ] || [ -e "$entry" ]; then
         if [ "$(readlink "$entry" || :)" != "$root/current/skills/th" ]; then
             printf 'Keeping independent Skill at %s\n' "$entry" >&2
@@ -207,6 +206,6 @@ fi
 replace_link "releases/$version" "$root/current"
 if [ -L "$root/pending" ]; then unlink "$root/pending"; fi
 if [ ! -L "$root/bin/th" ]; then ln -s ../current/th "$root/bin/th"; fi
-if [ "$agents" = codex ] && [ ! -L "$entry" ]; then ln -s "$root/current/skills/th" "$entry"; fi
+if [ "$agents" = standard ] && [ ! -L "$entry" ]; then ln -s "$root/current/skills/th" "$entry"; fi
 setup_path || printf 'PATH setup skipped. Check your startup files and user bin, or use %s/bin/th.\n' "$root" >&2
 printf 'Installed th %s at %s/bin/th\n' "$version" "$root"
