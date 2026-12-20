@@ -2,6 +2,8 @@
 
 The [handler](src/lib.rs) runs as a single ephemeral Cell component built for `wasm32-wasip2`. It exposes team discovery and mediates Git reads and selective publication. Cell verifies the application identity. A dedicated GitHub branch holds the team's resources and publication receipts.
 
+Start with the [operator walkthrough](../../docs/team-setup.md) to establish the first Workspace Owner, initialize the private branch and verify access.
+
 ## Configuration
 
 Use a dedicated Cell Space with a default identity Realm, a Google Web application and one business Workspace. The [manifest](cell.json) requests public transport so members can sign in without a shared access secret. Run this component only behind a Cell gateway that strips caller-supplied identity headers and injects verified ones. The application checks the expected Realm, Workspace and current role on every protected request.
@@ -14,9 +16,7 @@ Use a dedicated Cell Space with a default identity Realm, a Google Web applicati
 | `TH_GITHUB_BRANCH` | Cell variable | Official branch, for example `main` |
 | `TH_GITHUB_TOKEN` | Cell secret | Repository-scoped credential for Git reads and Git data writes |
 
-Register a Web sign-in application with Origin `http://127.0.0.1:13315` and redirect URI `http://127.0.0.1:13315/callback`. Have the designated team lead sign in through Cell application identity and verify or create the business Workspace before deployment. Confirm its sole Owner and record its ID. The service discovers the Space from Cell and advertises the configured Workspace. The CLI discovers compatible applications directly through Cell.
-
-For a new repository, copy the contents of [the example workspace](../../examples/team/) including dotfiles into an empty repository. Review the example and create the initial commit on the official branch. For an existing repository, verify the entire history first. All members can read all ancestors, including deleted files. Keep the branch linear and give only the service write access. A branch rewrite invalidates the assumptions behind verified history and recovery. Keep repository credentials out of client settings and workspaces.
+The service discovers the Space from Cell and advertises the configured Workspace. The CLI discovers compatible applications directly through Cell.
 
 ## HTTP behavior
 
@@ -51,17 +51,17 @@ cargo test --locked -p th-server cli_to_service -- --ignored --nocapture
 
 ### Independent deployment
 
-Use the Cell CLI with the intended operator account. Verify the default Realm, application, Workspace, branch, transport and deployment budget. Configure the four variables above and supply the credential through Cell's secret input. Use a repository-scoped token with Contents read/write and Metadata read-only. The manifest requests a 4 MiB buffered message, a 32 MiB stream and 32 MiB of memory. A publication must fit as a complete encoded request.
+Complete [team setup](../../docs/team-setup.md#configure-and-deploy) with the intended operator account. Verify the Realm, Workspace, branch, transport and deployment budget. The manifest requests a 4 MiB buffered message, a 32 MiB stream and 32 MiB of memory. A publication must fit as a complete encoded request.
 
 Set `SPACE` and `CELL_NAME` to the target values. Pack from the source root and inspect the archive digest. Deploy only after checking the target, the previous version and rollback plan.
 
 ```sh
 ARTIFACT="apps/th-server/.cell/artifacts/$CELL_NAME.tar.gz"
-cell pack --manifest-dir apps/th-server --cell "$CELL_NAME" --output "$ARTIFACT"
+python3 scripts/release_build.py cell pack --manifest-dir apps/th-server --cell "$CELL_NAME" --output "$ARTIFACT"
 cell deploy --space "$SPACE" --cell "$CELL_NAME" "$ARTIFACT"
 cell cell get --space "$SPACE" "$CELL_NAME" --json
 ```
 
-Compare the active Wasm digest and effective limits with the package. Verify public health, the two discovery fields and anonymous denial of protected requests. Sign in through the intended service URL, check the Owner role, initialize a clean client workspace and match the adopted commit and tree to GitHub. Keep team invitations and the first publication separate from deployment. To recover from a bad rollout, restore a verified service version or disable access during investigation. Preserve the team's Git history.
+Compare the active Wasm digest and effective limits with the package. Follow the [Owner checks](../../docs/team-setup.md#verify-before-inviting-anyone) before issuing invitations or publishing. To recover from a bad rollout, restore a verified service version or disable access during investigation. Preserve the team's Git history.
 
 Use `make build-server` for the component and `make pack` for the archive. Review the [build guide](../../CONTRIBUTING.md#workspace) and verify hosted identity, authorization, quotas and real GitHub access independently before deployment.

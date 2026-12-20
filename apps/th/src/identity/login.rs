@@ -198,12 +198,24 @@ fn open(raw: &str) -> Result<()> {
     } else {
         "/usr/bin/xdg-open"
     };
+    launch(program, raw)
+}
+
+fn launch(program: &str, raw: &str) -> Result<()> {
+    let unavailable = || {
+        Error::new(
+            3,
+            "BROWSER_UNAVAILABLE",
+            format!("Check {program} and retry sign-in in a local session with a default browser."),
+        )
+    };
     let mut child = Command::new(program)
         .arg(raw)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()?;
+        .spawn()
+        .map_err(|_| unavailable())?;
     if let Some(status) = child.wait_timeout(Duration::from_secs(10))? {
         if status.success() {
             return Ok(());
@@ -212,11 +224,7 @@ fn open(raw: &str) -> Result<()> {
         let _ = child.kill();
         let _ = child.wait();
     }
-    Err(Error::new(
-        3,
-        "BROWSER_UNAVAILABLE",
-        "Open a local session with a default browser and retry sign-in.",
-    ))
+    Err(unavailable())
 }
 
 pub(super) fn sign_in(api: &Api) -> Result<String> {
@@ -272,6 +280,15 @@ fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_browser_requires_a_personal_handoff() {
+        let home = tempfile::tempdir().unwrap();
+        let program = home.path().join("missing-opener");
+        let error = launch(program.to_str().unwrap(), "https://example.org/").unwrap_err();
+        assert_eq!(error.code, "BROWSER_UNAVAILABLE");
+        assert_eq!(error.exit, 3);
+    }
 
     #[test]
     fn callback_checks_host_path_state_and_duplicates() {
