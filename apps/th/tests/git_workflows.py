@@ -1,4 +1,5 @@
 """Exercise native Git through the th executable and a loopback service double."""
+import fcntl
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -25,7 +26,8 @@ def configured_home(root, owner, url):
 
 
 class Profile:
-    def __init__(self, root, name, server):
+    def __init__(self, root, name, server, binary=None):
+        self.binary = binary or sys.argv[1]
         url = f"http://127.0.0.1:{server.server_port}"
         self.home = configured_home(root, name, url)
         self.root = self.home / "team"
@@ -36,7 +38,7 @@ class Profile:
         self.th("init", str(self.root), "--team", "team")
 
     def th(self, *args, exit_code=0, cwd=None):
-        r = subprocess.run([sys.argv[1], *args, "--json"], env=self.env,
+        r = subprocess.run([self.binary, *args, "--json"], env=self.env,
                            cwd=cwd or (self.root if self.root.exists() else self.home),
                            capture_output=True, timeout=180, stdin=subprocess.DEVNULL)
         assert r.returncode == exit_code, (args, r.returncode, r.stdout, r.stderr)
@@ -96,6 +98,63 @@ esac
             paused.unlink(missing_ok=True)
 
 
+def upgrade(profile):
+    # Recreate a v0.1.3 checkout using real interrupted operation records.
+    # A read-only inspection must keep legacy state and every byte unchanged.
+    state = profile.root / ".git/th"
+    legacy = profile.root / ".local/team-harness"
+    legacy.parent.mkdir(exist_ok=True)
+    other = legacy.parent / "my notes"
+    other.write_text("private draft")
+    state.rename(legacy)
+    files = {f.name: f.read_bytes() for f in legacy.iterdir() if f.is_file()}
+    rows = profile.th("workspace", "list")["items"]
+    assert any(r["path"] == str(profile.root) and r["storage"] == "migration_pending" for r in rows)
+    profile.th("sync", "--dry-run")
+    profile.th("status")
+    assert not state.exists() and legacy.is_dir()
+    # A catalog mutation takes the write lock independently of team sync.
+    catalog = profile.root / "repositories.yaml"
+    original = catalog.read_bytes()
+    catalog.write_text("version: 1\nrepositories:\n- id: 10\n  name: test/remove\n"
+                       "  description: temporary\n  url: https://github.com/test/remove.git\n")
+    try:
+        profile.th("repo", "remove", "test/remove")
+    finally:
+        catalog.write_bytes(original)
+    assert not legacy.exists() and other.read_text() == "private draft"
+    assert all((state / file).read_bytes() == data for file, data in files.items())
+    other.unlink()
+    legacy.parent.rmdir()
+
+
+def cleanup(profile, protected, expired=None, recent=None):
+    # Unresolved records and pending adoption data carry no expiry. Even an
+    # otherwise removable preview must be retained while its checkout is busy.
+    timestamp = time.time() - 45 * 86400
+    for path in [*protected, *([expired] if expired else [])]:
+        os.utime(path, (timestamp, timestamp))
+    keep = {file: file.read_bytes() for file in protected}
+    expected = set()
+    if expired:
+        expected.add(expired)
+        keep[recent] = recent.read_bytes()
+        with (profile.root / ".git/th/operation.lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            report = profile.th("cleanup")
+            assert not report["removed"] and expired.exists()
+            assert any(x["reason"] == "BUSY" for x in report["protected"])
+    preview = profile.th("cleanup", "--dry-run")
+    assert not preview["removed"] and not preview["warnings"]
+    assert {Path(x["path"]) for x in preview["candidates"]} == expected, preview
+    assert all(file.exists() for file in expected)
+    actual = profile.th("cleanup")
+    assert actual["removed"] == preview["candidates"] and not actual["warnings"]
+    assert all(not file.exists() for file in expected)
+    assert all(file.read_bytes() == contents for file, contents in keep.items())
+    assert not profile.th("cleanup")["removed"]
+
+
 def interrupted_adoption(profile, fixture):
     (fixture.repository / "README.md").write_text("Resume this version\n")
     official = fixture.commit("Exercise a real process interruption")
@@ -103,7 +162,10 @@ def interrupted_adoption(profile, fixture):
     assert profile.git("rev-parse","HEAD")==official
     assert (profile.root / ".git/index.lock").exists()
     assert (profile.root/"README.md").read_text()!="Resume this version\n"
-    plan = profile.root / ".local/team-harness/adoption.json"
+    plan = profile.root / ".git/th/adoption.json"
+    upgrade(profile)
+    cleanup(profile, [plan, plan.parent / "index.next"])
+    assert (profile.root / ".git/index.lock").samefile(plan.parent / "index.next")
     original = plan.read_bytes()
     plan.write_text(json.dumps({**json.loads(original), "format": 999}))
     profile.th("sync", exit_code=4)
@@ -145,7 +207,7 @@ def nested_sources(profile):
     assert profile.th("status", cwd=task)["workspace"] == doctor["workspace"]
     profile.th("--workspace", task, "status", exit_code=2)
     profile.th("--workspace", task / "missing", "status", exit_code=2)
-    binding = profile.root / ".local/team-harness/workspace.json"
+    binding = profile.root / ".git/th/workspace.json"
     original = binding.read_bytes()
     binding.write_text(json.dumps({**json.loads(original), "format": 999}))
     profile.th("sync", "--dry-run", cwd=task, exit_code=4)
@@ -216,7 +278,7 @@ def oversized_publication(profile, fixture):
     blocked = profile.confirm(frozen, exit_code=2)
     assert blocked["preview_id"] == frozen and blocked["encoded_bytes"] == preview["encoded_bytes"]
     assert fixture.sends == before and path.read_bytes() == raw
-    assert (profile.root / ".local/team-harness" / (frozen + ".json")).is_file()
+    assert (profile.root / ".git/th" / (frozen + ".json")).is_file()
 
 
 def large_history(base, server, fixture):
@@ -238,6 +300,105 @@ def large_history(base, server, fixture):
         assert user.git("rev-parse","HEAD^{tree}")==fixture.git("rev-parse","HEAD^{tree}")
         user.git("fsck","--strict","--no-dangling")
     print(f"256 MiB incremental and fresh fetch + fsck OK, elapsed {time.monotonic()-start:.1f}s including setup", flush=True)
+
+
+def upgrade_legacy_peer(peer):
+    # Run only when an independently built v0.1.3 debug binary was supplied.
+    # Exercise the actual legacy writer, retaining a pending preview and an
+    # offline checkout attached to the same team.
+    trial = peer.home / "trial"
+    personal = peer.home / "personal"
+    peer.th("init", str(trial), "--team", "team")
+    peer.th("init", str(personal))
+    draft = peer.root / "README.md"
+    draft.write_text("Legacy unsent edit\n")
+    preview = peer.th("publish", "README.md", "--dry-run")
+    ids = {r["path"]: r["local_id"] for r in peer.th("workspace", "list")["items"]}
+    offline = trial.rename(peer.home / "unmounted")
+    peer.binary = sys.argv[1]
+    a = peer.th("workspace", "list")
+    assert a["user_migration_pending"] and len(a["items"]) == 3
+    assert peer.th("status", "--preview", preview["preview_id"]) == preview
+    assert (peer.home / ".config/th/config.json").exists()
+    assert peer.th("init", str(personal))["local_id"] == ids[str(personal)]
+    assert not (peer.home / ".config/th/config.json").exists()
+    assert (peer.root / ".local/team-harness/workspace.json").is_file()
+    peer.th("sync", "--fetch-only")
+    shutil.rmtree(peer.root / ".local")
+    assert peer.th("status", "--preview", preview["preview_id"]) == preview
+    assert draft.read_text() == "Legacy unsent edit\n"
+    offline.rename(trial)
+    peer.th("sync", cwd=trial)
+    rows = peer.th("workspace", "list")["items"]
+    assert {r["path"]: r["local_id"] for r in rows} == ids
+    assert all(r["storage"] == "current" for r in rows)
+    assert not (peer.home / ".th/schedules").exists()
+
+
+def shared_schedule(a, b, base, server):
+    # Suggestions travel with the Skill. Neither a link nor execution approval
+    # is part of the Git tree. A second checkout uses the very same connection.
+    legacy = os.environ.get("TH_TEST_LEGACY_CLI")
+    peer = Profile(base / "peer", "blair", server, legacy) if legacy else None
+    trial = b.home / "trial"
+    b.th("init", str(trial), "--team", "team")
+    package = ".agents/skills/manage-repositories"
+    task = "manage-repositories/discover"
+    recipe = a.root / package
+    (recipe / "scripts").mkdir(parents=True)
+    (recipe / "SKILL.md").write_text("---\nname: manage-repositories\ndescription: Discover accessible repositories.\n---\n")
+    (recipe / "schedules.yaml").write_text("""version: 1
+schedules:
+  - name: discover
+    description: Report accessible repositories missing from the catalog.
+    cron: "0 9 * * 1-5"
+    timeout: 120
+    run: ["python3", "scripts/discover.py", "--check"]
+""")
+    (recipe / "scripts/discover.py").write_text("""from pathlib import Path
+import os, sys
+assert sys.argv[1:] == ['--check']
+assert not os.environ.get('TH_TEST_SESSION')
+workspace = Path(os.environ['TH_WORKSPACE_ROOT'])
+assert (workspace / 'repositories.yaml').is_file()
+(workspace / '.git' / 'discovered').write_text('checked')
+""")
+    preview = a.th("publish", package, "--dry-run")
+    expected = {package + "/" + path for path in ("SKILL.md", "schedules.yaml", "scripts/discover.py")}
+    assert set(preview["paths"]) == expected
+    commit = a.confirm(preview["preview_id"])["commit"]
+    checkouts = [(a, a.root), (b, b.root), (b, trial)]
+    for directory in [b.root, trial]:
+        assert b.th("sync", cwd=directory)["adopted"] == commit
+    ids = set()
+    for profile, directory in checkouts:
+        data = profile.th("schedule", "list", "--source", "skill", cwd=directory)
+        row, = [r for r in data["items"] if r["task"] == task]
+        assert row["source"] == "skill" and row["approval"] == "none"
+        assert not row["enabled"] and row["timer_state"] == "inactive" and not row["blockers"], row
+        assert not (profile.home / ".agents/skills/manage-repositories").is_symlink()
+        assert not (directory / ".git/discovered").exists()
+        assert not (profile.home / ".th/schedules").exists()
+        ids.add(row["local_id"])
+    assert len(ids) == 3
+    if peer:
+        assert peer.th("sync")["adopted"] == commit
+        for name in expected:
+            assert (peer.root / name).read_bytes() == (a.root / name).read_bytes()
+        assert not (peer.root / ".git/discovered").exists()
+        assert not (peer.home / ".th/schedules").exists()
+        upgrade_legacy_peer(peer)
+    preview = b.th("schedule", "run", task, "--dry-run")
+    b.th("schedule", "run", task, "--confirm", preview["preview_id"], cwd=trial, exit_code=4)
+    result = b.th("schedule", "run", task, "--confirm", preview["preview_id"])
+    assert result["outcome"] == "success", result
+    for profile, directory in checkouts:
+        assert (directory / ".git/discovered").exists() == (directory == b.root)
+        data = profile.th("schedule", "show", task, cwd=directory)
+        assert not data["enabled"] and data["approval"] == "none"
+        assert bool(data["last_run"]) == (directory == b.root)
+    print("Shared schedule: one publication, two checkouts, isolated approval and execution" +
+          (", legacy peer" if peer else ""), flush=True)
 
 
 def flows(base, server, fixture):
@@ -264,17 +425,18 @@ def flows(base, server, fixture):
     assert any("recovery ref" in warning for warning in details["warnings"])
     preview = details["preview_id"]
     b.confirm(preview,exit_code=2)
-    state = a.root / ".local/team-harness"
+    state = a.root / ".git/th"
     snapshot = state / (preview + ".json")
     original = snapshot.read_bytes()
     snapshot.write_text(json.dumps({**json.loads(original), "format": 999}))
     a.confirm(preview,exit_code=4)
     assert fixture.sends == 0
     snapshot.write_bytes(original)
+    upgrade(a)
     assert a.th("status","--preview",preview) == details
     assert details["paths"] == ["README.md"] and details["remaining"] == ["AGENTS.md"]
     # An alias is a display choice. The connection and reviewed snapshot are stable.
-    registry = a.home / ".config/th/config.json"
+    registry = a.home / ".th/config.json"
     config = json.loads(registry.read_text())
     config["teams"]["renamed"] = config["teams"].pop("team")
     registry.write_text(json.dumps(config))
@@ -301,6 +463,8 @@ def flows(base, server, fixture):
     assert (b.root / "README.md").read_text() == "Shared edit\n"
     assert (b.root / "AGENTS.md").read_text() == "Use the team skills.\n"
     # Partial staging and a lost response survive transfer to another process.
+    obsolete = state / (a.preview("README.md", "-m", "Old draft") + ".json")
+    recent = state / (a.preview("README.md", "-m", "New draft") + ".json")
     readme.write_text("Staged edit\n")
     a.git("add","README.md")
     readme.write_text("Unstaged edit\n")
@@ -313,6 +477,9 @@ def flows(base, server, fixture):
     assert readiness["blockers"][0]["request_id"] == pending["request_id"]
     assert fixture.sends == 2
     request = state / ("req-" + staged + ".json")
+    upgrade(a)
+    cleanup(a, [request, state / (staged + ".json")], obsolete, recent)
+    assert fixture.sends == 2
     request_data = json.loads(request.read_bytes())
     request.write_text(json.dumps({**request_data, "format": 999}))
     a.confirm(staged,exit_code=4)
@@ -354,7 +521,7 @@ def flows(base, server, fixture):
     assert b.git("rev-parse","refs/team/base") == original_base
     assert b.git("rev-parse","HEAD") == original_base
     assert blocker.read_text() == "Private file\n"
-    assert not (b.root / ".local/team-harness/adoption.json").exists()
+    assert not (b.root / ".git/th/adoption.json").exists()
     blocker.unlink()
     target = b.th("sync","--fetch-only")["target"]
     assert b.th("diff","--incoming")["total_items"] == 2
@@ -393,6 +560,7 @@ def flows(base, server, fixture):
     assert a.git("rev-parse","HEAD^") == clash["target"]
     assert (a.root/"AGENTS.md").read_text() == "Reviewed resolution\n"
     assert private.read_text() == "Private\n"
+    shared_schedule(a, b, base, server)
     # Trigger automatic segmentation by truncating a response.
     for index in range(3):
         (fixture.repository/"README.md").write_text(f"Version {index}\n")
@@ -410,6 +578,7 @@ def flows(base, server, fixture):
     assert b.git("rev-parse","refs/team/base")==latest
     saved = b.th("status")
     assert saved["verified"] and saved["verified"] not in (newest,latest)
+    upgrade(b)
     fixture.denied_packs.clear()
     assert b.th("sync")["adopted"]==newest
     assert b.th("status")["verified"] is None

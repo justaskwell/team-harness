@@ -1,0 +1,547 @@
+//! A template is data. A recurring authorization is local to one registration.
+mod engine;
+mod native;
+mod runs;
+pub(crate) mod store;
+
+use crate::{Error, Result, Workspace, page, resources::links::valid_name, workspace};
+use clap::ArgMatches;
+use engine::Task;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    io::{self, Write},
+};
+use store::{Grant, Settings, Store, digest};
+
+fn validate_name(name: &str) -> Result<()> {
+    if name.split('/').count() > 2 || !name.split('/').all(valid_name) {
+        return Err(Error::input(
+            "INVALID_TASK",
+            "Use a personal name or skill/task",
+        ));
+    }
+    Ok(())
+}
+fn local_id(w: &Workspace) -> Result<&str> {
+    w.binding["local_id"]
+        .as_str()
+        .ok_or_else(|| Error::new(4, "WORKSPACE_CONFLICT", "Check the registered local ID"))
+}
+fn source(name: &str) -> &'static str {
+    if name.contains('/') {
+        "skill"
+    } else {
+        "personal"
+    }
+}
+fn stamp() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+fn changed() -> Error {
+    Error::new(
+        4,
+        "SCHEDULE_REVIEW_REQUIRED",
+        "The task, input files or workspace changed. Review a new preview.",
+    )
+    .data(json!({"requires_user":true,"next_action":"schedule.show"}))
+}
+fn unknown() -> Error {
+    Error::input(
+        "UNKNOWN_TASK",
+        "Check th schedule list and any recipe errors",
+    )
+}
+fn fingerprint(w: &Workspace, t: &Task, inputs: &Value) -> Result<String> {
+    let owner = if w.binding["mode"] == "team" {
+        let c = w.team()?;
+        json!([
+            c["server"],
+            c["workspace_id"],
+            c["account_id"],
+            c["binding_id"],
+            c["application_id"]
+        ])
+    } else {
+        Value::Null
+    };
+    digest(&(&w.binding, owner, t, inputs))
+}
+fn defined(w: &Workspace, name: &str, s: &Settings) -> Result<Option<Task>> {
+    if !name.contains('/') {
+        return Ok(s.personal.clone());
+    }
+    let (tasks, warnings) = engine::discover(&w.root)?;
+    if let Some(task) = tasks.into_iter().find(|t| t.name == name) {
+        return Ok(Some(task));
+    }
+    let prefix = format!(".agents/skills/{}/", name.split('/').next().unwrap());
+    if let Some(problem) = warnings.iter().find(|p| {
+        p["path"]
+            .as_str()
+            .is_some_and(|path| path.starts_with(&prefix))
+    }) {
+        return Err(Error::input(
+            "SCHEDULE_INVALID_RECIPE",
+            "Review the package before executing it",
+        )
+        .data(problem.clone()));
+    }
+    Ok(None)
+}
+fn effective(mut task: Task, s: &Settings) -> Task {
+    if let Some(cron) = &s.cron {
+        task.cron.clone_from(cron);
+    }
+    if let Some(limit) = s.timeout {
+        task.timeout = limit;
+    }
+    task
+}
+pub fn retire(id: &str) -> Result<()> {
+    let mut failure = None;
+    for mut s in store::all(id)? {
+        if s.grant.is_none() && !s.timer_pending {
+            continue;
+        }
+        let name = s.name.clone();
+        if let Err(e) = (Store { id, name: &name }).disable(&mut s, false) {
+            failure = Some(e);
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+pub fn readiness() -> Result<()> {
+    native::available()
+}
+fn check_inputs(w: &Workspace, t: &Task) -> Result<Value> {
+    if workspace::state(&w.root)
+        .join("adoption.json")
+        .try_exists()?
+    {
+        return Err(Error::new(
+            4,
+            "ALIGNMENT_REQUIRED",
+            "Resume interrupted adoption before running tasks",
+        ));
+    }
+    engine::inspect(&w.root, t)
+}
+
+fn details(
+    w: &Workspace,
+    store: &Store,
+    original: Option<Task>,
+    s: &Settings,
+    verbose: bool,
+) -> Result<Value> {
+    let mut blockers = Vec::new();
+    let mut timer = if s.timer_pending {
+        "cleanup_pending"
+    } else {
+        "inactive"
+    }
+    .to_string();
+    let mut approval = "none";
+    let mut next = None;
+    if let Some(grant) = &s.grant {
+        timer = match native::inspect(store.id, store.name, &s.revision, &grant.cron) {
+            Ok(state) => state,
+            Err(e) => {
+                blockers.push(json!({"code":e.code,"requires_user":false}));
+                "unavailable".into()
+            }
+        };
+        if timer != "installed" && timer != "unavailable" {
+            blockers.push(json!({"code":"SCHEDULE_TIMER_DRIFT","requires_user":false}));
+        }
+        approval = "stale";
+        next = native::next(&grant.cron).ok();
+    }
+    if s.timer_pending {
+        blockers.push(json!({"code":"SCHEDULE_CLEANUP_INCOMPLETE","requires_user":false}));
+    }
+    let mut row = json!({"task":store.name,"source":source(store.name),"local_id":store.id,"enabled":s.grant.is_some(),
+        "timer_state":timer,"backend":native::backend(),"next_run_at":next,"catch_up":"coalesce_on_wake"});
+    if let Some(task) = original {
+        if verbose {
+            row["overrides"] = json!({"cron":s.cron,"timeout":s.timeout});
+            row["recommended_cron"] = json!(task.cron);
+            row["recommended_timeout"] = json!(task.timeout);
+        }
+        let task = effective(task, s);
+        row["description"] = json!(task.description);
+        row["cron"] = json!(task.cron);
+        row["timeout"] = json!(task.timeout);
+        match check_inputs(w, &task) {
+            Ok(input) => {
+                if let Some(g) = &s.grant
+                    && g.fingerprint == fingerprint(w, &task, &input)?
+                {
+                    approval = "current";
+                }
+                if verbose {
+                    row["inputs"] = input;
+                }
+            }
+            Err(e) => blockers.push(json!({"code":e.code,"requires_user":false})),
+        }
+    } else {
+        blockers.push(json!({"code":"TASK_SOURCE_MISSING","requires_user":true}));
+    }
+    if approval == "stale" {
+        blockers.push(json!({"code":"SCHEDULE_REVIEW_REQUIRED","requires_user":true}));
+    }
+    let runs = store.runs()?;
+    if let Some(active) = &runs.active {
+        row["active_run"] = active.clone();
+        if !store.running(active)? {
+            blockers.push(json!({"code":"SCHEDULE_OUTCOME_UNKNOWN","requires_user":true,"next_action":"schedule.remove"}));
+            row["active_run"]["outcome"] = json!("unknown");
+        }
+    }
+    row["last_run"] = json!(runs.last);
+    row["active_run_id"] = runs
+        .active
+        .as_ref()
+        .map_or(Value::Null, |a| a["run_id"].clone());
+    row["approval"] = json!(approval);
+    row["blockers"] = json!(blockers);
+    Ok(row)
+}
+
+fn inspect(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
+    let id = local_id(w)?;
+    let name = m
+        .try_get_one::<String>("task")
+        .ok()
+        .flatten()
+        .map(String::as_str);
+    if let Some(n) = name {
+        validate_name(n)?;
+    }
+    if op == "schedule.logs" {
+        let name = name.unwrap();
+        let mut rows = Store { id, name }.logs()?;
+        if let Some(run) = m.get_one::<String>("run") {
+            rows.retain(|v| v["run_id"] == *run);
+        }
+        return page(m, rows);
+    }
+    let filter = m.try_get_one::<String>("source").ok().flatten();
+    let (tasks, warnings) = engine::discover(&w.root)?;
+    let mut defs: BTreeMap<_, _> = tasks
+        .into_iter()
+        .map(|t| (t.name.clone(), Some(t)))
+        .collect();
+    for s in store::all(id)? {
+        defs.entry(s.name).or_insert(s.personal);
+    }
+    let mut rows = Vec::new();
+    for (key, t) in defs {
+        if name.is_some_and(|n| key != n) || filter.is_some_and(|f| f != source(&key)) {
+            continue;
+        }
+        let store = Store { id, name: &key };
+        rows.push(details(
+            w,
+            &store,
+            t,
+            &store.settings()?,
+            op == "schedule.show",
+        )?);
+    }
+    if name.is_some() {
+        return rows
+            .pop()
+            .ok_or_else(|| unknown().data(json!({"warnings":warnings})));
+    }
+    let mut data = page(m, rows)?;
+    data["warnings"] = json!(warnings);
+    data["local_id"] = json!(id);
+    Ok(data)
+}
+
+struct Plan {
+    body: Value,
+    task: Option<Task>,
+    state: Settings,
+}
+fn plan(op: &str, m: &ArgMatches, w: &Workspace, store: &Store) -> Result<Plan> {
+    let name = store.name;
+    let mut state = store.settings()?;
+    let mut body = json!({"operation":op,"local_id":store.id,"task":name,"source":source(name),
+        "backend":native::backend(),"blockers":[],"workspace":w.root});
+    let mut task = None;
+    let mut facts = json!({"state":state,"binding":w.binding,"root":w.root,
+        "backend":native::backend(),"uid":rustix::process::geteuid().as_raw()});
+    body["user_id"] = facts["uid"].clone();
+    if matches!(op, "schedule.disable" | "schedule.remove") {
+        if state.revision.is_empty()
+            && store.runs()?.active.is_none()
+            && defined(w, name, &state)?.is_none()
+        {
+            return Err(unknown());
+        }
+        body["plan"] = json!({"enabled":false,"remove_settings":op=="schedule.remove","active_run":store.runs()?.active,
+            "remove_timer":state.grant.is_some() || state.timer_pending});
+    } else {
+        let mut chosen = if op == "schedule.add" {
+            if !valid_name(name) {
+                return Err(Error::input(
+                    "INVALID_TASK",
+                    "Personal tasks have an unqualified name",
+                ));
+            }
+            if state.personal.is_some() {
+                return Err(Error::new(
+                    4,
+                    "TASK_EXISTS",
+                    "Choose a new name or inspect the existing task",
+                ));
+            }
+            Task {
+                name: name.into(),
+                description: format!("Personal task {name}"),
+                cron: String::new(),
+                timeout: 300,
+                run: m.get_many::<String>("program").unwrap().cloned().collect(),
+            }
+        } else {
+            effective(defined(w, name, &state)?.ok_or_else(unknown)?, &state)
+        };
+        if op != "schedule.run" {
+            if let Some(v) = m.get_one::<String>("cron") {
+                chosen.cron.clone_from(v);
+            }
+            if let Some(v) = m.get_one::<String>("timeout") {
+                chosen.timeout = v
+                    .parse()
+                    .map_err(|_| Error::input("INVALID_TIMEOUT", "Use positive whole seconds"))?;
+            }
+        }
+        let input = check_inputs(w, &chosen)?;
+        let approved = fingerprint(w, &chosen, &input)?;
+        if op == "schedule.enable" {
+            native::available()?;
+            facts["timer_state"] = json!(if let Some(g) = &state.grant {
+                native::inspect(store.id, name, &state.revision, &g.cron)?
+            } else {
+                "inactive".to_string()
+            });
+            body["timer_state"] = facts["timer_state"].clone();
+            if m.contains_id("cron") {
+                state.cron = Some(chosen.cron.clone());
+            }
+            if m.contains_id("timeout") {
+                state.timeout = Some(chosen.timeout);
+            }
+        } else if op == "schedule.run" {
+            facts["previous_attempt"] = store.runs()?.manual.unwrap_or_default()["run_id"].clone();
+        }
+        facts["approved"] = json!(approved);
+        body["plan"] = json!({"inputs":input,"cron":chosen.cron,"timeout":chosen.timeout,"description":chosen.description,
+            "execution":match op{"schedule.run"=>"once","schedule.enable"=>"recurring",_=>"disabled"},
+            "previously_approved":state.grant.as_ref().map(|g|&g.fingerprint),"fingerprint":approved});
+        if op == "schedule.enable" {
+            body["plan"]["overrides"] = json!({"cron":state.cron,"timeout":state.timeout});
+            body["next_run_at"] = json!(native::next(&chosen.cron)?);
+        }
+        task = Some(chosen);
+    }
+    body["preview_id"] = json!(digest(&(op, name, facts, &body["plan"]))?);
+    Ok(Plan { body, task, state })
+}
+
+fn approve(plan: &Value, confirmed: Option<&String>, interactive: bool) -> Result<()> {
+    if let Some(id) = confirmed {
+        return if plan["preview_id"] == *id {
+            Ok(())
+        } else {
+            Err(changed())
+        };
+    }
+    if !interactive {
+        return Err(Error::input(
+            "SCHEDULE_CONFIRMATION_REQUIRED",
+            "Review --dry-run, then repeat with --confirm <preview-id>",
+        )
+        .data(json!({"requires_user":true,"next_action":plan["operation"],"dry_run":true})));
+    }
+    eprint!(
+        "{}Apply this action as the current user? [y/N] ",
+        crate::output::human(plan.clone())
+    );
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if matches!(answer.trim(), "y" | "Y" | "yes") {
+        Ok(())
+    } else {
+        Err(Error::input("CANCELLED", "No schedule changes applied"))
+    }
+}
+fn enable(store: &Store, state: &mut Settings, task: &Task, fp: &str) -> Result<()> {
+    let _lease = store.claim()?;
+    if let Some(g) = &state.grant
+        && g.fingerprint == fp
+        && native::inspect(store.id, store.name, &state.revision, &task.cron)? == "installed"
+    {
+        // Identical timing may still pin an explicit personal override.
+        return store.save(state);
+    }
+    state.grant = None;
+    state.timer_pending = true;
+    state.revision = uuid::Uuid::new_v4().to_string();
+    store.save(state)?;
+    native::install(store.id, store.name, &state.revision, &task.cron).map_err(|e| {
+        Error::new(
+            6,
+            "SCHEDULE_CLEANUP_INCOMPLETE",
+            "Task is inactive. Inspect the timer and retry enablement or disable.",
+        )
+        .data(json!({"reason":e.code,"enabled":false,"next_action":"schedule.status"}))
+    })?;
+    state.grant = Some(Grant {
+        fingerprint: fp.into(),
+        activated: stamp(),
+        cron: task.cron.clone(),
+    });
+    state.timer_pending = false;
+    store.save(state)
+}
+pub fn run(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Result<Value> {
+    let id = local_id(w)?;
+    if matches!(
+        op,
+        "schedule.list" | "schedule.show" | "schedule.status" | "schedule.logs"
+    ) {
+        return inspect(op, m, w);
+    }
+    let name = m.get_one::<String>("task").unwrap();
+    validate_name(name)?;
+    let store = Store { id, name };
+    let confirmation = m.get_one::<String>("confirm");
+    if op == "schedule.run"
+        && let Some(token) = confirmation
+        && let Some(result) = runs::replay(&store, token)?
+    {
+        return result;
+    }
+    let preview = plan(op, m, w, &store)?.body;
+    if m.get_flag("dry-run") {
+        return Ok(preview);
+    }
+    approve(&preview, confirmation, interactive)?;
+    let guard = w.locked()?;
+    // Recheck the reviewed attempt under the same lease as its durable claim.
+    let _manual = (op == "schedule.run").then(|| store.claim()).transpose()?;
+    if let Some(token) = confirmation
+        && op == "schedule.run"
+        && let Some(result) = runs::replay(&store, token)?
+    {
+        return result;
+    }
+    let Plan {
+        body,
+        task,
+        mut state,
+    } = plan(op, m, w, &store)?;
+    if body["preview_id"] != preview["preview_id"] {
+        return Err(changed());
+    }
+    if op == "schedule.run" {
+        return runs::start(
+            w,
+            &store,
+            &task.unwrap(),
+            &body["plan"]["inputs"],
+            guard,
+            None,
+            body["preview_id"].as_str(),
+        );
+    }
+    match op {
+        "schedule.add" => {
+            state.personal = task;
+            state.revision = uuid::Uuid::new_v4().to_string();
+            store.save(&state)?;
+        }
+        "schedule.enable" => enable(
+            &store,
+            &mut state,
+            &task.unwrap(),
+            body["plan"]["fingerprint"].as_str().unwrap(),
+        )?,
+        _ => store.disable(&mut state, op == "schedule.remove")?,
+    }
+    Ok(
+        json!({"local_id":id,"task":name,"enabled":state.grant.is_some(),"removed":op=="schedule.remove",
+        "active_run":store.runs()?.active,"revision":state.revision,"operation":op}),
+    )
+}
+pub use engine::launch;
+pub use runs::worker;
+
+pub fn diagnostics(w: Option<&Workspace>) -> Result<Value> {
+    let dir = workspace::home()?.join(".th/schedules");
+    let mut findings = Vec::new();
+    let rows = workspace::registrations(&workspace::config()?);
+    let mut timers = match native::managed_labels() {
+        Ok(timers) => timers,
+        Err(e) => {
+            findings.push(json!({"code":e.code,"backend":native::backend()}));
+            std::collections::BTreeSet::new()
+        }
+    };
+    for entry in store::directories(&dir)? {
+        let id = entry.file_name().unwrap().to_string_lossy();
+        let registered = rows.iter().any(|r| r["local_id"] == id.as_ref());
+        let local = w.filter(|ws| ws.binding["local_id"] == id.as_ref());
+        let tasks = match store::all(&id) {
+            Ok(v) => v,
+            Err(e) => {
+                findings.push(json!({"local_id":id,"code":e.code}));
+                continue;
+            }
+        };
+        for s in tasks {
+            if s.grant.is_some() || s.timer_pending {
+                timers.remove(&native::label(&id, &s.name));
+            }
+            let store = Store {
+                id: &id,
+                name: &s.name,
+            };
+            let mut report =
+                |code: &str| findings.push(json!({"local_id":id,"task":s.name,"code":code}));
+            if !registered && (s.timer_pending || s.grant.is_some()) {
+                report("ORPHANED_SCHEDULE");
+            } else if s.timer_pending {
+                report("SCHEDULE_CLEANUP_INCOMPLETE");
+            } else if let Some(grant) = &s.grant {
+                if let Some(ws) = local {
+                    match defined(ws, &s.name, &s).and_then(|t| details(ws, &store, t, &s, false)) {
+                        Ok(row) => {
+                            for blocker in row["blockers"].as_array().unwrap() {
+                                report(blocker["code"].as_str().unwrap());
+                            }
+                        }
+                        Err(e) => report(&e.code),
+                    }
+                } else if native::inspect(&id, &s.name, &s.revision, &grant.cron)
+                    .as_deref()
+                    .ok()
+                    != Some("installed")
+                {
+                    report("SCHEDULE_TIMER_DRIFT");
+                }
+            }
+        }
+    }
+    for label in timers {
+        findings
+            .push(json!({"code":"ORPHANED_SCHEDULE","backend":native::backend(),"label":label}));
+    }
+    Ok(json!(findings))
+}

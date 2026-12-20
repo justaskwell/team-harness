@@ -176,6 +176,7 @@ impl Profile {
             .env_clear()
             .env("HOME", self.home.path())
             .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("TH_AUTO_UPDATE", "0")
             .env("TH_TEST_CELL_API", &self.origin)
             .env("TH_TEST_SESSION", format!("binding.{}", self.user))
             .env("NO_PROXY", "127.0.0.1")
@@ -229,6 +230,22 @@ fn cli_to_service() {
     )
     .unwrap();
     fs::write(directory.join("fixture.bin"), [0, 1, 255]).unwrap();
+    fs::write(
+        directory.join("schedules.yaml"),
+        r#"version: 1
+schedules:
+  - name: check
+    description: Write a local test marker.
+    cron: "0 9 * * 1-5"
+    run: ["sh", "check.sh"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        directory.join("check.sh"),
+        r#"touch "$TH_WORKSPACE_ROOT/.git/task-ran""#,
+    )
+    .unwrap();
     let preview = alex.run(
         0,
         &[
@@ -263,6 +280,17 @@ fn cli_to_service() {
         [0, 1, 255]
     );
     assert!(!blair.root.join("AGENTS.md").exists());
+    for who in [&alex, &blair] {
+        let list = who.run(0, &["schedule", "list", "--source", "skill"]);
+        let task = &list["items"][0];
+        assert_eq!(task["task"], "task/check");
+        assert_eq!(task["approval"], "none");
+        assert_eq!(task["enabled"], false);
+        assert_eq!(task["timer_state"], "inactive");
+        assert_eq!(task["blockers"], json!([]));
+        assert!(!who.home.path().join(".th/schedules").exists());
+        assert!(!who.root.join(".git/task-ran").exists());
+    }
     state.revoked.store(true, Ordering::Release);
     blair.run(3, &["sync"]);
     assert!(blair.root.join(".agents/skills/task/SKILL.md").exists());

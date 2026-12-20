@@ -43,13 +43,103 @@ fn conflict(code: &str, msg: &str) -> Error {
     Error::new(4, code, msg)
 }
 
+// Reuse the wire and local record readers during migration. Never resume a
+// submission, reconcile Git refs or rewrite the user's files here.
+pub fn verify_storage(
+    w: &crate::workspace::Workspace,
+    state: &Path,
+    names: &[String],
+) -> Result<()> {
+    let connection = w.team()?;
+    let t = Team {
+        root: &w.root,
+        state: state.to_owned(),
+        connection: &connection,
+    };
+    let binding = t.binding()?;
+    let mut requests = std::collections::HashMap::new();
+    for r in t.requests()? {
+        oid(&r.base)?;
+        oid(&r.tree)?;
+        if let Some(commit) = &r.commit {
+            oid(commit)?;
+        }
+        requests.insert(r.preview_id.clone(), r);
+    }
+    for name in names {
+        if name.starts_with("req-") {
+            continue; // Parsed together by requests().
+        }
+        if name.starts_with("p_") {
+            let p = t.frozen(name)?;
+            if let Some(r) = requests.remove(name)
+                && (r.base != p.base || r.tree != p.expected_tree)
+            {
+                return Err(invalid("Submission does not match its preview"));
+            }
+            continue;
+        }
+        if name == "adoption" {
+            t.verify_pending_index()?;
+            continue;
+        }
+        let data: Value = record(&state.join(format!("{name}.json")))?;
+        if data["binding"] != binding {
+            return Err(invalid("Different team or checkout"));
+        }
+        let field = |key: &str| {
+            data[key]
+                .as_str()
+                .ok_or_else(|| invalid("Missing checkpoint field"))
+        };
+        match name.as_str() {
+            "target" => {
+                oid(field("head")?)?;
+                oid(field("tree")?)?;
+            }
+            "history-proof" => {
+                oid(field("commit")?)?;
+            }
+            _ if name.strip_prefix("review-") == Some(oid(field("target")?)?)
+                && !field("fingerprint")?.is_empty() => {}
+            _ => return Err(invalid("Unknown review record")),
+        }
+    }
+    if requests.values().any(publish::Submission::pending) {
+        return Err(invalid("The pending request is missing its preview"));
+    }
+    Ok(())
+}
+
+// Caller holds the checkout lock and separately enforces retention and ownership.
+pub fn expired_candidates(w: &crate::Workspace) -> Result<Vec<PathBuf>> {
+    let state = crate::workspace::state(&w.root);
+    if w.binding["mode"] != "team" || state.join("adoption.json").try_exists()? {
+        return Ok(Vec::new());
+    }
+    let connection = w.team()?;
+    let t = Team {
+        root: &w.root,
+        state,
+        connection: &connection,
+    };
+    t.requests()?;
+    t.preview_ids()?
+        .into_iter()
+        .map(|id| {
+            t.frozen(&id)?;
+            Ok(t.state.join(format!("{id}.json")))
+        })
+        .collect()
+}
+
 pub fn publication_blocker(w: &crate::workspace::Workspace) -> Result<()> {
-    let _lock = w.locked()?;
+    let _lock = w.read_locked()?;
     let connection = w.team()?;
     Team {
         root: &w.root,
         connection: &connection,
-        state: w.root.join(crate::workspace::STATE),
+        state: crate::workspace::state(&w.root),
     }
     .ready_to_preview()
 }
@@ -64,7 +154,7 @@ pub fn run(
     let ctx = Team {
         root,
         connection,
-        state: root.join(crate::workspace::STATE),
+        state: crate::workspace::state(root),
     };
     match op {
         "init" | "sync" => ctx.sync(m, op == "init"),

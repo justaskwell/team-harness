@@ -1,8 +1,12 @@
+mod migration;
 mod registration;
+mod registry;
 
-use crate::{Error, Result, git, page, team};
+pub use registry::{config, ensure_user, modify_config};
+
+use crate::{Error, Result, git, team};
 use clap::ArgMatches;
-pub use registration::forget;
+pub use registration::{by_id, diagnostics, forget, list};
 use registration::{check_directory, entry, resolve};
 use serde_json::{Value, json};
 use std::{
@@ -13,8 +17,10 @@ use std::{
 };
 use uuid::Uuid;
 
-pub const STATE: &str = ".local/team-harness";
-const META: &str = ".local/team-harness/workspace.json";
+pub const STATE: &str = ".git/th";
+const LEGACY: &str = ".local/team-harness";
+const META: &str = ".git/th/workspace.json";
+const OLD_META: &str = ".local/team-harness/workspace.json";
 
 pub fn home() -> Result<PathBuf> {
     env::var_os("HOME")
@@ -22,35 +28,26 @@ pub fn home() -> Result<PathBuf> {
         .filter(|p| p.is_absolute())
         .ok_or_else(|| Error::new(1, "HOME_REQUIRED", "Set HOME to an absolute path"))
 }
-fn config_dir() -> Result<PathBuf> {
-    Ok(home()?.join(".config/th"))
-}
-pub fn config() -> Result<Value> {
-    let path = config_dir()?.join("config.json");
-    match fs::read(path) {
-        Ok(b) => {
-            let c: Value = serde_json::from_slice(&b)?;
-            if !c.is_object()
-                || ["teams", "personal"]
-                    .iter()
-                    .any(|k| c.get(k).is_some_and(|v| !v.is_object()))
-            {
-                return Err(Error::new(1, "BAD_CONFIG", "Invalid workspace registry"));
-            }
-            Ok(c)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({"teams":{},"personal":{}})),
-        Err(e) => Err(e.into()),
-    }
-}
 pub fn lock(file: &Path) -> Result<File> {
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
     let f = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+        .custom_flags(flags.bits().cast_signed())
         .open(file)?;
+    lock_file(f)
+}
+fn lock_file(f: File) -> Result<File> {
+    let m = f.metadata()?;
+    if !m.is_file() || m.nlink() != 1 || m.uid() != rustix::process::geteuid().as_raw() {
+        return Err(Error::new(
+            4,
+            "UNSAFE_LOCK",
+            "Expected an owned single-link regular lock file.",
+        ));
+    }
     exclusive(f)
 }
 fn exclusive(f: File) -> Result<File> {
@@ -74,16 +71,6 @@ pub fn write(file: &Path, data: &[u8]) -> Result<()> {
     tmp.persist(file).map_err(|e| e.error)?;
     File::open(dir)?.sync_all()?;
     Ok(())
-}
-pub fn modify_config<T>(f: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
-    let dir = config_dir()?;
-    fs::create_dir_all(&dir)?;
-    owned(&dir)?;
-    let _lock = lock(&dir.join("registry.lock"))?;
-    let mut c = config()?;
-    let result = f(&mut c)?;
-    write(&dir.join("config.json"), &serde_json::to_vec_pretty(&c)?)?;
-    Ok(result)
 }
 fn owned(path: &Path) -> Result<()> {
     let meta = path.symlink_metadata()?;
@@ -129,7 +116,7 @@ pub fn connection(selector: Option<&str>) -> Result<Value> {
         ),
     }
 }
-fn registrations(c: &Value) -> Vec<Value> {
+pub fn registrations(c: &Value) -> Vec<Value> {
     let mut rows = Vec::new();
     let mut add = |list: &Value, team: &Value, alias: Option<&str>| {
         for (id, path) in list.as_object().into_iter().flatten() {
@@ -142,8 +129,23 @@ fn registrations(c: &Value) -> Vec<Value> {
     }
     rows
 }
-pub fn list(m: &ArgMatches) -> Result<Value> {
-    page(m, registrations(&config()?))
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+pub fn state(root: &Path) -> PathBuf {
+    if root
+        .join(STATE)
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        && root.join(LEGACY).is_dir()
+    {
+        return root.join(LEGACY);
+    }
+    root.join(STATE)
 }
 
 pub struct Workspace {
@@ -165,11 +167,22 @@ impl Workspace {
         }
         Ok(t)
     }
+    pub fn read_locked(&self) -> Result<File> {
+        self.guard(false)
+    }
     pub fn locked(&self) -> Result<File> {
-        let guard = match operation_lock(&self.root)? {
-            Some(f) => f,
-            None => lock(&self.root.join(STATE).join("operation.lock"))?,
-        };
+        ensure_user()?;
+        let guard = self.guard(true)?;
+        if state(&self.root) == self.root.join(LEGACY) {
+            migration::checkout(self)?;
+        }
+        Ok(guard)
+    }
+    fn guard(&self, create: bool) -> Result<File> {
+        if read_binding(&self.root)? != self.binding {
+            return Err(conflict());
+        }
+        let guard = operation_lock(&self.root, create)?;
         // A concurrent forget may have run between discovery and acquisition.
         if read_binding(&self.root)? != self.binding
             || !entry(&config()?, &self.root)?
@@ -181,16 +194,22 @@ impl Workspace {
     }
 }
 // Read-only inspection and forgetting a path need no new files in the checkout.
-fn operation_lock(root: &Path) -> Result<Option<File>> {
+fn operation_lock(root: &Path, create: bool) -> Result<File> {
+    // Serialize the handoff from a checkout with no operation.lock to its
+    // first writer. Readers must exclude that writer without creating a file.
+    let dir = state(root);
+    let guard = exclusive(File::open(&dir)?)?;
+    check_directory(&dir, &guard)?;
+    let path = dir.join("operation.lock");
     let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
     match File::options()
         .read(true)
         .custom_flags(flags.bits().cast_signed())
-        .open(root.join(STATE).join("operation.lock"))
+        .open(&path)
     {
-        Ok(f) if f.metadata()?.is_file() => exclusive(f).map(Some),
-        Ok(_) => Err(conflict()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(f) => lock_file(f),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => lock(&path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(guard),
         Err(e) => Err(e.into()),
     }
 }
@@ -202,16 +221,37 @@ fn conflict() -> Error {
     )
 }
 fn read_binding(root: &Path) -> Result<Value> {
-    for dir in ["", ".git", ".local", STATE] {
-        owned(&root.join(dir))?;
+    owned(root)?;
+    owned(&root.join(".git"))?;
+    if !root.join(".git/HEAD").symlink_metadata()?.is_file() || root.canonicalize()? != root {
+        return Err(conflict());
     }
-    let p = root.join(META);
-    if !p.symlink_metadata()?.is_file() {
+    let storage = state(root);
+    if storage == root.join(LEGACY) {
+        owned(&root.join(".local"))?;
+    } else if !root.join(".local").is_symlink()
+        && !root.join(LEGACY).is_symlink()
+        && root.join(LEGACY).is_dir()
+        && (root.join(OLD_META).try_exists()? || root.join(OLD_META).is_symlink())
+    {
+        return Err(Error::new(
+            4,
+            "MIGRATION_CONFLICT",
+            "Both checkout layouts contain a binding. Preserve both and compare their operation records.",
+        ));
+    }
+    owned(&storage)?;
+    let p = storage.join("workspace.json");
+    let metadata = p.symlink_metadata()?;
+    if !metadata.is_file()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.nlink() != 1
+    {
         return Err(conflict());
     }
     let b: Value = serde_json::from_slice(&fs::read(p)?)?;
     if b["format"] != 1
-        || b["local_id"].as_str().is_none_or(str::is_empty)
+        || !b["local_id"].as_str().is_some_and(valid_id)
         || !matches!(
             (b["mode"].as_str(), b["connection_id"].as_str()),
             (Some("personal"), None) | (Some("team"), Some(_))
@@ -223,6 +263,7 @@ fn read_binding(root: &Path) -> Result<Value> {
 }
 fn registry_matches(row: &Value, root: &Path, b: &Value) -> bool {
     row["path"] == json!(root)
+        && row["mode"] == b["mode"]
         && row["local_id"] == b["local_id"]
         && row["connection_id"] == b["connection_id"]
 }
@@ -244,8 +285,15 @@ pub fn find(explicit: Option<&str>) -> Result<Option<Workspace>> {
             _ => e.into(),
         })?;
     let rows = registrations(&config()?);
+    if let Some(name) = explicit {
+        let target: PathBuf = std::path::absolute(name)?.components().collect();
+        registration::check_redirect(&target, &dir, &rows)?;
+    }
     for path in dir.ancestors() {
-        let marked = path.join(META).try_exists()? || path.join(META).is_symlink();
+        let marked = [META, OLD_META].iter().any(|item| {
+            let p = path.join(item);
+            p.is_file() || p.is_symlink()
+        });
         let registered = rows.iter().any(|row| row["path"] == json!(path));
         if marked || registered {
             let b = read_binding(path).map_err(|_| conflict())?;
@@ -371,6 +419,10 @@ pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
         }
         if let Some(row) = &replace {
             registration::remove(c, &root, row)?;
+            if root.try_exists()? && fs::read_dir(&root)?.next().is_some() {
+                return Err(conflict());
+            }
+            crate::schedule::retire(row["local_id"].as_str().ok_or_else(conflict)?)?;
         } else if fresh && entry(c, &root)?.is_some() {
             return Err(conflict());
         }

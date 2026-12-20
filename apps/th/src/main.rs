@@ -1,8 +1,10 @@
+mod cleanup;
 mod cli;
 mod identity;
 mod output;
 mod resources;
 mod runtime;
+mod schedule;
 mod team;
 mod update;
 mod workspace;
@@ -38,6 +40,7 @@ fn execute(m: &ArgMatches) -> Result<Value> {
     match op {
         "schema" => return cli::schema(m),
         "update" => return update::manual(),
+        "cleanup" => return cleanup::run(explicit, m.get_flag("dry-run")),
         "workspace.list" => return workspace::list(m),
         "login" => return identity::run(op, m, None, interactive),
         "workspace.forget" => return workspace::forget(m),
@@ -45,7 +48,13 @@ fn execute(m: &ArgMatches) -> Result<Value> {
         _ => {}
     }
     let found = workspace::find(explicit)?;
-    if matches!(op, "doctor" | "skill.list" | "skill.search" | "skill.show") {
+    if op == "doctor" {
+        let mut data = resources::inspect(op, m, found.as_ref())?;
+        data["storage"] = workspace::diagnostics(found.as_ref())?;
+        data["schedules"] = schedule::diagnostics(found.as_ref())?;
+        return Ok(data);
+    }
+    if matches!(op, "skill.list" | "skill.search" | "skill.show") {
         return resources::inspect(op, m, found.as_ref());
     }
     if op == "status"
@@ -85,11 +94,26 @@ fn execute(m: &ArgMatches) -> Result<Value> {
             "Use th init <directory> or select an existing root with --workspace",
         )
     })?;
+    workspace_op(op, m, &w, interactive)
+}
+fn workspace_op(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Result<Value> {
     if matches!(op, "skill.install" | "skill.uninstall") {
         let _guard = (!m.get_flag("dry-run")).then(|| w.locked()).transpose()?;
         return resources::links::run(op, m, &w.root, interactive);
     }
-    let _guard = w.locked()?;
+    if op.starts_with("schedule.") {
+        return schedule::run(op, m, w, interactive);
+    }
+    let inspect = matches!(
+        op,
+        "diff" | "repo.show" | "repo.list" | "repo.search" | "repo.status"
+    ) || (op == "status" && !m.contains_id("request"))
+        || (op == "sync" && m.get_flag("dry-run"));
+    let _guard = if inspect {
+        w.read_locked()?
+    } else {
+        w.locked()?
+    };
     if op.starts_with("repo.") {
         return resources::repo(op, m, &w.root);
     }
@@ -123,11 +147,17 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
     let needs_root = matches!(
         id,
         "publish" | "sync" | "diff" | "status" | "skill.install" | "skill.uninstall"
-    ) || id.starts_with("repo.");
+    ) || id.starts_with("repo.")
+        || id.starts_with("schedule.");
     let auth = cli::authority(id);
     if needs_root && w.is_none() {
         blockers.push(json!({"code":"WORKSPACE_REQUIRED","requires_user":false}));
         action = Some("workspace.list");
+    } else if id == "schedule.enable"
+        && let Err(e) = schedule::readiness()
+    {
+        blockers.push(json!({"code":e.code,"requires_user":true}));
+        action = Some("doctor");
     } else if id == "update" && !update::managed() {
         blockers.push(json!({"code":"UNMANAGED_INSTALL","requires_user":false}));
     } else if id == "publish"
@@ -179,7 +209,26 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
 }
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().collect();
-    let machine = args.iter().any(|a| a == "--json");
+    if args.get(1).is_some_and(|a| a == "__schedule-exec") {
+        return schedule::launch(&args[2..]);
+    }
+    if args.get(1).is_some_and(|a| a == "__schedule-worker") {
+        if let [_, _, id, task, revision] = &args[..] {
+            return match schedule::worker(
+                &id.to_string_lossy(),
+                &task.to_string_lossy(),
+                &revision.to_string_lossy(),
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => ExitCode::from(e.exit),
+            };
+        }
+        return ExitCode::from(2);
+    }
+    let machine = args
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--json");
     if update::startup(&args) {
         return ExitCode::SUCCESS;
     }

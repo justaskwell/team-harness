@@ -22,6 +22,7 @@ For a terminal-first setup, see [install the native client](docs/getting-started
 - **Across projects.** Run `th skill install` to [choose trusted workspace Skills](docs/getting-started.md#use-a-skill-across-projects) for your user account. The links follow your local checkout.
 - **Team access.** An operator [sets up one Cell service](docs/team-setup.md) and a private GitHub branch. Members sign in through Cell. Access to business code stays with each member's own GitHub account.
 - **Review and share.** Inspect changes with `th diff`. Run `th publish` to choose files, even from the same local commit. The service records a reviewed selection as one commit. Other members choose when to adopt it with `th sync`.
+- **Local checks.** [Schedule a personal command or a Skill task](docs/schedules.md) on macOS or Linux. Review the code and choose a time for each checkout. Sync leaves execution disabled until you approve it.
 - **Automation.** Agents use `th schema --index --json` to discover commands and `th status --for publish --json` to check readiness. A publication requires approval of a specific preview. Use `th login` to type or paste a team URL or invitation link, then complete sign-in in the browser.
 
 [Walkthrough](docs/getting-started.md) · [Commands](docs/commands.md) · [Recovery](docs/troubleshooting.md) · [Build and test](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)

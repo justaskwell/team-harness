@@ -317,6 +317,18 @@ impl Team<'_> {
         let plan: Plan = super::record(&record)?;
         Ok(plan.base == base && plan.binding == self.binding()?)
     }
+    pub(super) fn verify_pending_index(&self) -> Result<()> {
+        let plan: Plan = super::record(&self.state.join("adoption.json"))?;
+        let pending = self.state.join("index.next");
+        if plan.binding != self.binding()?
+            || plan.branch != fs::read_to_string(self.state.join("branch"))?
+            || !pending.symlink_metadata()?.is_file()
+            || digest(&pending)? != plan.new_index
+        {
+            return Err(stale());
+        }
+        Ok(())
+    }
     pub(super) fn resume_adoption(&self) -> Result<Option<Value>> {
         let record = self.state.join("adoption.json");
         if !record.try_exists()? {

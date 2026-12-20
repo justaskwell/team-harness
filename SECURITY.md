@@ -6,6 +6,8 @@ The login prompt displays team URLs and invitation links as you enter them. Anyo
 
 The CLI saves one plaintext session per verified connection in `~/.th/credentials/` on macOS and Linux. It requires a private directory (`0700`) and owner-only regular files (`0600`). Other processes running as your OS user and anyone with access to unencrypted backups can read those sessions. Keep this directory out of shared storage, repositories and diagnostic bundles. Use `th logout --team <alias>` to sign out and check whether the service confirmed revocation.
 
+Scheduled checks run as your OS user. Review the command, scripts, helpers and dependencies before enabling a task. A private working copy and filtered environment do not isolate a process from your files or account. Keep secrets out of recipes and arguments. Disable scheduled tasks before removing a client installation. See [execution and permissions](docs/schedules.md#what-to-trust).
+
 Install only from a trusted source. A release checksum can detect a corrupt download. Anyone able to replace both an archive and its checksum can alter the program. Keep independently installed Skills under your own update policy.
 
 If the repository offers **Security → Report a vulnerability**, use that private channel. Otherwise contact a maintainer privately or request a private contact without including details in a public discussion. Include the affected revision, expected and observed behavior and a minimal example using synthetic data.

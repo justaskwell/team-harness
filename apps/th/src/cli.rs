@@ -123,6 +123,40 @@ fn resources() -> [Command; 2] {
 fn dry() -> Arg {
     flag("dry-run", "Preview without applying")
 }
+fn schedule() -> Command {
+    let name = || arg("task", "Personal name or exact skill/task");
+    let cron = || {
+        opt(
+            "cron",
+            "Local minute, hour, day, month and weekday (Sunday 0)",
+        )
+    };
+    let timeout = || {
+        opt(
+            "timeout",
+            "Maximum run time in seconds (1-86400, default 300)",
+        )
+    };
+    let review = |command: Command| {
+        command.arg(dry()).arg(opt("confirm", "Repeat the reviewed arguments with the exact preview ID").conflicts_with("dry-run"))
+            .after_help("In a terminal review before applying. For automation use --dry-run --json first, then replace --dry-run with --confirm <preview-id> after approval.")
+    };
+    command("schedule", "Inspect and manage local jobs for one workspace")
+        .subcommand_required(true)
+        .subcommands([
+            paged(command("list","List personal tasks and Skill suggestions").arg(opt("source","Filter by task origin").value_parser(["personal","skill"]))),
+            command("show","Inspect launch inputs, timing, approval and blockers").arg(name()),
+            review(command("add","Save a disabled personal command").arg(name()).arg(cron().required(true)).arg(timeout())
+                .arg(arg("program","After -- pass a program and literal arguments, including any child options").num_args(1..).last(true))),
+            review(command("enable","Approve recurring execution or update local timing").arg(name()).arg(cron()).arg(timeout())),
+            review(command("disable","Revoke future starts and remove this timer").arg(name())),
+            review(command("remove","Retire local settings while keeping Skill files").arg(name())),
+            review(command("run","Run once without changing the schedule").arg(name())),
+            paged(command("status","Compare actual timers with approved tasks and inspect results").arg(name().required(false))),
+            paged(command("logs","Inspect recent run summaries").arg(name()).arg(opt("run","Filter by one run ID"))),
+        ])
+        .after_help("Example: th schedule add health --cron '0 9 * * *' -- th doctor --json\nUse th schedule enable health to start recurring execution.")
+}
 fn publish() -> Command {
     let confirmation = opt("confirm", "Send the exact approved local preview ID")
         .conflicts_with_all(["paths", "all", "staged", "worktree", "message", "dry-run"]);
@@ -215,6 +249,12 @@ pub fn cli() -> Command {
         .arg(flag("non-interactive", "Never prompt or open a browser").global(true));
     main.subcommands([
         discover,
+        schedule(),
+        command(
+            "cleanup",
+            "Reclaim expired local data, keeping workspaces and pending operations",
+        )
+        .arg(dry()),
         command("update", "Check and activate a managed client release"),
         check,
         init,
@@ -260,6 +300,12 @@ pub fn authority(op: &str) -> &'static str {
 }
 fn effect(op: &str) -> &'static str {
     match op {
+        "cleanup" => "inspect or remove expired client-owned files",
+        "schedule.add" => "save a disabled local task",
+        "schedule.enable" => "authorize a recurring command and install a user timer",
+        "schedule.disable" => "revoke recurring approval and disable the timer",
+        "schedule.remove" => "retire the local task and timer, keeping shared files",
+        "schedule.run" => "execute the approved command once as this user",
         "publish" => "freeze a local preview or publish the approved version",
         "sync" => "download or adopt a team version",
         "member.invite" | "member.revoke" | "member.remove" | "member.leave" | "member.role" => {
@@ -310,6 +356,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     "login"=>"browser authorization may be required",
     "skill.install"=>"optional terminal selection, explicit names or --all for automation",
     "init"=>"may prompt to replace a stale registration in a terminal",
+    id if id.starts_with("schedule.") && effect(id) != "inspect" => "review in a terminal or confirm the exact preview noninteractively",
     "member.invite"=>"personal terminal required",
     "member.leave"|"member.remove"|"member.revoke"|"publish"=>"explicit confirmation",
     _=>"unattended"
@@ -339,7 +386,19 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                     json!("one explicit name and its exact previous link target, never with --all");
             }
         }
+        if id.starts_with("schedule.") {
+            v["workspace_required"] = json!(true);
+            if effect(id) != "inspect" {
+                v["unattended_forms"] = json!([{"required":["dry-run"],"effect":"inspect"},{"required":["confirm"],"repeat_arguments":true,"effect":effect(id)}]);
+            }
+            if id == "schedule.add" {
+                v["separator"] =
+                    json!("Place all options before --, followed by the program and its arguments");
+            }
+        }
         v["recovery"] = json!(match id {
+            id if id.starts_with("schedule.") =>
+                "Inspect schedule status and logs before retrying. Review changed files and use a new preview after changes.",
             "skill.install" =>
                 "Inspect skill list and conflict items. Review both sources before replacing a known link with --replace-from. Recheck after any failure.",
             "skill.uninstall" =>
@@ -360,6 +419,11 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             _ => "Check the target, inputs and reported blockers before retrying.",
         });
         v["output"] = json!(match id {
+            "cleanup" => "dry_run, candidates, removed, protected items and warnings",
+            id if id.starts_with("schedule.") && effect(id) != "inspect" =>
+                "preview_id and plan, applied task state, or run_id, outcome and child exit_code",
+            "schedule.show" =>
+                "launch inputs, approval, timer_state, next_run_at, last_run and blockers",
             "skill.install" | "skill.uninstall" =>
                 "dry_run, changed and items with name, source, target, action and any current_source or comparison",
             "skill.list" | "skill.search" =>

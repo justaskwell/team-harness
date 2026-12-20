@@ -87,6 +87,10 @@ th skill uninstall check-release-notes --json
 
 Uninstall requires names or `--all`. It removes only direct user links to this workspace, including links whose packages were deleted. The source files, commits and team membership stay in place. Run it before moving or retiring the workspace. Forgetting a registration leaves links untouched.
 
+## Schedule a local check
+
+Use `th schedule list` inside a registered workspace. To test a recurring check, [create a personal task or inspect a shared recipe](schedules.md). Test one run, review its result, then decide whether to enable a user timer on this machine.
+
 ## Connect to a team
 
 Starting a new team? Follow the [operator and Owner setup](team-setup.md) first. For an existing team, run `th login`. Type or paste the team URL or invitation link and press Enter. Both appear on screen. Press Enter on an empty line to reuse a single known team. You can also supply the address directly with `th login "<team-url>"`.
@@ -158,6 +162,12 @@ If the result is uncertain, use [receipt recovery](troubleshooting.md#an-interru
 Install [Cell CLI v0.13.0](https://github.com/opncool/cell-sdk/releases/tag/v0.13.0). The [Cargo workspace](../Cargo.toml) uses the matching public SDK. From the checkout run `make cell-check` and `make dev`. In a second terminal run `make smoke` from the same checkout. Expect HTTP health, method rejection, unknown-path and MCP health checks. Stop the session with Ctrl-C.
 
 Use `make integration` for a two-member local exercise and `make pack` for `apps/th-server/.cell/artifacts/team-harness.tar.gz`. Neither command deploys anything. See the [operator guide](../apps/th-server/README.md) for identity, storage and service configuration.
+
+## Local storage and upgrades
+
+The current client keeps connections in `~/.th/config.json`, registrations in `~/.th/workspaces/index.json` and sign-in sessions in `~/.th/credentials/`. Each checkout keeps its binding and recovery data in `.git/th/`. Personal tasks and approvals live in `~/.th/schedules/`. Logs stay under `~/.th/logs/`.
+
+A v0.1.3 upgrade imports the old settings on the first registry write. The first workspace write migrates that checkout independently. Read `th workspace list --json` and `th doctor --json` to check progress. Keep legacy files until their migration completes. See [storage recovery](troubleshooting.md#storage-and-cleanup).
 
 ## Managed installations
 

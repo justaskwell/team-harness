@@ -15,6 +15,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Release explicitly. A concurrent fork can temporarily inherit a copy
+// of the descriptor until exec, even after the parent closes its file.
+struct SessionLock(File);
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn key(c: &Value) -> Result<String> {
     let mut hash = Sha256::new();
     for name in [
@@ -170,11 +179,11 @@ impl<'a> SessionFile<'a> {
         Ok(session.session_token)
     }
 
-    fn lock(&self) -> Result<File> {
+    fn lock(&self) -> Result<SessionLock> {
         let dir = File::open(&self.directory).map_err(|_| unavailable())?;
         dir.try_lock()
             .map_err(|_| Error::new(4, "BUSY", "Another process is updating the local session."))?;
-        Ok(dir)
+        Ok(SessionLock(dir))
     }
 
     fn store(&self, token: &str) -> Result<()> {
@@ -198,7 +207,7 @@ impl<'a> SessionFile<'a> {
             _ => return Err(unavailable()),
         }
         fs::remove_file(&self.path)
-            .and_then(|()| dir.sync_all())
+            .and_then(|()| dir.0.sync_all())
             .map_err(|_| unavailable())
     }
 }

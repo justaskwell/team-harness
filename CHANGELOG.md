@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Schedule reviewed commands per checkout with `th schedule`. Discover optional Skill recipes, run once, manage user timers and inspect bounded local logs.
+- Move connections and registrations under `~/.th/` and checkout recovery data into `.git/th/` on first write. Use `th workspace list` and `th doctor` to inspect migration progress.
+- Preview housekeeping with `th cleanup --dry-run`. Preserve offline registrations, pending publications, recovery records and a usable rollback release.
+
 ## 0.1.3
 
 - Link trusted workspace Skills into your user account with `th skill install`. Choose in a terminal, pass names or select `--all`. Remove links with `th skill uninstall` while preserving the packages.

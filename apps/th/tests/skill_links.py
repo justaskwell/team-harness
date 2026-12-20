@@ -212,7 +212,7 @@ with tempfile.TemporaryDirectory() as tmp:
     session.write_text("preserve")
     for name in ("alpha", "beta"):
         package(workspace, name)
-    preserved = [session, home / ".config/th/config.json", workspace / ".git/index",
+    preserved = [session, home / ".th/config.json", home / ".th/workspaces/index.json", workspace / ".git/index",
                  workspace / ".git/refs/heads/main", source / "alpha/SKILL.md", source / "beta/SKILL.md"]
     before = {path: path.read_bytes() for path in preserved}
     lifecycle()

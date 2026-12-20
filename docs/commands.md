@@ -1,6 +1,6 @@
 # Command reference
 
-Generated from `th 0.1.3` with `scripts/command_reference.py`.
+Generated from `th 0.2.0` with `scripts/command_reference.py`.
 Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
 
 Use `--workspace <directory>` to select an initialized root. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
@@ -27,6 +27,88 @@ Discover installed operations offline.
 
 - `--index` — Return compact operation summaries
 - `<command>` — Operation or group, dotted or space separated
+
+### th schedule list
+
+List personal tasks and Skill suggestions.
+
+- `--source` — Filter by task origin (`personal`, `skill`)
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th schedule show
+
+Inspect launch inputs, timing, approval and blockers.
+
+- `<task>` — Personal name or exact skill/task
+
+### th schedule add
+
+Save a disabled personal command.
+
+- `<task>` — Personal name or exact skill/task
+- `--cron` — Local minute, hour, day, month and weekday (Sunday 0)
+- `--timeout` — Maximum run time in seconds (1-86400, default 300)
+- `<program>` — After -- pass a program and literal arguments, including any child options
+- `--dry-run` — Preview without applying
+- `--confirm` — Repeat the reviewed arguments with the exact preview ID
+
+### th schedule enable
+
+Approve recurring execution or update local timing.
+
+- `<task>` — Personal name or exact skill/task
+- `--cron` — Local minute, hour, day, month and weekday (Sunday 0)
+- `--timeout` — Maximum run time in seconds (1-86400, default 300)
+- `--dry-run` — Preview without applying
+- `--confirm` — Repeat the reviewed arguments with the exact preview ID
+
+### th schedule disable
+
+Revoke future starts and remove this timer.
+
+- `<task>` — Personal name or exact skill/task
+- `--dry-run` — Preview without applying
+- `--confirm` — Repeat the reviewed arguments with the exact preview ID
+
+### th schedule remove
+
+Retire local settings while keeping Skill files.
+
+- `<task>` — Personal name or exact skill/task
+- `--dry-run` — Preview without applying
+- `--confirm` — Repeat the reviewed arguments with the exact preview ID
+
+### th schedule run
+
+Run once without changing the schedule.
+
+- `<task>` — Personal name or exact skill/task
+- `--dry-run` — Preview without applying
+- `--confirm` — Repeat the reviewed arguments with the exact preview ID
+
+### th schedule status
+
+Compare actual timers with approved tasks and inspect results.
+
+- `<task>` — Personal name or exact skill/task
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th schedule logs
+
+Inspect recent run summaries.
+
+- `<task>` — Personal name or exact skill/task
+- `--run` — Filter by one run ID
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th cleanup
+
+Reclaim expired local data, keeping workspaces and pending operations.
+
+- `--dry-run` — Preview without applying
 
 ### th update
 

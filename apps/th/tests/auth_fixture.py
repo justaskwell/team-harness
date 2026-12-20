@@ -259,7 +259,7 @@ class Member:
         return link
 
     def check_storage(self, secrets):
-        config = (self.home/".config/th/config.json").read_text()
+        config = (self.home/".th/config.json").read_text()
         assert "synthetic-" not in config and not any(secret in config for secret in secrets)
 
 
@@ -269,7 +269,7 @@ def recover_team(member):
     args = ["init", str(root), "--team", "harness"]
     initial = member.run(*args)
     old = root.rename(member.home / "saved")
-    registry = member.home / ".config/th/config.json"
+    registry = member.home / ".th/config.json"
     saved = registry.read_bytes()
     rejected = member.terminal(*args, replies=[(b"[y/N] ", "")], code=2)
     assert "CANCELLED" in rejected and not root.exists() and registry.read_bytes() == saved
@@ -279,7 +279,7 @@ def recover_team(member):
     assert registry.read_bytes() == saved
     other = json.loads(saved)
     other["teams"]["other"] = dict(other["teams"]["harness"], connection_id=str(uuid4()),
-                                    workspace_id="other", workspaces={})
+                                    workspace_id="other")
     registry.write_text(json.dumps(other))
     mismatch = member.run("init", root, "--team", "other", code=4)
     assert mismatch["code"] == "WORKSPACE_CONFLICT" and "forget_args" not in mismatch["data"]

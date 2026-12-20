@@ -144,7 +144,7 @@ echo '{"id":23,"full_name":"sample/login","description":"login service","default
     assert th("repo", "ensure", "sample/login", cwd=root)["branch"] == "main"
     assert th("status", cwd=repo)["local_id"] == first["local_id"]
     # A read-only agent has an existing lock file and no writable scratch area.
-    lock = root / ".local/team-harness/operation.lock"
+    lock = root / ".git/th/operation.lock"
     lock.chmod(0o400)
     ro = {"cwd": repo, "TMPDIR": str(root / "repositories.yaml")}
     assert th("repo", "search", "login", **ro)["items"][0]["branch"] == "main"
@@ -172,13 +172,13 @@ def workspace_recovery():
     sibling = th("init", home / "other/personal")
     forget = ("workspace", "forget", root)
     guard = (*forget, "--stale", local_id)
-    registry = home / ".config/th/config.json"
+    registry = home / ".th/workspaces/index.json"
     original = json.loads(registry.read_bytes())
-    assert original["personal"].pop(local_id) == str(root)
+    assert original.pop(local_id)["path"] == str(root)
     (root / "AGENTS.md").write_text("staged")
     run("git", "add", "AGENTS.md", cwd=root)
     (root / "AGENTS.md").write_text("draft")
-    (root / ".local/team-harness/pending").write_text("keep")
+    (root / ".git/th/pending").write_text("keep")
 
     def contents():
         return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
@@ -188,6 +188,7 @@ def workspace_recovery():
     saved = registry.read_bytes()
     prior = root.parent.rename(home / "relocated")
     root.parent.symlink_to(home / "other")
+    th("--workspace", root, "status", code=4)
     th(*forget, code=4)
     th("init", root, code=4)
     assert registry.read_bytes() == saved
@@ -211,13 +212,14 @@ def workspace_recovery():
     th(*forget, "--stale", sibling["local_id"], code=4)
     assert not root.exists() and registry.read_bytes() == saved
     ambiguous = json.loads(saved)
-    ambiguous["personal"][sibling["local_id"]] = str(root)
+    ambiguous[sibling["local_id"]]["path"] = str(root)
     registry.write_text(json.dumps(ambiguous))
     th(*forget, code=4)
     assert json.loads(registry.read_bytes()) == ambiguous
     registry.write_bytes(saved)
     # The target can change between discovery and a guarded retry.
     root.symlink_to(home / "other/personal")
+    th("--workspace", root, "status", code=4)
     th(*guard, code=4)
     assert root.is_symlink()
     root.unlink()

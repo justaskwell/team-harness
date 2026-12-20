@@ -450,7 +450,7 @@ impl Team<'_> {
         }
     }
 
-    fn frozen(&self, id: &str) -> Result<Preview> {
+    pub(super) fn frozen(&self, id: &str) -> Result<Preview> {
         if !valid_id(id) {
             return Err(invalid("Invalid preview ID"));
         }

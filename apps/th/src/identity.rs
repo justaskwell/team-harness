@@ -120,6 +120,7 @@ pub fn run(
 }
 
 fn logout(c: &Value) -> Result<Value> {
+    crate::workspace::ensure_user()?;
     let token = match credentials::read(c) {
         Err(e) if e.code == "LOGIN_REQUIRED" => {
             return Ok(json!({"signed_out":true,"remote_confirmed":null}));

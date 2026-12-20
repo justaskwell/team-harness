@@ -57,7 +57,7 @@ For `TEAM_RATE_LIMITED`, respect `retry_after` in seconds when supplied. If capa
 
 ## An interrupted publication
 
-1. Run `th status --json` in the original workspace. Look for the saved request and preview IDs. Keep `.local/team-harness/` intact.
+1. Run `th status --json` in the original workspace. Look for the saved request and preview IDs. Preserve `.git/th/` and any legacy `.local/team-harness/` still awaiting migration.
 2. Inspect the exact selection with `th status --preview <id> --json`. Check the official result with `th status --request <id> --json` using the original member account. Lookup sends request metadata and follows the official history.
 3. If confirmed, verify the commit and run `th sync` when local alignment remains pending. A teammate may already have published a newer version. If still pending, preserve the original request. Check again before any retry. Only retry a still-authorized, unchanged preview with the original confirmation ID.
 4. If another publication took the same base, review incoming changes and synchronize. Prepare and approve a new preview against the adopted version.
@@ -66,6 +66,21 @@ For `TEAM_RATE_LIMITED`, respect `retry_after` in seconds when supplied. If capa
 
 Use `git status`, `th diff` and `th diff --incoming` to locate overlapping edits. Preserve staged changes, untracked files and the reported recovery ref. Resolve the affected paths locally, then rerun `th sync`. After a truncated download, an intact verified checkpoint may be reused. If a single commit exceeds the deployment's limits, the operator needs to review capacity. An HTTP success status alone says nothing about pack completeness.
 
+## Local tasks
+
+- Check `th schedule status <task>` and `th schedule logs <task>`. For a stale approval, review the changed package and command, then preview enablement again. A missing shared package can still have a local timer. Use `schedule disable` to revoke it.
+- If the timer is missing or drifted, verify your macOS user session or Linux user manager, then review enablement again. If removal was incomplete, preserve unfamiliar timer files. Check the reported conflict before retrying disablement. Run `th doctor` to inspect outstanding issues.
+- If a task is busy, let it finish. For an unknown result, check the original run ID, child processes and external effects. A repeated confirmation cannot establish that the original command had no effects. After reconciling an abandoned run, review `schedule remove` to retire it. Recreate a personal definition if needed.
+- Reconnect an offline disk or register the original checkout at its new path with `th init <directory>`. A copied ID, a changed binding or a replacement directory needs investigation. Forgetting a registration revokes its timers and approvals. Use `schedule remove` first if you also want to discard personal settings.
+
+## Storage and cleanup
+
+Inspect `th workspace list --json` and `th doctor --json`. On upgrade, keep `~/.config/th/config.json` and each `.local/team-harness/` until the corresponding migration is complete. For conflicting layouts, preserve both sides and stop using the older client. The checkout migration needs a same-filesystem rename into `.git/th/`. After a successful migration, the client can recover without the workspace's `.local/`. That directory may still contain your own files.
+
+Run `th cleanup --dry-run --json` to inspect candidates, reasons and protected items. Use `th cleanup --json` to recheck and remove eligible items. Add `--workspace <root>` to restrict the scope to one registered checkout and its logs. The global command also checks abandoned installer downloads and superseded managed versions. Current, pending, in-use and rollback versions are protected. Unverified copies are left for inspection.
+
+Unsubmitted previews and local diagnostics become eligible after 30 days. Task history is also capped at 256 records per task. Publication requests and matching snapshots, recovery journals, sessions, registrations and user files are preserved. Keep all pending work intact even after a long absence.
+
 ## Installation and recovery
 
 - If `th` is missing, run `~/.th/bin/th --version` and `command -v th`. The [installer](getting-started.md#install-the-native-client) prefers a link at `~/.local/bin/th` when that directory is on PATH. It preserves an existing command or occupied link. Check which executable the shell resolves before using it.
@@ -73,7 +88,7 @@ Use `git status`, `th diff` and `th diff --incoming` to locate overlapping edits
 
 - For an unmanaged build, update through the original installation method. For a managed install, inspect `~/.th/current`, `~/.th/bin/th` and `~/.th/update.log`. Check that no installer is active before clearing a stale `.install-lock` directory.
 - To pin or roll back an available release, set `TH_AUTO_UPDATE=0` and use the trusted install script with `--version X.Y.Z`. Verify the binary and linked Skill before resuming work. Keep the last working version if a download or checksum fails.
-- To uninstall, first log out of each connection you want to revoke. Remove `~/.local/bin/th` only if it points to `~/.th/bin/th`. If the installer added a `# Team Harness` PATH entry, remove just that entry. Inspect the links. Remove only installer-owned files and links, including the managed Skill link pointing at `~/.th/current/skills/th`. Keep `~/.th/credentials/` for any connections you still use. Independently installed Skills, `~/.config/th`, Git checkouts and pending requests are separate. Preserve them unless you intend to retire them.
+- To uninstall, disable enabled timers in each checkout, then log out of each connection you want to revoke. Remove `~/.local/bin/th` only if it points to `~/.th/bin/th`. If the installer added a `# Team Harness` PATH entry, remove just that entry. Inspect the links. Remove only installer-owned files and links, including the managed Skill link pointing at `~/.th/current/skills/th`. Keep `~/.th/credentials/` for any connections you still use. Independently installed Skills, local configuration, registrations, Git checkouts and pending requests are separate. Preserve them unless you intend to retire them.
 
 ## Building from source
 

@@ -37,7 +37,7 @@ fn auto() -> bool {
         && env::var_os("CI").is_none()
         && env::var_os("GITHUB_ACTIONS").is_none()
 }
-fn parts(s: &str) -> Option<[u32; 3]> {
+pub(crate) fn parts(s: &str) -> Option<[u32; 3]> {
     let mut fields = s.split('.');
     let mut result = [0; 3];
     for item in &mut result {
@@ -50,12 +50,19 @@ fn parts(s: &str) -> Option<[u32; 3]> {
     fields.next().is_none().then_some(result)
 }
 fn valid(path: &Path) -> io::Result<String> {
+    let name = verify_release(path)?;
+    if parts(&name) <= parts(VERSION) {
+        return Err(io::Error::other("Pending release must be newer"));
+    }
+    Ok(name)
+}
+pub(crate) fn verify_release(path: &Path) -> io::Result<String> {
     let invalid = || io::Error::other("Invalid pending release");
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(invalid)?;
-    if parts(name) <= parts(VERSION)
+    if parts(name).is_none()
         || path.is_symlink()
         || path.join("skills").is_symlink()
         || path.join("skills/th").is_symlink()
@@ -211,6 +218,8 @@ pub fn startup(args: &[OsString]) -> bool {
 }
 pub fn schedule(op: &str) {
     if !auto()
+        || op.starts_with("schedule.")
+        || op == "cleanup"
         || matches!(
             op,
             "schema"

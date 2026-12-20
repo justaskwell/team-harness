@@ -1,6 +1,6 @@
 ---
 name: th
-description: Set up Team Harness, use a personal or team workspace, find code, install or uninstall workspace Skills, inspect changes, sync a team version, share selected improvements, or resume interrupted work.
+description: Set up Team Harness, use a personal or team workspace, find code, install or uninstall workspace Skills, manage local schedules and storage, inspect changes, sync a team version, share selected improvements, or resume interrupted work.
 ---
 
 # Team Harness
@@ -28,6 +28,16 @@ Use `th schema --index --json` for discovery and `th schema publish --json` or a
 - To use workspace Skills across projects, inspect `th skill list --json` and review the intended sources. Preview `th skill install <names...> --dry-run --json` or `th skill uninstall <names...> --dry-run --json`. Use `--all` only for a requested full selection. Apply the authorized selection without `--dry-run`. Links follow local edits and syncs. Uninstall keeps the packages.
 - On `SKILL_CONFLICT`, inspect both versions with `th skill show <name> --source <directory> --json` and preserve personal work. When authorized to switch a known link, preview and apply one name with `--replace-from <absolute-old-directory>`. Recheck `workspace_link` and `conflict` in the selected workspace. Verify discovery in a new session in the target project.
 - For team changes, inspect `th status` and `th diff`. Preview adoption with `th sync --dry-run`. If differences are unknown, check for a remote error or an unfetched target. To review an exact version, use `th sync --fetch-only`, `th diff --incoming` and `th sync --to <commit>`. Team status and diff cover shared paths. Also check `git status` for other local files before adoption. Explain any change to personal commit history. Updating the client with `th update` is separate from syncing a team or code repository.
+
+## Local schedules and storage
+
+Discover operations in the installed schema first. If a requested operation is absent, stop before changing anything and explain which capability is missing. Check `th status --for schedule.enable --json` before recurring setup. Use `th schedule list --json` and `th schedule show <task> --json` in the selected workspace. A packaged `skill/task` is a suggestion. Read its code, helpers, inputs and effects before recommending it.
+
+For `schedule add`, `run`, `enable`, `disable` or `remove`, preview with `--dry-run --json`. Put CLI options before the child's `--`. Show the target ID, effective local time, timeout, command, effects and relevant blockers. When the member's authorization covers that specific action, repeat it with `--confirm <preview-id>` in place of `--dry-run`. Review changed inputs again. A manual run and recurring execution have separate approvals. Never treat a synced file as approval.
+
+Verify the task's `approval`, `timer_state` and blockers with `th schedule status <task> --json`. Check `th schedule logs <task> --json` for actual outcomes. Reconcile an unknown run's effects before another attempt. Keep raw tool output and credentials out of task arguments and reports.
+
+Use `th doctor --json` for migration, registration and timer problems. Retain legacy state until migration succeeds. Inspect `th cleanup --dry-run --json` before authorized housekeeping. Missing disks do not imply forgotten workspaces.
 
 ## Share and recover
 

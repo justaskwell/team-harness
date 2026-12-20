@@ -1,11 +1,97 @@
 //! A registration belongs to the local path index. Its removal never deletes
 //! a checkout, its operation records, a connection or a session.
 use super::{
-    ArgMatches, Error, File, MetadataExt, Path, PathBuf, Result, Value, config, conflict,
-    exclusive, fs, json, modify_config, operation_lock, owned, read_binding, registrations,
-    registry_matches,
+    ArgMatches, Error, File, LEGACY, MetadataExt, Path, PathBuf, Result, STATE, Value, Workspace,
+    config, conflict, exclusive, fs, json, modify_config, operation_lock, owned, read_binding,
+    registrations, registry, registry_matches, state,
 };
+use crate::page;
 use std::{io, path};
+
+pub fn list(m: &ArgMatches) -> Result<Value> {
+    let mut result = page(m, storage_rows()?)?;
+    result["user_migration_pending"] = json!(registry::legacy_path()?.try_exists()?);
+    Ok(result)
+}
+
+fn storage_status(row: &Value) -> &'static str {
+    let path = Path::new(row["path"].as_str().unwrap_or_default());
+    if !path.exists() && !path.is_symlink() {
+        return "unavailable";
+    }
+    if !read_binding(path).is_ok_and(|b| registry_matches(row, path, &b)) {
+        return "blocked";
+    }
+    if state(path) == path.join(LEGACY) {
+        "migration_pending"
+    } else {
+        "current"
+    }
+}
+
+fn storage_rows() -> Result<Vec<Value>> {
+    let mut rows = registrations(&config()?);
+    for row in &mut rows {
+        let status = storage_status(row);
+        row["storage"] = json!(status);
+        row["legacy_state_required"] = match status {
+            "migration_pending" => json!(true),
+            "current" => json!(false),
+            _ => Value::Null,
+        };
+    }
+    Ok(rows)
+}
+
+pub fn diagnostics(w: Option<&Workspace>) -> Result<Value> {
+    let rows = storage_rows()?;
+    Ok(json!({
+        "user_migration_pending": registry::legacy_path()?.try_exists()?,
+        "workspace_migration_pending": w.is_some_and(|w| state(&w.root)==w.root.join(LEGACY)),
+        "registrations":rows
+    }))
+}
+
+/// A callback cannot migrate, infer a path from cwd or re-register a missing checkout.
+pub fn by_id(id: &str) -> Result<Workspace> {
+    if registry::legacy_path()?.try_exists()? {
+        return Err(Error::new(
+            4,
+            "MIGRATION_REQUIRED",
+            "Migrate the user configuration before scheduling",
+        ));
+    }
+    let row = registrations(&config()?)
+        .into_iter()
+        .find(|row| row["local_id"] == id)
+        .ok_or_else(|| {
+            Error::new(
+                4,
+                "WORKSPACE_UNREGISTERED",
+                "No registration for this local ID",
+            )
+        })?;
+    let root = PathBuf::from(row["path"].as_str().ok_or_else(conflict)?);
+    if !root.try_exists()? {
+        return Err(Error::new(
+            4,
+            "WORKSPACE_UNAVAILABLE",
+            "The registered directory is unavailable",
+        ));
+    }
+    let binding = read_binding(&root).map_err(|_| conflict())?;
+    if !registry_matches(&row, &root, &binding) {
+        return Err(conflict());
+    }
+    if state(&root) != root.join(STATE) {
+        return Err(Error::new(
+            4,
+            "MIGRATION_REQUIRED",
+            "Migrate this workspace before scheduling",
+        ));
+    }
+    Ok(Workspace { root, binding })
+}
 
 // Missing directories still have a canonical registry key. Resolve their
 // existing prefix without creating anything or following a link at the root.
@@ -26,11 +112,20 @@ pub(super) fn resolve(m: &ArgMatches) -> Result<PathBuf> {
     if base != target {
         root.push(target.strip_prefix(base).map_err(|_| conflict())?);
     }
+    if root != target {
+        check_redirect(&target, &root, &registrations(&config()?))?;
+    }
+    if root.to_str().is_none() {
+        return Err(conflict());
+    }
+    Ok(root)
+}
+
+pub(super) fn check_redirect(target: &Path, root: &Path, rows: &[Value]) -> Result<()> {
     // A replaced parent link can redirect a previously registered name to
     // another checkout. Check the name before each link is followed, while
     // still accepting harmless aliases of the system temporary directory.
     if root != target {
-        let rows = registrations(&config()?);
         for link in target.ancestors().filter(|p| p.is_symlink()) {
             let parent = link.parent().ok_or_else(conflict)?;
             let raw = parent
@@ -42,10 +137,7 @@ pub(super) fn resolve(m: &ArgMatches) -> Result<PathBuf> {
             }
         }
     }
-    if root.to_str().is_none() {
-        return Err(conflict());
-    }
-    Ok(root)
+    Ok(())
 }
 
 pub(super) fn check_directory(root: &Path, guard: &File) -> Result<()> {
@@ -108,6 +200,7 @@ pub fn forget(m: &ArgMatches) -> Result<Value> {
         }
         remove(c, &root, &row)?;
         if !root.try_exists()? {
+            crate::schedule::retire(row["local_id"].as_str().ok_or_else(conflict)?)?;
             return Ok((None, None));
         }
         owned(&root)?;
@@ -118,7 +211,7 @@ pub fn forget(m: &ArgMatches) -> Result<Value> {
                 return Err(conflict());
             }
             let binding = read_binding(&root).map_err(|_| conflict())?;
-            let operation = operation_lock(&root)?;
+            let operation = Some(operation_lock(&root, false)?);
             if !registry_matches(&row, &root, &binding) || read_binding(&root)? != binding {
                 return Err(conflict());
             }
@@ -126,6 +219,7 @@ pub fn forget(m: &ArgMatches) -> Result<Value> {
         } else {
             None
         };
+        crate::schedule::retire(row["local_id"].as_str().ok_or_else(conflict)?)?;
         // Keep both guards until the atomic registry write has completed.
         Ok((Some(directory), operation))
     })?;
