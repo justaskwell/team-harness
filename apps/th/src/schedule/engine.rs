@@ -72,8 +72,12 @@ fn secret_option(arg: &str) -> bool {
         .unwrap_or_default()
         .trim_start_matches('-')
         .replace('-', "_");
+    secret_key(&key, arg.contains('='))
+}
+
+fn secret_key(key: &str, include_suffixes: bool) -> bool {
     matches!(
-        key.as_str(),
+        key,
         "password"
             | "passwd"
             | "authorization"
@@ -84,7 +88,7 @@ fn secret_option(arg: &str) -> bool {
             | "access_token"
             | "client_secret"
             | "bearer"
-    ) || (arg.contains('=')
+    ) || (include_suffixes
         && ["_password", "_key", "_token", "_secret"]
             .iter()
             .any(|s| key.ends_with(s)))

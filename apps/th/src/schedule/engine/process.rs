@@ -69,19 +69,67 @@ fn prepare(root: &Path, task: &Task, plan: &Value, stage: &Path, gate: bool) -> 
     Ok(cmd)
 }
 
-fn findings(mut pipe: ChildStdout) -> Receiver<Option<u64>> {
+#[derive(serde::Deserialize)]
+struct Report {
+    findings: u64,
+    #[serde(default)]
+    summary: Value,
+}
+
+// A child may accidentally send a header, URL or environment assignment.
+// Discard the entire text rather than trying to edit secrets in place.
+fn safe_summary(text: &str) -> bool {
+    if text.len() > 512
+        || text.trim().is_empty()
+        || text.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    !super::inline_secret(text)
+        && !lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+            .any(|word| {
+                let key = word.trim_start_matches('-').replace('-', "_");
+                super::secret_key(&key, true)
+                    || matches!(
+                        key.as_str(),
+                        "basic" | "cookie" | "apikey" | "session" | "credential" | "credentials"
+                    )
+                    || key.ends_with("_session")
+                    || [
+                        "ghp_",
+                        "gho_",
+                        "github_pat_",
+                        "sk_",
+                        "xoxb_",
+                        "xoxp_",
+                        "akia",
+                    ]
+                    .iter()
+                    .any(|prefix| key.starts_with(prefix))
+                    || word.starts_with("eyj") && text.contains('.')
+            })
+}
+
+fn findings(mut pipe: ChildStdout) -> Receiver<Option<Report>> {
     let (send, recv) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut data = Vec::new();
-        let prefix = pipe.by_ref().take(65537).read_to_end(&mut data);
-        let count = match prefix {
-            Ok(n) if n <= 65536 => serde_json::from_slice::<Value>(&data)
-                .ok()
-                .and_then(|v| v["findings"].as_u64()),
-            _ => None,
+        let prefix = pipe.by_ref().take(65536).read_to_end(&mut data);
+        let excess = io::copy(&mut pipe, &mut io::sink());
+        // Serde also accepts positional arrays for a derived struct. Only objects are reports.
+        let report = if prefix.is_ok()
+            && matches!(excess, Ok(0))
+            && data.trim_ascii_start().starts_with(b"{")
+        {
+            serde_json::from_slice::<Report>(&data).ok()
+        } else {
+            None
         };
-        let _ = io::copy(&mut pipe, &mut io::sink());
-        let _ = send.send(count);
+        let _ = send.send(report);
     });
     recv
 }
@@ -155,11 +203,12 @@ pub(super) fn run(
     let reported = stream.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     let cleanup_incomplete = !gone(group) || status.is_none() || reported.is_err();
     let success = status.is_some_and(|s| s.success());
-    let count = if success {
+    let report = if success && !cleanup_incomplete && !timed_out {
         reported.ok().flatten()
     } else {
         None
     };
+    let count = report.as_ref().map(|r| r.findings);
     let outcome = if timed_out {
         "timeout"
     } else if !success || cleanup_incomplete {
@@ -169,12 +218,21 @@ pub(super) fn run(
     } else {
         "success"
     };
-    Ok(json!({
+    let mut result = json!({
         "outcome": outcome,
         "duration_ms": u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         "exit_code": status.and_then(|s| s.code()),
         "signal": status.and_then(|s| s.signal()),
         "findings": count,
         "cleanup_incomplete": cleanup_incomplete,
-    }))
+    });
+    if let Some(Report {
+        summary: Value::String(text),
+        ..
+    }) = report
+        && safe_summary(&text)
+    {
+        result["summary"] = Value::String(text);
+    }
+    Ok(result)
 }

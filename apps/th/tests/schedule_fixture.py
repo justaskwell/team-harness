@@ -393,6 +393,45 @@ def existing_grant():
     assert path.read_text() == original
 
 
+def findings_reports():
+    path = root / "report.sh"
+    path.write_text('cat report.json\nif test -e fail; then exit 7; fi\n')
+    apply("add", "report", "--cron", CRON, "--", "sh", path.name)
+    edge = "审" * 170 + "OK"
+    full = json.dumps({"findings": 2, "summary": "Two repositories changed", "other": SECRET})
+    cases = [
+        (full.ljust(65536), 2, "Two repositories changed"),
+        (full.ljust(65537), None, None),
+        (full.ljust(512 * 1024), None, None),
+        ("broken " + SECRET, None, None),
+        ('[1, "not an object"]', None, None),
+        ('{"findings": 4, "findings": 2}', None, None),
+        ('{"findings":-1,"summary":"bad count"}', None, None),
+        ('{"findings":0,"summary":"Clean"}', 0, "Clean"),
+        ('{"findings":1,"summary":[]}', 1, None),
+        (json.dumps({"findings": 3, "summary": edge}), 3, edge),
+        (json.dumps({"findings": 3, "summary": edge + "!"}), 3, None),
+    ]
+    for unsafe in ["nested Authorization: Bearer ", "X-Cell-Session: ", "report api_key=",
+                   "http://user:{}@example.invalid", "field\n", "changed\x1b[0m", "ghp_"]:
+        text = unsafe.format(SECRET) if "{}" in unsafe else unsafe + SECRET
+        cases.append((json.dumps({"findings": 4, "summary": text}), 4, None))
+    for data, count, summary in cases:
+        (root / "report.json").write_text(data)
+        run = apply("run", "report")
+        assert run["outcome"] == ("findings" if count else "success")
+        logged, = job("logs", "report", "--run", run["run_id"])["items"]
+        for entry in (run, logged, job("status", "report")["last_run"]):
+            assert entry["findings"] == count and entry.get("summary") == summary
+            assert ("summary" in entry) == (summary is not None)
+    (root / "report.json").write_text(full)
+    (root / "fail").touch()
+    failed = apply("run", "report", code=1, error="SCHEDULE_RUN_FAILED")
+    assert failed["findings"] is None and "summary" not in failed
+    assert job("logs", "report", "--run", failed["run_id"])["items"][0]["outcome"] == "failed"
+    assert SECRET not in json.dumps(th("doctor"))
+
+
 def log_retention():
     apply("add", "logs", "--cron", CRON, "--", "true")
     run = apply("run", "logs")
@@ -437,6 +476,7 @@ with tempfile.TemporaryDirectory() as tmp:
     interrupt(crash=False)
     interrupt(crash=True)
     existing_grant()
+    findings_reports()
     log_retention()
     assert not (root / "leaked").exists()
     assert not (home / "Library/LaunchAgents").exists()

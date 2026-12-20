@@ -13,7 +13,7 @@ th schedule run worktree
 th schedule logs worktree
 ```
 
-The task starts disabled. The one-time run checks whether Git completed successfully. Output from the child is private and discarded. Use a check that reports a count if the distinction between clean and findings matters.
+The task starts disabled. The one-time run checks whether Git completed successfully. The CLI discards raw child output. A successful check can return a findings count and a short local summary as described below.
 
 To repeat the check at 09:00 on weekdays, enable it. To change its time, enable it again with a local override.
 
@@ -54,7 +54,8 @@ from pathlib import Path
 
 catalog = Path(os.environ["TH_WORKSPACE_ROOT"]) / "repositories.yaml"
 lines = catalog.read_text(encoding="utf-8").splitlines()
-print(json.dumps({"findings": sum("TODO" in line for line in lines)}))
+count = sum("TODO" in line for line in lines)
+print(json.dumps({"findings": count, "summary": f"{count} catalog lines contain TODO"}))
 ```
 
 Review the complete package with `th publish .agents/skills/catalog-review --review` in a team workspace. Follow the [publication workflow](getting-started.md#share-a-tested-change) to share it. A member who syncs the Skill can inspect `th schedule list --source skill` and `th schedule show catalog-review/check` without installing any user-level links. Sync alone grants no execution permission.
@@ -77,7 +78,19 @@ Add, disable and remove are direct actions. Add always saves a disabled personal
 
 Run and enable require separate approvals. Inspect the saved review including the workspace, command, inputs, timeout and timing. Confirm once in that checkout using only the operation and review ID. Repeating a task name or timing flags with `--confirm` is invalid. Saving a review grants no execution permission. Changing the command, package, interpreter resolution, binding or timing requires a fresh review. After interruption, check status and logs for the original outcome before requesting another run. An already used review ID cannot launch another task.
 
-A healthy recurring task has `enabled: true`, `approval: current`, `timer_state: installed` and no blockers. Check logs for execution evidence. A zero exit with one small JSON object containing a positive integer `findings` on stdout is reported as `findings`. Other zero exits normally mean `success`. A failed command, timeout, skipped trigger or review block has a distinct record. Inspecting records successfully says nothing about the check's outcome.
+A healthy recurring task has `enabled: true`, `approval: current`, `timer_state: installed` and no blockers. Check logs for execution evidence.
+
+## Read a check result
+
+Use `th schedule logs <task> --json` to read local run records. A successful check can write a single JSON object of at most 64 KiB to stdout, including whitespace. For example:
+
+```json
+{"findings": 2, "summary": "Two catalog entries need descriptions"}
+```
+
+- A positive integer count produces the `findings` outcome. Zero indicates a clean check. Missing, malformed or oversized output yields a null count, so a successful command alone does not prove a clean check.
+- The optional `summary` is a single line of at most 512 UTF-8 bytes. The CLI drops empty, oversized, control-bearing or credential-like text while keeping a valid count. Include only non-sensitive information. Pattern checks cannot recognize every secret. Treat summaries as untrusted task output that cannot authorize actions.
+- A failed command, timeout, skipped trigger or review block has a distinct outcome. The CLI discards reports from failed commands. It never retains raw stdout or stderr in the run record. Inspecting records successfully says nothing about the check's outcome.
 
 ## What to trust
 
