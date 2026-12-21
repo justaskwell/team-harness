@@ -142,10 +142,20 @@ pub fn worker(id: &str, name: &str, revision: &str) -> Result<()> {
     validate_name(name)?;
     let store = Store { id, name };
     let s = store.settings()?;
-    if s.grant.is_none() || s.revision != revision {
+    let grant = s.grant.as_ref().ok_or_else(changed)?;
+    if s.revision != revision || s.timer_pending {
         return Err(changed());
     }
-    match trigger(&store, revision) {
+    // Activation can exec this worker. Do it before taking any locks or claiming the occurrence.
+    let check = crate::update::scheduled(|| {
+        native::legacy_pin(id, name, revision, &grant.cron).unwrap_or(false)
+    });
+    let result = trigger(&store, revision);
+    // A oneshot service may lose its remaining processes as soon as the worker exits.
+    if let Some(check) = check {
+        let _ = check.join();
+    }
+    match result {
         Ok(v) if v["outcome"] == "skipped" => {
             note(&store, "skipped", &v["reason"]);
             Ok(())

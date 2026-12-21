@@ -142,13 +142,16 @@ impl Timer {
         Ok(true)
     }
 
-    fn definitions(&self, id: &str, task: &str, revision: &str, cron: &str) -> Result<Vec<String>> {
+    fn definitions(
+        &self,
+        id: &str,
+        task: &str,
+        revision: &str,
+        cron: &str,
+        legacy: bool,
+    ) -> Result<Vec<String>> {
         let home = workspace::home()?;
-        let exe = if crate::update::managed() {
-            home.join(".th/bin/th")
-        } else {
-            std::env::current_exe()?
-        };
+        let exe = crate::update::timer_executable()?;
         let argv = [text(&exe)?, "__schedule-worker", id, task, revision];
         if argv
             .iter()
@@ -165,9 +168,9 @@ impl Timer {
             calendar,
         };
         #[cfg(target_os = "macos")]
-        let files = vec![data.plist()];
+        let files = vec![data.plist(legacy)];
         #[cfg(not(target_os = "macos"))]
-        let files = data.units();
+        let files = data.units(legacy);
         Ok(files
             .into_iter()
             .map(|body| stamp(&self.label, &body))
@@ -233,18 +236,31 @@ pub(super) fn managed_labels() -> Result<std::collections::BTreeSet<String>> {
     Ok(labels)
 }
 
+// Older registrations hard-coded the opt-out. Recognize only a manager
+// wake-up with the complete original stamped definition.
+pub(super) fn legacy_pin(id: &str, task: &str, revision: &str, cron: &str) -> Result<bool> {
+    let timer = Timer::new(id, task, false)?;
+    #[cfg(target_os = "macos")]
+    let native = std::env::var("XPC_SERVICE_NAME").as_ref() == Ok(&timer.label);
+    #[cfg(not(target_os = "macos"))]
+    let native = std::env::var("SYSTEMD_EXEC_PID").as_ref() == Ok(&std::process::id().to_string());
+    Ok(native && timer.matches(&timer.definitions(id, task, revision, cron, true)?)?)
+}
+
 pub fn inspect(id: &str, task: &str, revision: &str, cron: &str) -> Result<String> {
     let timer = Timer::new(id, task, false)?;
     let files = timer.contents()?;
     if files.iter().all(Option::is_none) {
         return Ok("missing".into());
     }
-    let expected = timer.definitions(id, task, revision, cron)?;
-    let matches = files
-        .iter()
-        .zip(&expected)
-        .all(|(file, want)| file.as_ref() == Some(want));
-    let installed = matches && platform::installed(&timer, revision)?;
+    let matches = |legacy| -> Result<bool> {
+        let expected = timer.definitions(id, task, revision, cron, legacy)?;
+        Ok(files
+            .iter()
+            .zip(&expected)
+            .all(|(file, want)| file.as_ref() == Some(want)))
+    };
+    let installed = (matches(false)? || matches(true)?) && platform::installed(&timer, revision)?;
     Ok(if installed { "installed" } else { "drifted" }.into())
 }
 
@@ -252,7 +268,7 @@ pub fn install(id: &str, task: &str, revision: &str, cron: &str) -> Result<()> {
     validate(cron)?;
     available()?;
     let timer = Timer::new(id, task, true)?;
-    let expected = timer.definitions(id, task, revision, cron)?;
+    let expected = timer.definitions(id, task, revision, cron, false)?;
     if timer.matches(&expected)? && platform::installed(&timer, revision)? {
         return Ok(());
     }

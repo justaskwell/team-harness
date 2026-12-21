@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -372,6 +373,51 @@ touch "$1.done"
     assert count.read_text() == "x"
 
 
+def scheduled_update(name, revision):
+    # Only a matching worker may switch versions. Supply a local candidate
+    # and a fresh check stamp so the fixture never contacts a release host.
+    test_home = home / "upgrade"
+    install = test_home / ".th"
+    shutil.copytree(home / ".th/schedules", install / "schedules")
+    version = invoke(CLI, "--version").split()[1]
+    active = Path("releases") / version
+    (install / active).mkdir(parents=True)
+    shutil.copy2(CLI, install / active / "th")
+    (install / "current").symlink_to(active)
+    client = install / "bin/th"
+    client.parent.mkdir(exist_ok=True)
+    client.symlink_to("../current/th")
+    (install / "last-check").touch()
+    candidate = install / "releases/99.0.0"
+    (candidate / "skills/th").mkdir(parents=True)
+    (candidate / "VERSION").write_text("99.0.0")
+    (candidate / "skills/th/SKILL.md").write_text("test")
+    (candidate / "th").write_text(
+        '#!/bin/sh\nif [ "$1" = --version ]; then echo "th 99.0.0"; exit 0; fi\n'
+        'echo "$@" > "$HOME/resumed"\n')
+    (candidate / "th").chmod(0o700)
+    manifest = "".join(f"{hashlib.sha256((candidate / f).read_bytes()).hexdigest()}  {f}\n"
+                       for f in ["th", "VERSION", "skills/th/SKILL.md"])
+    (install / "pending").symlink_to("releases/99.0.0")
+    args = ["__schedule-worker", local_id, name, revision]
+    clean = {k: v for k, v in env.items() if k != "TH_AUTO_UPDATE"}
+
+    def launch(argv, **extra):
+        return sp.run([client, *argv], cwd=root, env={**clean, "HOME": str(test_home), **extra},
+                      stdin=sp.DEVNULL, timeout=15).returncode
+
+    assert launch(args) != 0 and "Activation failed" in (install / "update.log").read_text()
+    (candidate / "manifest").write_text(manifest)
+    assert launch(["__schedule-exec"]) == 125
+    assert launch([*args[:-1], str(uuid.uuid4())]) != 0
+    assert launch(args, TH_AUTO_UPDATE="0") != 0
+    assert launch(args, CI="1") != 0
+    assert os.readlink(install / "current") == str(active)
+    assert launch(args) == 0
+    assert (test_home / "resumed").read_text().strip() == " ".join(args)
+    assert os.readlink(install / "current") == "releases/99.0.0"
+
+
 def existing_grant():
     # Construct the v0.2.0 grant independently of the current review ID.
     # A missing timer must not be installed by inspection or a one-time review.
@@ -397,6 +443,7 @@ def existing_grant():
     assert status["timer_state"] == "missing"
     assert review("run", name)["plan"]["previously_approved"] == fingerprint
     assert path.read_text() == original
+    scheduled_update(name, json.loads(original)["revision"])
     grant["fingerprint"] = "0" * 64
     path.write_text(json.dumps({**json.loads(original), "grant": grant}))
     status = job("status", name)

@@ -28,7 +28,12 @@ impl Definition<'_> {
         }
     }
 
-    pub fn plist(&self) -> String {
+    pub fn plist(&self, legacy: bool) -> String {
+        let pin = if legacy {
+            "<key>TH_AUTO_UPDATE</key><string>0</string>\n"
+        } else {
+            ""
+        };
         let escape = |s: &str| {
             s.replace('&', "&amp;")
                 .replace('<', "&lt;")
@@ -56,8 +61,7 @@ impl Definition<'_> {
 <dict>
 <key>HOME</key><string>{home}</string>
 <key>PATH</key><string>{path}</string>
-<key>TH_AUTO_UPDATE</key><string>0</string>
-</dict>
+{pin}</dict>
 <key>StartCalendarInterval</key><array>
 {rows}</array>
 </dict>
@@ -99,7 +103,8 @@ impl Definition<'_> {
         )
     }
 
-    pub fn units(&self) -> [String; 2] {
+    pub fn units(&self, legacy: bool) -> [String; 2] {
+        let pin = if legacy { r#""TH_AUTO_UPDATE=0" "# } else { "" };
         let escape = |s: &str| {
             s.replace('\\', "\\\\")
                 .replace('"', "\\\"")
@@ -123,7 +128,7 @@ impl Definition<'_> {
             self.label, self.argv[4]
         );
         let service = format!(
-            "{header}\n[Service]\nType=oneshot\nEnvironment=\"TH_AUTO_UPDATE=0\" \"HOME={home}\" \"PATH={path}\"\nExecStart={args}\n"
+            "{header}\n[Service]\nType=oneshot\nEnvironment={pin}\"HOME={home}\" \"PATH={path}\"\nExecStart={args}\n"
         );
         let expression = self.on_calendar();
         let timer = format!(
@@ -152,7 +157,12 @@ mod tests {
             path: "/usr/bin:/bin",
             calendar: Calendar::parse("0,30 9-10 * * 1-5").unwrap(),
         };
-        let xml = job.plist();
+        let xml = job.plist(false);
+        assert!(!xml.contains("TH_AUTO_UPDATE"));
+        assert!(
+            job.plist(true)
+                .contains("<key>TH_AUTO_UPDATE</key><string>0</string>")
+        );
         assert_eq!(xml.matches("<key>Minute</key>").count(), 20);
         assert_eq!(xml.matches("<key>Weekday</key>").count(), 20);
         assert!(!xml.contains("<key>Day</key>"));
@@ -173,7 +183,9 @@ mod tests {
             .unwrap();
             assert!(response.status.success(), "{response:?}");
         }
-        let [service, timer] = job.units();
+        let [service, timer] = job.units(false);
+        assert!(!service.contains("TH_AUTO_UPDATE"));
+        assert!(job.units(true)[0].contains(r#"Environment="TH_AUTO_UPDATE=0" "HOME="#));
         assert!(service.contains(r#"":/tmp/Th & Co/50%%/th""#));
         assert!(timer.contains("OnCalendar=Mon,Tue,Wed,Thu,Fri *-*-* 9,10:0,30:00"));
         let job = Definition {
@@ -181,6 +193,6 @@ mod tests {
             ..job
         };
         assert_eq!(job.on_calendar(), "*-*-* *:0,30:00");
-        assert_eq!(job.plist().matches("<key>Minute</key>").count(), 2);
+        assert_eq!(job.plist(false).matches("<key>Minute</key>").count(), 2);
     }
 }

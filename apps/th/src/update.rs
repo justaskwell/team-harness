@@ -13,14 +13,13 @@ use std::{
     time::Duration,
 };
 const INSTALLER: &str = include_str!("../../../skills/th/scripts/install.sh");
-fn root() -> Option<PathBuf> {
+fn release_root() -> Option<PathBuf> {
     let root = workspace::home().ok()?.join(".th");
     let active = PathBuf::from("releases").join(VERSION);
     if root.is_symlink()
         || root.join("bin").is_symlink()
         || root.join("releases").is_symlink()
         || root.join(&active).is_symlink()
-        || fs::read_link(root.join("current")).ok()? != active
         || fs::read_link(root.join("bin/th")).ok()? != Path::new("../current/th")
         || root.canonicalize().ok()?.join(active).join("th")
             != env::current_exe().ok()?.canonicalize().ok()?
@@ -29,13 +28,29 @@ fn root() -> Option<PathBuf> {
     }
     Some(root)
 }
+fn root() -> Option<PathBuf> {
+    let root = release_root()?;
+    (fs::read_link(root.join("current")).ok()? == PathBuf::from("releases").join(VERSION))
+        .then_some(root)
+}
+
+// Another worker can advance current while this one verifies its timer.
+pub fn timer_executable() -> io::Result<PathBuf> {
+    if let Some(root) = release_root() {
+        let bin = root.join("bin/th");
+        if env::args_os().next().is_some_and(|arg| arg == bin) || managed() {
+            return Ok(bin);
+        }
+    }
+    env::current_exe()
+}
 pub fn managed() -> bool {
     root().is_some()
 }
-fn auto() -> bool {
-    env::var_os("TH_AUTO_UPDATE").is_none_or(|s| s != "0")
-        && env::var_os("CI").is_none()
+fn auto(legacy_pin: impl FnOnce() -> bool) -> bool {
+    env::var_os("CI").is_none()
         && env::var_os("GITHUB_ACTIONS").is_none()
+        && (env::var_os("TH_AUTO_UPDATE").is_none_or(|s| s != "0") || legacy_pin())
 }
 pub(crate) fn parts(s: &str) -> Option<[u32; 3]> {
     let mut fields = s.split('.');
@@ -192,8 +207,31 @@ fn worker(root: &Path) {
         );
     }
 }
+fn activate_pending(root: &Path, args: &[OsString]) {
+    if root.join("pending").is_symlink() && activate(root, Some(args)).is_err() {
+        let _ = workspace::write(
+            &root.join("update.log"),
+            b"Activation failed. Kept the running client.\n",
+        );
+    }
+}
+
+pub fn scheduled(legacy_pin: impl FnOnce() -> bool) -> Option<std::thread::JoinHandle<()>> {
+    let root = root()?;
+    if !auto(legacy_pin) {
+        return None;
+    }
+    activate_pending(&root, &env::args_os().collect::<Vec<_>>());
+    if !due(&root) {
+        return None;
+    }
+    std::thread::Builder::new()
+        .spawn(move || worker(&root))
+        .ok()
+}
+
 pub fn startup(args: &[OsString]) -> bool {
-    if !auto() {
+    if !auto(|| false) {
         return false;
     }
     if args.len() == 2 && args[1] == "__prepare-update" {
@@ -207,17 +245,13 @@ pub fn startup(args: &[OsString]) -> bool {
         && !crate::cli::cli()
             .try_get_matches_from(args)
             .is_ok_and(|m| m.subcommand_name() == Some("update"))
-        && activate(&root, Some(args)).is_err()
     {
-        let _ = workspace::write(
-            &root.join("update.log"),
-            b"Activation failed. Kept the running client.\n",
-        );
+        activate_pending(&root, args);
     }
     false
 }
 pub fn schedule(op: &str) {
-    if !auto()
+    if !auto(|| false)
         || op.starts_with("schedule.")
         || op == "cleanup"
         || matches!(

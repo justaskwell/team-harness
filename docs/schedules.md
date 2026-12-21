@@ -54,6 +54,12 @@ To [share the complete package](getting-started.md#share-a-tested-change), run `
 
 Each enablement applies to one local workspace ID. Disabling revokes permission for future starts and keeps settings. Removing clears that local definition or override. The shared files remain discoverable. Two members who enable a task will each run it. For a single team-wide run, choose one operator.
 
+## Client updates
+
+On a managed installation, recurring tasks and interactive commands share one automatic version check per hour. The worker runs the task while preparing a release. A later launch can activate the verified CLI and linked Skill before starting work. A failed update leaves the existing version available. Check `~/.th/update.log` for errors. Task scripts inherit `TH_AUTO_UPDATE=0` so nested commands leave updates to the worker. Team files still require `th sync`.
+
+Clients through v0.4.0 need one upgrade through ordinary CLI use or `th update` before scheduled updates can start. Existing timers keep their approvals. Older registrations set `TH_AUTO_UPDATE=0` themselves. To opt out for those tasks, disable and re-enable them with the new client and set `TH_AUTO_UPDATE=0` in the scheduler's environment. A shell setting alone affects only commands launched from that shell.
+
 ## After a team update
 
 When `th sync` updates a Skill with a previously approved recurring task, the terminal lists the affected commands, timing, timeouts and changed files. Answer `y` once to continue running the listed tasks with the updated packages. Personal timing overrides stay in effect. Check the outcome and next run for each task. Press Enter to keep the files and leave those tasks paused. Resume a task later with `th schedule enable <skill/task>`.

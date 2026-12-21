@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Recurring tasks on managed installations can now prepare a CLI update alongside the task and activate it on a later launch. Workers and interactive commands share one hourly check. A failed update leaves tasks running on the existing client.
+- Existing timers keep their approvals. Upgrade once through normal CLI use or `th update` to enable this behavior. See [client updates](docs/schedules.md#client-updates) for opt-out instructions.
+
 ## 0.4.0
 
 - Run `th sync` to see updated paths and review affected recurring Skill tasks together. A single confirmation renews the listed tasks with your personal timing overrides. Declining keeps the files and leaves those tasks paused. New and disabled tasks stay off.
