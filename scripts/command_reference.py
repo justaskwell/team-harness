@@ -17,7 +17,7 @@ def render(cli):
     lines = [
         "# Command reference",
         "",
-        f"Generated from `th {data['cli_version']}` with `scripts/command_reference.py`.",
+        f"Generated from this checkout's `th {data['cli_version']}` build with `scripts/command_reference.py`. Installed releases may differ.",
         "Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.",
         "",
         "Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget` and `operator bootstrap`. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.",

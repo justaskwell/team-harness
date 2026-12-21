@@ -160,7 +160,7 @@ fn operations_describe_actual_targets_and_symmetric_conflicts() {
 }
 
 #[test]
-fn review_and_dry_run_are_disjoint() {
+fn old_and_new_unattended_forms_match_the_parser() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let schema = check(home, &["schema"], 0);
@@ -183,8 +183,21 @@ fn review_and_dry_run_are_disjoint() {
         );
         assert_eq!(has("review"), reviewed);
         assert_eq!(has("confirm"), reviewed);
+        let applies = matches!(id, "publish" | "schedule.run" | "schedule.enable");
+        assert_eq!(has("apply"), applies);
+        if applies {
+            assert_eq!(op["unattended_forms"][2]["required"][0], "apply");
+            for flags in [
+                &["--apply", "--review"][..],
+                &["--apply", "--confirm", "id"],
+            ] {
+                let mut args = id.split('.').collect::<Vec<_>>();
+                args.extend(flags);
+                check(home, &args, 2);
+            }
+        }
         if reviewed {
-            assert!(!has("dry-run"));
+            assert_eq!(has("dry-run"), id == "publish");
             assert_eq!(
                 op["unattended_forms"][1]["required"],
                 serde_json::json!(["confirm"])
@@ -195,7 +208,9 @@ fn review_and_dry_run_are_disjoint() {
         }
     }
     for args in [
-        &["publish", "--all", "--dry-run"][..],
+        &["publish", "--all", "--dry-run", "--apply"][..],
+        &["publish", "--all", "--dry-run", "--review"],
+        &["member", "leave", "--apply"],
         &["schedule", "run", "job", "--confirm", "old"],
         &[
             "schedule",

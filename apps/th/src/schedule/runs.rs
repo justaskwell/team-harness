@@ -81,7 +81,7 @@ pub(super) fn start(
         return Err(pending(record));
     }
     claims.active = None;
-    if token.is_some() {
+    if occurrence.is_none() {
         claims.manual = Some(record.clone());
     }
     claims.last = Some(record.clone());

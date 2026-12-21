@@ -1,6 +1,7 @@
 //! A template is data. A recurring authorization is local to one registration.
 mod engine;
 mod native;
+pub(super) mod renew;
 mod runs;
 pub(crate) mod store;
 
@@ -135,6 +136,7 @@ fn details(
     }
     .to_string();
     let mut approval = "none";
+    let mut can_renew = false;
     let mut next = None;
     if let Some(grant) = &s.grant {
         timer = match native::inspect(store.id, store.name, &s.revision, &grant.cron) {
@@ -171,6 +173,8 @@ fn details(
                     && g.fingerprint == fingerprint(w, &task, &input)?
                 {
                     approval = "current";
+                } else if s.grant.is_some() {
+                    can_renew = true;
                 }
                 if verbose {
                     row["inputs"] = input;
@@ -182,7 +186,18 @@ fn details(
         blockers.push(json!({"code":"TASK_SOURCE_MISSING","requires_user":true}));
     }
     if approval == "stale" {
-        blockers.push(json!({"code":"SCHEDULE_REVIEW_REQUIRED","requires_user":true}));
+        let mut reason = json!({"code":"SCHEDULE_REVIEW_REQUIRED","requires_user":true});
+        if can_renew {
+            reason["next_command"] = json!([
+                "th",
+                "--workspace",
+                w.root,
+                "schedule",
+                "enable",
+                store.name
+            ]);
+        }
+        blockers.push(reason);
     }
     let runs = store.runs()?;
     if let Some(active) = &runs.active {
@@ -420,13 +435,17 @@ pub fn run(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Result
         return inspect(op, m, w);
     }
     if matches!(op, "schedule.run" | "schedule.enable") {
+        if m.get_flag("apply") {
+            let request = Request::parse(m)?;
+            return execute(w, op, &request, w.locked()?, None);
+        }
         let token = if let Some(token) = m.get_one::<String>("confirm") {
             token.clone()
         } else {
             if !interactive && !m.get_flag("review") {
                 return Err(Error::input(
                     "SCHEDULE_CONFIRMATION_REQUIRED",
-                    "Save a plan with --review, then approve with --confirm <review-id>",
+                    "Use --apply to proceed now or --review to decide later.",
                 )
                 .data(json!({"requires_user":true,"next_action":op})));
             }
@@ -452,9 +471,14 @@ pub fn run(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Result
                 return Ok(body);
             }
             drop(guard);
+            let question = if op == "schedule.run" {
+                "Run now?"
+            } else {
+                "Enable this schedule?"
+            };
             let answer = crate::runtime::prompt(&format!(
-                "{}Apply this action as the current user? [y/N] ",
-                crate::output::human(body)
+                "{}{question} [y/N]",
+                crate::output::task_prompt(&body)
             ));
             if !matches!(answer.as_deref().map(str::trim), Ok("y" | "Y" | "yes")) {
                 let _guard = w.locked()?;
@@ -504,6 +528,16 @@ fn confirm(w: &Workspace, op: &str, token: &str) -> Result<Value> {
     let mut saved = review::load(w, op, token)?;
     let request: Request = serde_json::from_value(saved["request"].take())?;
     validate_name(&request.name)?;
+    execute(w, op, &request, guard, Some((token, &saved["digest"])))
+}
+
+fn execute(
+    w: &Workspace,
+    op: &str,
+    request: &Request,
+    guard: std::fs::File,
+    review: Option<(&str, &Value)>,
+) -> Result<Value> {
     let store = request.store(w.binding.local_id.as_str());
     let _manual = (op == "schedule.run").then(|| store.claim()).transpose()?;
     let Plan {
@@ -511,14 +545,16 @@ fn confirm(w: &Workspace, op: &str, token: &str) -> Result<Value> {
         task,
         mut state,
         digest,
-    } = plan(op, &request, w, vec![])?;
-    if saved["digest"] != digest {
-        return Err(changed());
-    }
+    } = plan(op, request, w, vec![])?;
     let task = task.ok_or_else(unknown)?;
-    // Consume before the effect. The run claim or pending timer state is then
-    // durable before launch or installation. Look up status after interruption.
-    review::consume(w, op, token)?;
+    if let Some((token, expected)) = review {
+        if expected != &digest {
+            return Err(changed());
+        }
+        // Consume before any effect. Both paths persist the run claim or
+        // pending timer state before launch or installation.
+        review::consume(w, op, token)?;
+    }
     if op == "schedule.run" {
         return runs::start(
             w,
@@ -527,7 +563,7 @@ fn confirm(w: &Workspace, op: &str, token: &str) -> Result<Value> {
             &body["plan"]["inputs"],
             guard,
             None,
-            Some(token),
+            review.map(|(token, _)| token),
         );
     }
     enable(
@@ -536,7 +572,9 @@ fn confirm(w: &Workspace, op: &str, token: &str) -> Result<Value> {
         &task,
         body["plan"]["fingerprint"].as_str().ok_or_else(changed)?,
     )?;
-    outcome(&store, &state, op)
+    let mut result = outcome(&store, &state, op)?;
+    result["next_run_at"] = body["next_run_at"].clone();
+    Ok(result)
 }
 
 fn outcome(store: &Store, state: &Settings, op: &str) -> Result<Value> {
@@ -546,6 +584,7 @@ fn outcome(store: &Store, state: &Settings, op: &str) -> Result<Value> {
     )
 }
 pub use engine::launch;
+pub use native::timing;
 pub use runs::worker;
 
 pub fn diagnostics(w: Option<&Workspace>) -> Result<Value> {

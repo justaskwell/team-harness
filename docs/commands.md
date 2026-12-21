@@ -1,6 +1,6 @@
 # Command reference
 
-Generated from `th 0.3.0` with `scripts/command_reference.py`.
+Generated from this checkout's `th 0.4.0` build with `scripts/command_reference.py`. Installed releases may differ.
 Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
 
 Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget` and `operator bootstrap`. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
@@ -58,10 +58,11 @@ Save a disabled personal command.
 
 ### th schedule enable
 
-Approve recurring execution or update local timing.
+Enable a recurring task or update its timing.
 
 - `--cron` — Local minute, hour, day, month and weekday (Sunday 0)
 - `--timeout` — Maximum run time in seconds (1-86400, default 300)
+- `--apply` — Proceed without prompting or a separate review
 - `--review` — Save a review for later confirmation without applying it
 - `--confirm` — Apply the saved review by ID without repeating action inputs
 - `<task>` — Personal name or exact skill/task
@@ -84,6 +85,7 @@ Retire local settings while keeping Skill files.
 
 Run once without changing the schedule.
 
+- `--apply` — Proceed without prompting or a separate review
 - `--review` — Save a review for later confirmation without applying it
 - `--confirm` — Apply the saved review by ID without repeating action inputs
 - `<task>` — Personal name or exact skill/task
@@ -220,8 +222,10 @@ Leave the team and keep local files.
 
 ### th publish
 
-Review selected files or send a previously approved snapshot.
+Share selected changes with your team.
 
+- `--apply` — Proceed without prompting or a separate review
+- `--dry-run` — Inspect without writing or saving a review
 - `<paths>` — Files or directories relative to the workspace
 - `--all` — Select all eligible changes
 - `--staged` — Use the index
@@ -232,7 +236,7 @@ Review selected files or send a previously approved snapshot.
 
 ### th status
 
-Inspect versions, unfinished requests or prerequisites.
+See local changes and unfinished work.
 
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page
@@ -257,18 +261,24 @@ Fetch and adopt the team version, keeping personal changes.
 - `--fetch-only` — Download without adoption
 - `--to` — Adopt a reviewed full commit ID
 
-### th repo list
-
-List registered repositories.
-
-- `--limit` — Rows per page (default 50)
-- `--cursor` — Opaque position from the previous page
-
 ### th repo search
 
 Match all terms across repository name and purpose.
 
 - `<keyword>` — Search text
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th repo ensure
+
+Clone or reuse the verified project.
+
+- `<repository>` — GitHub owner/repository
+
+### th repo list
+
+List registered repositories.
+
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page
 
@@ -295,12 +305,6 @@ Register a GitHub repository in the local catalog.
 ### th repo remove
 
 Delist a repository locally, retaining its checkout.
-
-- `<repository>` — GitHub owner/repository
-
-### th repo ensure
-
-Clone or reuse the verified project.
 
 - `<repository>` — GitHub owner/repository
 

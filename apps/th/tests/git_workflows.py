@@ -1,5 +1,6 @@
 """Exercise native Git through the th executable and a loopback service double."""
 import fcntl
+import hashlib
 import json
 import schema_check
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -243,6 +244,8 @@ def oversized_publication(profile, fixture):
     path = profile.root / "README.md"
     path.write_bytes(raw)
     before = fixture.sends
+    rejected = profile.th("publish", "README.md", "--apply", exit_code=2)
+    assert rejected["exceeds_size_limit"] and "preview_id" not in rejected
     preview = profile.th("publish", "README.md", "--review")
     assert preview["raw_bytes"] == len(raw) < 4 * 1024**2 < preview["encoded_bytes"]
     assert preview["exceeds_size_limit"] and any("4 MiB" in w for w in preview["warnings"])
@@ -272,6 +275,39 @@ def large_history(base, server, fixture):
         assert user.git("rev-parse","HEAD^{tree}")==fixture.git("rev-parse","HEAD^{tree}")
         user.git("fsck","--strict","--no-dangling")
     print(f"256 MiB incremental and fresh fetch + fsck OK, elapsed {time.monotonic()-start:.1f}s including setup", flush=True)
+
+
+def sync_schedule_changes(a, b, trial, package, task):
+    # Model a saved approval in the second checkout without installing a native timer.
+    plan = b.th("schedule", "run", task, "--review", cwd=trial)
+    grant = dict(fingerprint=plan["plan"]["fingerprint"], activated="2026-01-01T00:00:00Z",
+                 cron=plan["plan"]["cron"])
+    state = b.home / ".th/schedules" / plan["local_id"] / (hashlib.sha256(json.dumps(task).encode()).hexdigest()+".json")
+    state.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(dict(name=task, revision="test-version", grant=grant, timer_pending=False))
+    state.write_text(raw)
+    state.chmod(0o600)
+    assert b.th("schedule", "show", task, cwd=trial)["approval"] == "current"
+    path = package + "/scripts/discover.py"
+    with (a.root/path).open("a") as script:
+        script.write("# an updated check\n")
+    commit = a.confirm(a.preview(path))["commit"]
+    assert "schedules" not in b.th("sync", "--dry-run", cwd=trial)
+    assert "schedules" not in b.th("sync", "--fetch-only", cwd=trial)
+    assert b.th("schedule", "show", task, cwd=trial)["approval"] == "current"
+    assert "schedules" not in b.th("sync")  # one-time execution never opted in
+    update = b.th("sync", "--to", commit, cwd=trial)
+    row, = update["schedules"]
+    assert row["status"] == "paused" and row["changed_files"] == [path]
+    assert row["next_command"] == ["th", "--workspace", str(trial), "schedule", "enable", task]
+    assert b.th("schedule", "show", task, cwd=trial)["approval"] == "stale"
+    assert "schedules" not in b.th("sync", cwd=trial)
+    (a.root/path).unlink()
+    a.confirm(a.preview(path))
+    missing, = b.th("sync", cwd=trial)["schedules"]
+    assert missing["status"] == "blocked" and missing["next_command"][-2:] == ["show", task]
+    assert state.read_text() == raw
+    b.th("sync")
 
 
 def shared_schedule(a, b, base, server):
@@ -327,6 +363,7 @@ assert (workspace / 'repositories.yaml').is_file()
         data = profile.th("schedule", "show", task, cwd=directory)
         assert not data["enabled"] and data["approval"] == "none"
         assert bool(data["last_run"]) == (directory == b.root)
+    sync_schedule_changes(a, b, trial, package, task)
     print("Shared schedule: one publication, two checkouts, isolated approval and execution", flush=True)
 
 
@@ -416,6 +453,7 @@ def flows(base, server, fixture):
     a.git("add","README.md")
     readme.write_text("Unstaged edit\n")
     a.th("publish","README.md","--review",exit_code=2)
+    a.th("publish","README.md","--apply",exit_code=2)
     staged = a.preview("--staged","README.md")
     fixture.lose_response = True
     pending = a.confirm(staged,exit_code=5)

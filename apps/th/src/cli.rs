@@ -40,6 +40,10 @@ fn review() -> Arg {
         "Save a review for later confirmation without applying it",
     )
 }
+fn apply() -> Arg {
+    flag("apply", "Proceed without prompting or a separate review")
+        .conflicts_with_all(["review", "confirm"])
+}
 fn confirm() -> Arg {
     opt(
         "confirm",
@@ -83,9 +87,11 @@ fn member() -> Command {
     ])
 }
 fn resources() -> [Command; 2] {
-    let repo = command("repo", "Inspect the catalog or manage a single checkout")
+    let repo = command("repo", "Find code or manage a checkout")
+        .before_help(
+            "Find a project: th repo search login\nGet its code:   th repo ensure example/gateway",
+        )
         .subcommand_required(true)
-        .subcommand(paged(command("list", "List registered repositories")))
         .subcommand(paged(
             command(
                 "search",
@@ -93,6 +99,11 @@ fn resources() -> [Command; 2] {
             )
             .arg(arg("keyword", "Search text")),
         ))
+        .subcommand(
+            command("ensure", "Clone or reuse the verified project")
+                .arg(arg("repository", "GitHub owner/repository")),
+        )
+        .subcommand(paged(command("list", "List registered repositories")))
         .subcommand(paged(command(
             "status",
             "Inspect existing checkouts without fetching",
@@ -105,7 +116,6 @@ fn resources() -> [Command; 2] {
                     "remove",
                     "Delist a repository locally, retaining its checkout",
                 ),
-                ("ensure", "Clone or reuse the verified project"),
                 (
                     "sync",
                     "Fast-forward the clean default branch of one project",
@@ -171,32 +181,39 @@ fn schedule() -> Command {
         )
     };
     let reviewed = |c: Command| {
-        c.arg(review())
+        let verb = c.get_name().to_owned();
+        c.arg(apply())
+            .arg(review())
             .arg(confirm())
             .arg(subject(name()))
-            .after_help("Save with --review, then pass only --confirm <review-id> after approval.")
+            .before_help(format!("Try th schedule {verb} health with an existing task. See th schedule list for names."))
+            .after_help("Confirm in the terminal or pass --apply for an authorized action. To decide later, use --review and then --confirm <review-id>.")
     };
     let direct = |c: Command| c.arg(dry());
-    command("schedule", "Inspect and manage local jobs for one workspace")
+    command("schedule", "Run a task once or set a local schedule")
+        .before_help("Find a task: th schedule list\nRun once:    th schedule run health\nRepeat:      th schedule enable health")
         .subcommand_required(true)
         .subcommands([
             paged(command("list","List personal tasks and Skill suggestions").arg(opt("source","Filter by task origin").value_parser(["personal","skill"]))),
             command("show","Inspect launch inputs, timing, approval and blockers").arg(name()),
             direct(command("add","Save a disabled personal command").arg(arg("task", "Personal task name (unqualified)")).arg(cron().required(true)).arg(timeout())
                 .arg(arg("program","After -- pass a program and literal arguments, including any child options").num_args(1..).last(true))),
-            reviewed(command("enable","Approve recurring execution or update local timing").arg(cron().conflicts_with("confirm")).arg(timeout().conflicts_with("confirm"))),
+            reviewed(command("enable","Enable a recurring task or update its timing").arg(cron().conflicts_with("confirm")).arg(timeout().conflicts_with("confirm"))),
             direct(command("disable","Revoke future starts and remove this timer").arg(name())),
             direct(command("remove","Retire local settings while keeping Skill files").arg(name())),
             reviewed(command("run","Run once without changing the schedule")),
             paged(command("status","Compare actual timers with approved tasks and inspect results").arg(name().required(false))),
             paged(command("logs","Inspect recent run summaries").arg(name()).arg(opt("run","Filter by one run ID"))),
         ])
-        .after_help("Example: th schedule add health --cron '0 9 * * *' -- th doctor --json\nReview code, inputs and effects first. Approve schedule run for one execution or schedule enable for a timer. Check approval and timer_state with schedule status, then schedule logs. Reconcile unknown effects before retrying.")
+        .after_help("Example: th schedule add health --cron '0 9 * * *' -- th doctor --json\nAdding a task leaves it disabled. Check th schedule status for timing, last results and any steps needed to resume.")
 }
 fn publish() -> Command {
     let confirmation =
         confirm().conflicts_with_all(["paths", "all", "staged", "worktree", "message"]);
-    command("publish", "Review selected files or send a previously approved snapshot")
+    command("publish", "Share selected changes with your team")
+        .before_help("Choose files: th publish\nShare one file: th publish repositories.yaml\nCheck the changes and confirm once.")
+        .arg(apply())
+        .arg(dry().conflicts_with_all(["review","confirm","apply"]))
         .arg(paths())
         .arg(flag("all", "Select all eligible changes").conflicts_with("paths"))
         .arg(flag("staged", "Use the index").conflicts_with("worktree"))
@@ -204,22 +221,23 @@ fn publish() -> Command {
         .arg(opt("message", "Publication message").short('m'))
         .arg(review())
         .arg(confirmation)
-        .after_help("Example: th publish AGENTS.md --review --json\nAfter approval: th publish --confirm <review-id> --json\nCheck pending results with th status --request <request-id> before retrying. Preserve the request. If accepted, use th sync to finish alignment and inspect remaining edits with th diff.")
+        .after_help("Automation: th publish repositories.yaml --apply --json\nDecide later: save with --review and use the returned --confirm command.\nInterrupted? Run th status before retrying.")
 }
 fn status() -> Command {
-    paged(command(
-        "status",
-        "Inspect versions, unfinished requests or prerequisites",
-    ))
-    .arg(
-        opt("preview", "Inspect a frozen preview")
-            .conflicts_with_all(["request", "for", "limit", "cursor"]),
-    )
-    .arg(
-        opt("request", "Check a receipt without sending content")
-            .conflicts_with_all(["for", "limit", "cursor"]),
-    )
-    .arg(opt("for", "Check prerequisites of one operation").conflicts_with_all(["limit", "cursor"]))
+    paged(command("status", "See local changes and unfinished work"))
+        .before_help("After an interrupted publication, run th status to check the result.")
+        .arg(
+            opt("preview", "Inspect a frozen preview")
+                .conflicts_with_all(["request", "for", "limit", "cursor"]),
+        )
+        .arg(
+            opt("request", "Check a receipt without sending content")
+                .conflicts_with_all(["for", "limit", "cursor"]),
+        )
+        .arg(
+            opt("for", "Check prerequisites of one operation")
+                .conflicts_with_all(["limit", "cursor"]),
+        )
 }
 fn sync() -> Command {
     command(
@@ -229,7 +247,7 @@ fn sync() -> Command {
     .arg(dry().conflicts_with_all(["fetch-only", "to"]))
     .arg(flag("fetch-only", "Download without adoption").conflicts_with("to"))
     .arg(opt("to", "Adopt a reviewed full commit ID"))
-        .after_help("Inspect git status and th sync --dry-run first. Fetch with --fetch-only, inspect th diff --incoming, then use --to <commit> to adopt that exact version. Preserve local edits on conflict and check th status before retrying.")
+        .after_help("After updating, you can confirm affected recurring Skill tasks together. Declining keeps the update. Non-interactive sync reports affected tasks without renewing them. For an exact version, use --fetch-only, inspect th diff --incoming, then use --to <commit>.")
 }
 fn operator() -> Command {
     command(
@@ -284,6 +302,7 @@ pub fn cli() -> Command {
             ),
         );
     let login = command("login", "Verify a connection or sign in to a team")
+        .before_help("Run th login and paste your team URL or invitation when asked.")
         .arg(Arg::new("target").help("Team URL or invitation link (omit to type or paste)"))
         .arg(opt("application", "Choose one discovered application"));
     let init = scope(command(
@@ -294,7 +313,8 @@ pub fn cli() -> Command {
         "directory",
         "New or existing root. A stale registration requires separate confirmation",
     ));
-    let init=init.after_help("On STALE_REGISTRATION check the path, team and mode. Resume a moved checkout in place. For an authorized fresh start, use the returned forget_args including --stale, then retry_args. Forget retires timers and removes the registration.");
+    let init = init.before_help("Personal workspace: th init ~/my-harness\nTeam workspace:     th init ~/atlas --team atlas (use the name from th login)")
+        .after_help("On STALE_REGISTRATION check the path, team and mode. Resume a moved checkout in place. For an authorized fresh start, use the returned forget_args including --stale, then retry_args. Forget retires timers and removes the registration.");
     let diff = paged(command("diff", "Compare local layers or incoming changes"))
         .arg(flag(
             "incoming",
@@ -306,6 +326,7 @@ pub fn cli() -> Command {
     let main = Command::new("th")
         .version(VERSION)
         .about(env!("CARGO_PKG_DESCRIPTION"))
+        .before_help("Join a team: th login          Start locally: th init ~/my-harness\nSee changes: th status         Get updates:   th sync\nShare work:  th publish        Find code:     th repo search login")
         .disable_help_subcommand(true)
         .subcommand_help_heading("Member commands")
         .arg_required_else_help(true)
@@ -341,7 +362,6 @@ pub fn cli() -> Command {
     .subcommand(operator())
     .after_help(concat!(
         "Operator commands:\n  operator  Prepare a team (see th operator --help)\n\n",
-        "Start locally: th init ~/my-harness\nInspect: th doctor --json\n",
         "Discover: th schema --index --json\n",
         "Exit codes: 0 ok, 1 failure, 2 input, 3 access, 4 conflict, 5 pending, 6 partial."
     ))
@@ -376,7 +396,7 @@ fn effect(op: &str) -> &'static str {
         "schedule.disable" => "revoke recurring approval and disable the timer",
         "schedule.remove" => "retire the local task and timer, keeping shared files",
         "schedule.run" => "execute the approved command once as this user",
-        "publish" => "freeze a local preview or publish the approved version",
+        "publish" => "publish selected file versions as one team commit",
         "sync" => "download or adopt a team version",
         "member.invite" | "member.revoke" | "member.remove" | "member.leave" | "member.role" => {
             "change team access"
@@ -434,8 +454,18 @@ fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
             _ => (),
         }
         v["unattended_forms"] = json!([{"required":required,"effect":"save review"},{"required":["confirm"],"effect":effect(id)}]);
-        if id == "publish" {
-            v["unattended_forms"][0]["select_one"] = json!(["all", "paths"]);
+        if c.get_arguments().any(|a| a.get_id() == "apply") {
+            required[0] = "apply";
+            let forms = v["unattended_forms"].as_array_mut().unwrap();
+            forms.push(json!({"required":required, "effect":effect(id)}));
+            if id == "publish" {
+                forms.push(json!({"required":["dry-run"],"effect":"inspect without saving"}));
+                for form in forms {
+                    if form["required"][0] != "confirm" {
+                        form["select_one"] = json!(["all", "paths"]);
+                    }
+                }
+            }
         }
     } else if c.get_arguments().any(|a| a.get_id() == "dry-run") {
         v["unattended_forms"] = json!([{"preview":"dry-run","effect":effect(id)}]);
@@ -462,9 +492,9 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     "login"=>"browser authorization may be required",
     "skill.install"=>"optional terminal selection, explicit names or --all for automation",
     "init"=>"may prompt to replace a stale registration in a terminal",
-    "schedule.run"|"schedule.enable" => "review in a terminal or confirm the saved review by ID",
+    "schedule.run"|"schedule.enable"|"publish" => "confirm in a terminal, execute with --apply or save and confirm a review",
     "operator.bootstrap"|"member.invite"=>"personal terminal required",
-    "member.leave"|"member.remove"|"member.revoke"|"publish"=>"explicit confirmation",
+    "member.leave"|"member.remove"|"member.revoke"=>"explicit confirmation",
     _=>"unattended"
     }});
     if !index {
@@ -473,7 +503,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
         forms(c, id, reviewed, &mut v);
         v["recovery"] = json!(match id {
             id if id.starts_with("schedule.") =>
-                "Inspect schedule status and logs before retrying. Review changed files and use a new preview after changes.",
+                "Inspect schedule status and logs before retrying. Check changed inputs before authorizing the task again.",
             "skill.install" =>
                 "Inspect skill list and conflict items. Review both sources before replacing a known link with --replace-from. Recheck after any failure.",
             "skill.uninstall" =>
@@ -482,7 +512,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 "For STALE_REGISTRATION, verify the target, run forget_args with --json, then retry_args with --json. Never drop the --stale guard.",
             "workspace.forget" =>
                 "Check workspace list. Run init on a preserved root to register it again. Stop if the local ID or directory changed.",
-            "publish" => "Inspect the original request with status --request before retrying.",
+            "publish" => "Run th status to check the original request before retrying.",
             "sync" =>
                 "Inspect status and resume from the last verified state in the same workspace.",
             "member.invite" | "member.revoke" =>
@@ -508,7 +538,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             "doctor" =>
                 "workspace, instructions, official_skill, skill_summary, skills, warnings and local tool status",
             "publish" =>
-                "review_id, team alias, workspace_id, has_personal_commits and selection, or request_id and receipt. Inspect pending requests before retrying.",
+                "selected changes, a saved review, an unchanged result or a publication receipt. Check th status after interruption.",
             "status" => "versions, changes, preview, receipt or operation blockers",
             "init" =>
                 "path, local_id, mode and created, or a stale registration with forget_args and retry_args",

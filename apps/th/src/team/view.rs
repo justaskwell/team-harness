@@ -108,6 +108,14 @@ impl Team<'_> {
         for mut record in self.requests()? {
             if record.pending() {
                 match self.recover(&mut record) {
+                    Ok(()) if record.status == "conflict" => {
+                        let preview = self.frozen(&record.preview_id)?;
+                        notices.push(json!({
+                            "request_id":record.request_id,
+                            "code":"TEAM_VERSION_CHANGED",
+                            "paths":preview.paths()
+                        }));
+                    }
                     Ok(()) => {}
                     Err(e) => notices.push(json!({"request_id":record.request_id,"code":e.code})),
                 }

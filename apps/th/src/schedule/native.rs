@@ -12,7 +12,7 @@ mod systemd;
 #[cfg(not(target_os = "macos"))]
 use systemd as platform;
 
-pub use calendar::{next, occurrence, validate};
+pub use calendar::{next, occurrence, timing, validate};
 pub use platform::{available, backend};
 
 use crate::{Error, Result, runtime, workspace};

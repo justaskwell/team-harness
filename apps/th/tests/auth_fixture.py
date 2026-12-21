@@ -247,6 +247,8 @@ class Member:
             steps.append((b"[y/N] ", accept))
         output = self.terminal("login", replies=steps, code=code)
         assert "hidden" not in output and "synthetic-" not in output
+        if code == 0 and not (self.home / "work").exists():
+            assert re.search(r"th init ~/(harness(?:-[a-f0-9]+)?) --team \1\s", output)
         if link:
             assert link in output.split("Sign in to ", 1)[0]
         if "join#" in link:
@@ -456,6 +458,7 @@ def scenario(root, st, base):
         profile.run("init", "work", "--team", "harness")
     recover_team(a)
     assert not b.work("status", "--for", "publish")["prerequisites_met"]
+    b.work("publish", "README.md", "--apply", code=3)
     draft = b.home / "work/AGENTS.md"
     draft.write_text("A private working draft.\n")
     script = b.home / "work/.agents/skills/diagnose/SKILL.md"
@@ -470,6 +473,7 @@ def scenario(root, st, base):
     assert not any("recovery ref" in warning for warning in preview["warnings"])
     denial=b.work("publish", "--confirm", preview["review_id"], code=3)
     assert denial["data"]["status"] == "rejected"
+    b.work("publish", "AGENTS.md", "--apply", code=3)
     assert st.git.sends == 0
     # Force a real second Cell page during role verification after the write.
     extras = {f"test-{i}": "viewer" for i in range(100)}
@@ -488,30 +492,89 @@ def scenario(root, st, base):
     assert (a.home / "work/.agents/skills/diagnose/SKILL.md").read_text() == text
     assert (a.home / "work/AGENTS.md").read_text() == "Use the team skills.\n"
     assert a.work("skill", "show", "diagnose")
-    # Real terminal review, decline, EOF and pasted confirmation.
-    message_prompt=b"Commit message (Enter keeps the displayed message): "
-    publish_prompt=b"Publish exactly this preview? [y/N] "
+    # The default message needs no response. Editing it is optional.
+    message_prompt=b"New message (Enter keeps the current message): "
+    publish_prompt=b"Publish these changes? [y/N, e to edit message] "
     args=("--workspace","work","publish","AGENTS.md")
     draft.write_text("Line one\nLine two\x1b[31m\n")
     before=st.git.git("rev-parse","HEAD")
     for replies in [
-        [(message_prompt,"Draft title\ny"), (publish_prompt,"n")],
-        [(message_prompt,b"\x04")],
-        [(message_prompt,""), (publish_prompt,b"\x04")],
+        [(publish_prompt,"n")],
+        [(publish_prompt,b"\x04")],
+        [(publish_prompt,"e"),(message_prompt,"Draft title\ny"),(publish_prompt,"n")],
+        [(publish_prompt,"e"),(message_prompt,b"\x04")],
     ]:
         b.terminal(*args,replies=replies,code=2)
         assert st.git.git("rev-parse","HEAD")==before
-    output=b.terminal(*args,replies=[(message_prompt,"Publish guidance"),(publish_prompt,"y")])
+    output=b.terminal(*args,replies=[(publish_prompt,"y")])
     assert "diff --git" in output and "\n+Line one\r\n+Line two" in output
     assert "\x1b" not in output and '"patch":' not in output
-    assert "100644" in output and "4 MiB" in output and "Remaining local" in output
-    ids=re.findall(r"Review  (p_[a-f0-9]{64})",output)
-    assert len(ids)==2 and ids[0]!=ids[1]
-    saved=json.loads((b.home/"work/.git/th"/(ids[1]+".json")).read_text())
-    assert saved["message"]=="Publish guidance"
+    assert "100644" in output and "Remaining local" in output
+    assert "New message" not in output and "Published successfully" in output
     assert st.git.git("show","HEAD:AGENTS.md")==draft.read_text().strip()
     assert st.git.sends==2
+    assert "Nothing to publish" in b.terminal(*args)
+    assert "Nothing to publish" in b.terminal("--workspace","work","publish")
+    # An eligible, unchanged path succeeds even if other edits remain.
+    draft.write_text("Local only\n")
+    catalog = b.home / "work/repositories.yaml"
+    catalog.write_text("version: 1\nrepositories: []\n# team catalog\n")
+    state = b.home / "work/.git/th"
+    objects = b.home / "work/.git/objects"
+    def snapshot():
+        return sorted((str(p), p.read_bytes()) for d in (state, objects)
+                      for p in d.rglob("*") if p.is_file())
+    prior = snapshot()
+    index = (b.home / "work/.git/index").read_bytes()
+    inspected = b.work("publish", "repositories.yaml", "--dry-run")
+    assert inspected["mode"] == "dry_run" and "review_id" not in inspected
+    assert "confirm_command" not in inspected and "team catalog" in inspected["patch"]
+    assert snapshot() == prior and (b.home / "work/.git/index").read_bytes() == index
+    assert st.git.sends == 2
+    b.work("publish", "repositories.yaml", code=2)
+    b.work("publish", "--apply", code=2)
+    b.work("publish", "repositories.yaml", "--apply", "--dry-run", code=2)
+    b.work("publish", "repositories.yaml", ".agents/skills/typo", "--apply", code=2)
+    assert st.git.sends == 2
+    published = b.work("publish", "repositories.yaml", "--apply")
+    assert published["commit"] == st.git.git("rev-parse","HEAD")
+    prior = snapshot()
+    assert b.work("publish", "repositories.yaml", "--apply")["changed"] is False
+    assert b.work("publish", "repositories.yaml", "--dry-run")["changed"] is False
+    assert b.work("publish", "repositories.yaml", "--review")["changed"] is False
+    assert snapshot() == prior and st.git.sends == 3
+    assert draft.read_text()=="Local only\n"
+    assert b.work("publish", "repositories.yaml", code=2)["code"] == "PREVIEW_REQUIRED"
+    b.work("publish", ".agents/skills/missing", "--apply", code=2)
     a.work("sync")
+    assert (a.home/"work/repositories.yaml").read_text()==catalog.read_text()
+    assert (a.home/"work/AGENTS.md").read_text().startswith("Line one")
+    # A lost response on the direct path can be resolved with ordinary status.
+    catalog.write_text(catalog.read_text()+"# another change\n")
+    st.git.lose_response = True
+    pending = b.work("publish","repositories.yaml","--apply",code=5)
+    assert pending["code"] == "RECEIPT_PENDING"
+    b.work("publish","repositories.yaml","--apply",code=5)
+    current = b.terminal("--workspace","work","status")
+    assert "Published successfully" in current and " sync" in current
+    assert "request_id" not in current and st.git.sends == 4
+    b.work("sync")
+    assert st.git.sends == 4 and draft.read_text() == "Local only\n"
+    # Picking a file and editing its title still sends only that whole file.
+    readme = b.home / "work/README.md"
+    readme.write_text("A note for everyone.\n")
+    picker = b"Select numbers separated by spaces, 'all', or Enter to cancel: "
+    b.terminal("--workspace", "work", "publish", replies=[(picker, "")], code=2)
+    assert st.git.sends == 4
+    output = b.terminal("--workspace", "work", "publish", replies=[
+        (picker, "2"), (publish_prompt, "e"), (message_prompt, "Share a note"), (publish_prompt, "y")
+    ])
+    assert "Remaining local  1" in output and "AGENTS.md" in output
+    assert st.git.sends == 5 and st.git.git("log", "-1", "--format=%s") == "Share a note"
+    updated = a.terminal("--workspace", "work", "sync")
+    assert "README.md" in updated and "AGENTS.md" not in updated
+    assert (a.home / "work/README.md").read_text() == readme.read_text()
+    assert (a.home / "work/AGENTS.md").read_text().startswith("Line one")
     spare = a.invite("viewer")
     b.login(spare, paste="\x1b[200~  "+spare+"  \n\x1b[201~")
     assert b.run("whoami")["role"] == "editor" and len(a.run("member", "invitations")["items"]) == 1
@@ -525,7 +588,7 @@ def scenario(root, st, base):
     confirm(a,"remove",review(a,"remove","blair"))
     assert b.run("whoami", code=3)["code"] == "ACCESS_DENIED"
     b.work("sync", code=3)
-    assert draft.read_text().startswith("Line one") and script.read_text() == text
+    assert draft.read_text() == "Local only\n" and script.read_text() == text
     b.login(spare, "y")
     confirm(b,"leave",review(b,"leave"))
     assert "blair" not in st.members

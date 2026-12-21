@@ -51,16 +51,20 @@ A read-only session can inspect existing workspaces. Sync and publication also w
 
 ## Publication size and team limits
 
-Check `encoded_bytes` in the preview. Escaped text and binary content can make a request larger than the original files. If `exceeds_size_limit` is true, the client keeps the preview and stops before sending the change. Review a smaller selection that still works as a unit. The client limit is 4 MiB. A smaller request can still exceed the service's available capacity.
+Check `encoded_bytes` in the preview. Escaped text and binary content can make a request larger than the original files. If `exceeds_size_limit` is true, the client stops before sending. Only `--review` saves a preview for later inspection. Review a smaller selection that still works as a unit. The client limit is 4 MiB. A smaller request can still exceed the service's available capacity.
 
 For `TEAM_RATE_LIMITED`, respect `retry_after` in seconds when supplied. If capacity remains unavailable, ask the operator to check the team's quota. If a publication is pending, check its receipt before retrying.
 
 ## An interrupted publication
 
+Run `th status` in the original workspace. If the team already has your change, finish the local update with `th sync`. If the outcome is unknown, keep the original request and follow the displayed guidance. Checking status never resends files.
+
+For a detailed investigation or automation, use the saved IDs.
+
 1. Run `th status --json` in the original workspace. Look for the saved request and preview IDs. Preserve `.git/th/` and the matching registration under `~/.th/workspaces/`.
 2. Inspect the exact selection with `th status --preview <id> --json`. Check the official result with `th status --request <id> --json` using the original member account. Lookup sends request metadata and follows the official history.
 3. If confirmed, verify the commit and run `th sync` when local alignment remains pending. A teammate may already have published a newer version. If still pending, preserve the original request. Check again before any retry. Only retry a still-authorized, unchanged preview with the original confirmation ID.
-4. If another publication took the same base, review incoming changes and synchronize. Prepare and approve a new preview against the adopted version.
+4. If another publication took the same base, review incoming changes and synchronize. Check what remains local before publishing again.
 
 ## Sync and conflicts
 
@@ -68,7 +72,7 @@ Use `git status`, `th diff` and `th diff --incoming` to locate overlapping edits
 
 ## Local tasks
 
-- Check `th schedule status <task>` and `th schedule logs <task>`. For a stale approval, review the changed package and command, then preview enablement again. A missing shared package can still have a local timer. Use `schedule disable` to revoke it.
+- Check `th schedule status <task>` and `th schedule logs <task>`. If the inputs changed, check the package and command. To authorize them again, use the displayed `th schedule enable` command. A missing shared package can still have a local timer. Use `schedule disable` to revoke it.
 - If the timer is missing or drifted, verify your macOS user session or Linux user manager, then review enablement again. If removal was incomplete, preserve unfamiliar timer files. Check the reported conflict before retrying disablement. Run `th doctor` to inspect outstanding issues.
 - If a task is busy, let it finish. For an unknown result, check the original run ID, child processes and external effects. A repeated confirmation cannot establish that the original command had no effects. After reconciling an abandoned run, review `schedule remove` to retire it. Recreate a personal definition if needed.
 - Reconnect an offline disk or register the original checkout at its new path with `th init <directory>`. A copied ID, a changed binding or a replacement directory needs investigation. Forgetting a registration revokes its timers and approvals. Use `schedule remove` first if you also want to discard personal settings.

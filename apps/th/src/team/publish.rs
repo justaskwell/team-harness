@@ -75,7 +75,7 @@ impl Submission {
         Error::new(
             5,
             "RECEIPT_PENDING",
-            "Check th status --request before any retry. The frozen request is retained.",
+            "Publication unconfirmed. Run th status before retrying. The original request is saved.",
         )
         .data(self.summary())
     }
@@ -84,17 +84,22 @@ impl Preview {
     fn id(&self) -> Result<String> {
         Ok(format!("p_{:x}", Sha256::digest(serde_json::to_vec(self)?)))
     }
+    pub(super) fn paths(&self) -> Vec<&str> {
+        self.changes.iter().map(|item| item.path.as_str()).collect()
+    }
     fn payload(&self, id: &str, lookup: bool) -> Value {
         let mut v = json!({"request_id":id,"base":self.base,"expected_tree":self.expected_tree,"message":self.message});
         if !lookup {
             v["files"] = self.changes.iter().map(|e| e.wire.clone()).collect();
-            v["scope"] = self.changes.iter().map(|e| json!(e.path)).collect();
+            v["scope"] = json!(self.paths());
         }
         v
     }
-    fn details(&self, team: &Team<'_>) -> Result<Value> {
+    fn encoded_bytes(&self) -> Result<usize> {
         let payload = self.payload("00000000-0000-0000-0000-000000000000", false);
-        let bytes = serde_json::to_vec(&payload)?.len();
+        Ok(serde_json::to_vec(&payload)?.len())
+    }
+    fn details(&self, team: &Team<'_>, bytes: usize) -> Value {
         let raw = self.changes.iter().map(|c| c.bytes).sum::<usize>();
         let selected = self
             .changes
@@ -115,26 +120,52 @@ impl Preview {
         if personal {
             warnings.push(super::PERSONAL_HISTORY.into());
         }
-        Ok(json!({
-            "mode":"review","review_id":self.id()?,"confirm_command":["th","--workspace",team.root,"publish","--confirm",self.id()?,"--json"],"message": self.message,
+        json!({
+            "message": self.message,
             "team": team.connection.record["alias"], "connection_id": self.binding.connection_id,
             "workspace_id": self.binding.workspace_id, "account_id": self.binding.account_id,
             "base": self.base, "head": self.head, "has_personal_commits": personal,
-            "expected_tree": self.expected_tree, "paths": payload["scope"],
+            "expected_tree": self.expected_tree, "paths": self.paths(),
             "files": self.changes.len(), "raw_bytes": raw, "encoded_bytes": bytes,
             "exceeds_size_limit": bytes > MAX_PUBLICATION_BYTES,
             "capacity_verified": false, "selection": selected, "remaining_files": self.remaining.len(),
             "remaining": self.remaining, "patch": self.patch, "warnings": warnings
-        }))
+        })
+    }
+    fn review(&self, team: &Team<'_>, id: &str) -> Result<Value> {
+        let mut details = self.details(team, self.encoded_bytes()?);
+        details["mode"] = json!("review");
+        details["review_id"] = json!(id);
+        details["confirm_command"] = json!([
+            "th",
+            "--workspace",
+            team.root,
+            "publish",
+            "--confirm",
+            id,
+            "--json"
+        ]);
+        Ok(details)
     }
 }
-fn too_large(id: &str, encoded_bytes: impl Into<Value>) -> Error {
-    invalid(TOO_LARGE).data(json!({
-        "preview_id": id, "encoded_bytes": encoded_bytes.into(), "exceeds_size_limit": true
-    }))
+fn too_large(id: Option<&str>, bytes: usize) -> Error {
+    let mut data = json!({"encoded_bytes":bytes,"exceeds_size_limit":true});
+    if let Some(id) = id {
+        data["preview_id"] = json!(id);
+    }
+    invalid(TOO_LARGE).data(data)
+}
+fn validate_message(message: &str) -> Result<()> {
+    if th_resources::valid_message(message) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "Use a trimmed nonempty message without reserved trailers (8192 bytes maximum)",
+        ))
+    }
 }
 fn cancelled() -> Error {
-    Error::input("SELECTION_REQUIRED", "No changes published")
+    Error::input("CANCELLED", "Publication cancelled. Nothing was sent.")
 }
 fn choose(eligible: &[&String]) -> Result<Vec<String>> {
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -171,7 +202,13 @@ fn choose(eligible: &[&String]) -> Result<Vec<String>> {
     }
     Ok(selected)
 }
-fn select_source(view: &View, p: &str, m: &ArgMatches, interactive: bool) -> Result<bool> {
+fn select_source(
+    team: &Team,
+    view: &View,
+    p: &str,
+    m: &ArgMatches,
+    interactive: bool,
+) -> Result<bool> {
     if m.get_flag("staged") {
         return Ok(true);
     }
@@ -191,7 +228,20 @@ fn select_source(view: &View, p: &str, m: &ArgMatches, interactive: bool) -> Res
                 .data(json!({"path":p,"versions":view.item(p)})),
         );
     }
-    match prompt(&format!("{p}: staged or worktree?"))?.as_str() {
+    let changes = team.git(&[
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--",
+        p,
+    ])?;
+    eprintln!(
+        "Changes after staging {}:\n{}",
+        crate::output::text(p),
+        crate::output::text(&changes)
+    );
+    match prompt("Use 'staged' to omit later edits or 'worktree' to include them:")?.as_str() {
         "staged" => Ok(true),
         "worktree" => Ok(false),
         _ => Err(cancelled()),
@@ -199,7 +249,7 @@ fn select_source(view: &View, p: &str, m: &ArgMatches, interactive: bool) -> Res
 }
 impl Team<'_> {
     pub(super) fn valid_tree(&self, tree: &Tree) -> Result<()> {
-        git::Repository { root: self.root }.valid_tree(tree)
+        self.repository().valid_tree(tree)
     }
     fn item(&self, v: &View, p: &str, staged: bool) -> Result<Option<Item>> {
         let from = if staged { &v.index } else { &v.work };
@@ -254,29 +304,44 @@ impl Team<'_> {
             bytes: size,
         }))
     }
-    fn preview(&self, m: &ArgMatches, interactive: bool) -> Result<Preview> {
+    fn preview(&self, m: &ArgMatches, interactive: bool) -> Result<Option<Preview>> {
         let branch = self.managed()?;
         let v = self.view()?;
         let eligible = v.paths();
         let mut filters = view::paths(m)?;
-        if eligible.is_empty() {
-            return Err(cancelled());
-        }
+        let apply = m.get_flag("apply");
         if filters.is_empty() && !m.get_flag("all") {
-            if !interactive {
+            if !interactive || apply {
                 return Err(Error::input(
                     "SELECTION_REQUIRED",
-                    "Choose paths or --all and preview with --review",
+                    "Choose files or use --all to include all eligible changes.",
                 )
                 .data(json!({"candidates":eligible})));
             }
-            filters = choose(&eligible)?;
+            if !eligible.is_empty() {
+                filters = choose(&eligible)?;
+            }
         }
-        if !interactive && !m.get_flag("review") {
+        if !interactive && !apply && !m.get_flag("review") && !m.get_flag("dry-run") {
             return Err(Error::input(
                 "PREVIEW_REQUIRED",
-                "Use --review, review the result, then --confirm <review-id>",
+                "Use --apply to publish, --dry-run to inspect or --review to decide later.",
             ));
+        }
+        let message = m
+            .get_one::<String>("message")
+            .map_or("Update shared resources", String::as_str)
+            .to_owned();
+        validate_message(&message)?;
+        for path in &filters {
+            if !eligible.iter().any(|p| view::within(p, path))
+                && !v.team.keys().any(|p| view::within(p, path))
+            {
+                return Err(invalid(
+                    "Unknown shared path. Check the path relative to the workspace.",
+                )
+                .data(json!({"path":path})));
+            }
         }
         let mut candidate = v.team.clone();
         let mut changes = vec![];
@@ -284,7 +349,7 @@ impl Team<'_> {
         let mut warnings = BTreeSet::new();
         for p in eligible {
             if filters.is_empty() || filters.iter().any(|f| view::within(p, f)) {
-                let staged = select_source(&v, p, m, interactive)?;
+                let staged = select_source(self, &v, p, m, interactive)?;
                 if let Some(item) = self.item(&v, p, staged)? {
                     if item.work != item.selected
                         || item.index != item.selected && item.index != item.committed
@@ -304,16 +369,8 @@ impl Team<'_> {
             }
             remaining.push(p.clone());
         }
-        for f in filters {
-            if !changes.iter().any(|c| view::within(&c.path, &f)) {
-                return Err(
-                    invalid("No changed version at requested path in this layer")
-                        .data(json!({"path":f})),
-                );
-            }
-        }
         if changes.is_empty() {
-            return Err(cancelled());
+            return Ok(None);
         }
         if !remaining.is_empty() {
             warnings
@@ -322,16 +379,7 @@ impl Team<'_> {
         self.valid_tree(&candidate)?;
         let expected_tree = self.write_tree(&v.base, &v.team, &candidate)?;
         let patch = self.patch(&v.base, &expected_tree)?;
-        let message = m
-            .get_one::<String>("message")
-            .map_or("Update shared resources", String::as_str)
-            .to_owned();
-        if !th_resources::valid_message(&message) {
-            return Err(invalid(
-                "Use a trimmed nonempty message without reserved trailers (8192 bytes maximum)",
-            ));
-        }
-        Ok(Preview {
+        Ok(Some(Preview {
             format: 1,
             binding: self.binding()?,
             branch,
@@ -343,7 +391,7 @@ impl Team<'_> {
             patch,
             remaining,
             warnings: warnings.into_iter().collect(),
-        })
+        }))
     }
     pub(super) fn preview_blockers(&self) -> Result<Vec<Error>> {
         let mut blockers = Vec::new();
@@ -372,45 +420,70 @@ impl Team<'_> {
         }
         self.ready_to_preview()?;
         crate::review::check(&self.state, true)?;
-        let mut preview = self.preview(m, interactive)?;
-        let mut details = preview.details(self)?;
-        if interactive && !m.get_flag("review") {
-            eprint!("{}", crate::output::publication(&details));
-            let message = prompt("Commit message (Enter keeps the displayed message):")?;
-            if !message.is_empty() && message != preview.message {
-                if !th_resources::valid_message(&message) {
-                    return Err(invalid("Invalid commit message or reserved trailer"));
+        let dry = m.get_flag("dry-run");
+        let apply = m.get_flag("apply");
+        let save_review = m.get_flag("review");
+        let Some(mut preview) = self.preview(m, interactive && !apply)? else {
+            // No upload will reach the service to check publishing rights.
+            if !dry && !save_review {
+                let account = crate::identity::verified(&self.connection.record)?;
+                if !matches!(account["role"].as_str(), Some("owner" | "editor")) {
+                    return Err(Error::new(
+                        3,
+                        "TEAM_ACCESS_REQUIRED",
+                        "Publishing requires an Editor or Owner. Check th whoami.",
+                    ));
                 }
-                preview.message = message;
-                details = preview.details(self)?;
-                eprint!("{}", crate::output::publication(&details));
             }
+            return Ok(json!({"changed":false}));
+        };
+        if dry {
+            return Ok(preview.details(self, preview.encoded_bytes()?));
         }
-        let id = preview.id()?;
-        let path = self.state.join(format!("{id}.json"));
-        if path.is_symlink() || path.try_exists()? {
-            self.frozen(&id)?;
-        }
-        if self.state.join(format!("req-{id}.json")).try_exists()? {
-            return Err(conflict(
-                "REVIEW_USED",
-                "Check the existing request. To review another publication, change the selection or message.",
-            ));
-        }
-        self.save(&format!("{id}.json"), &preview)?;
-        if m.get_flag("review") {
-            return Ok(details);
-        }
-        if details["exceeds_size_limit"] == true {
-            return Err(too_large(&id, details["encoded_bytes"].clone()));
-        }
-
-        match prompt("Publish exactly this preview? [y/N]") {
-            Ok(answer) if answer.eq_ignore_ascii_case("y") => self.confirm(&id),
-            _ => {
-                fs::remove_file(path)?;
-                Err(cancelled())
+        loop {
+            let id = preview.id()?;
+            let path = self.state.join(format!("{id}.json"));
+            if path.is_symlink() || path.try_exists()? {
+                self.frozen(&id)?;
             }
+            if self.state.join(format!("req-{id}.json")).try_exists()? {
+                return Err(conflict(
+                    "REVIEW_USED",
+                    "This publication already has a request. Run th status to check the result.",
+                ));
+            }
+            if save_review {
+                self.save(&format!("{id}.json"), &preview)?;
+                return preview.review(self, &id);
+            }
+            let bytes = preview.encoded_bytes()?;
+            if bytes > MAX_PUBLICATION_BYTES {
+                return Err(too_large(None, bytes));
+            }
+            if !apply {
+                eprint!(
+                    "{}",
+                    crate::output::publication(&preview.details(self, bytes))
+                );
+                match prompt("Publish these changes? [y/N, e to edit message]")?
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "y" | "yes" => (),
+                    "e" => {
+                        let message = prompt("New message (Enter keeps the current message):")?;
+                        if !message.is_empty() {
+                            validate_message(&message)?;
+                            preview.message = message;
+                        }
+                        continue;
+                    }
+                    _ => return Err(cancelled()),
+                }
+            }
+            // Recovery uses the same frozen content for all three entry points.
+            self.save(&format!("{id}.json"), &preview)?;
+            return self.confirm(&id);
         }
     }
 
@@ -439,7 +512,7 @@ impl Team<'_> {
         Ok(p)
     }
     pub(super) fn inspect(&self, id: &str) -> Result<Value> {
-        self.frozen(id)?.details(self)
+        self.frozen(id)?.review(self, id)
     }
     pub(super) fn preview_ids(&self) -> Result<Vec<String>> {
         let mut ids = vec![];
@@ -611,7 +684,7 @@ impl Team<'_> {
             let payload = p.payload(&r.request_id, false);
             let bytes = serde_json::to_vec(&payload)?.len();
             if bytes > MAX_PUBLICATION_BYTES {
-                return Err(too_large(id, bytes));
+                return Err(too_large(Some(id), bytes));
             }
             if self.managed()? != p.branch
                 || self.reference(BASE)?.as_ref() != Some(&p.base)
@@ -619,8 +692,8 @@ impl Team<'_> {
             {
                 return Err(conflict(
                     "TEAM_VERSION_CHANGED",
-                    "Check the original request, then sync and review a new selection",
-                ));
+                    "The team version changed. Run th sync, then check your changes before publishing.",
+                ).data(json!({"paths": p.paths()})));
             }
             r.reason = None;
             r.save(self)?;
@@ -642,11 +715,13 @@ impl Team<'_> {
             }
         }
         if r.status == "conflict" {
+            let mut details = r.summary();
+            details["paths"] = json!(p.paths());
             return Err(conflict(
                 "TEAM_VERSION_CHANGED",
-                "A different publication advanced the team version.",
+                "The team version changed. Run th sync and check your changes before publishing.",
             )
-            .data(r.summary()));
+            .data(details));
         }
         if r.status == "rejected" {
             return Err(

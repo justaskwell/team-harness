@@ -434,9 +434,13 @@ impl Team<'_> {
         }
         fs::remove_file(self.state.join("adoption.json"))?;
         let _ = fs::remove_file(tmp);
-        Ok(
-            json!({"changed":true,"adopted":plan.target,"head":plan.candidate,"recovery_ref":(plan.head!=ZERO).then_some(recovery),"agents_md":self.root.join("AGENTS.md").is_file(),"skills_directory":self.root.join(".agents/skills").is_dir()}),
-        )
+        Ok(json!({
+            "changed":true, "adopted":plan.target, "head":plan.candidate,
+            "updated_paths":plan.edits.iter().map(|edit| &edit.path).collect::<Vec<_>>(),
+            "recovery_ref":(plan.head!=ZERO).then_some(recovery),
+            "agents_md":self.root.join("AGENTS.md").is_file(),
+            "skills_directory":self.root.join(".agents/skills").is_dir()
+        }))
     }
     pub(super) fn fingerprint(&self) -> Result<String> {
         let index = self.entries(None)?;

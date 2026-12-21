@@ -1,6 +1,6 @@
 # Run a local check on a schedule
 
-Use a registered workspace on macOS or Linux. The client can run a personal command offline or discover a task packaged with a workspace Skill. Each user chooses what to run and where. Check `th schema --index --json` for the `schedule.*` operations in your installed version.
+Run `th schedule list` in your macOS or Linux workspace. For a task named `health`, use `th schedule run health` to try it once or `th schedule enable health` to repeat it at its saved times.
 
 ## Try a personal task
 
@@ -8,22 +8,14 @@ In a terminal, open the workspace and run the following commands. Review executi
 
 ```sh
 th schedule add worktree --cron '0 9 * * 1-5' -- git status --short
-th schedule show worktree
 th schedule run worktree
-th schedule logs worktree
 ```
 
 The task starts disabled. The one-time run checks whether Git completed successfully. The CLI discards raw child output. A successful check can return a findings count and a short local summary as described below.
 
-To repeat the check at 09:00 on weekdays, enable it. To change its time, enable it again with a local override.
+To repeat the check at 09:00 on weekdays, run `th schedule enable worktree`. Check the next run and last result with `th schedule status worktree`. Stop future runs with `th schedule disable worktree`.
 
-```sh
-th schedule enable worktree
-th schedule enable worktree --cron '30 8 * * 1-5' --timeout 60
-th schedule status worktree
-th schedule disable worktree
-th schedule remove worktree
-```
+To change timing or timeout, enable it again with a local override such as `th schedule enable worktree --cron '30 8 * * 1-5' --timeout 60`.
 
 A user LaunchAgent on macOS or a systemd user timer on Linux starts a short-lived worker. No editor session is required. The user scheduler must be available. Expect at most one catch-up when the system supplies a wake event. Powered-off and logged-out machines can miss runs. A scheduled occurrence is claimed once. A task already in progress prevents another instance in that checkout.
 
@@ -58,15 +50,25 @@ count = sum("TODO" in line for line in lines)
 print(json.dumps({"findings": count, "summary": f"{count} catalog lines contain TODO"}))
 ```
 
-Review the complete package with `th publish .agents/skills/catalog-review --review` in a team workspace. Follow the [publication workflow](getting-started.md#share-a-tested-change) to share it. A member who syncs the Skill can inspect `th schedule list --source skill` and `th schedule show catalog-review/check` without installing any user-level links. Sync alone grants no execution permission.
+To [share the complete package](getting-started.md#share-a-tested-change), run `th publish .agents/skills/catalog-review` in a team workspace. A member who syncs the Skill can inspect `th schedule list --source skill` and `th schedule show catalog-review/check` without installing any user-level links. Sync alone grants no execution permission.
 
 Each enablement applies to one local workspace ID. Disabling revokes permission for future starts and keeps settings. Removing clears that local definition or override. The shared files remain discoverable. Two members who enable a task will each run it. For a single team-wide run, choose one operator.
 
-## Review with an agent
+## After a team update
+
+When `th sync` updates a Skill with a previously approved recurring task, the terminal lists the affected commands, timing, timeouts and changed files. Answer `y` once to continue running the listed tasks with the updated packages. Personal timing overrides stay in effect. Check the outcome and next run for each task. Press Enter to keep the files and leave those tasks paused. Resume a task later with `th schedule enable <skill/task>`.
+
+New, disabled and previously stale tasks stay out of the offer. Missing or invalid tasks need repair. A change during confirmation can prevent renewal of an individual task. The file update remains in place.
+
+`th sync --json` and non-interactive sync never renew tasks. After adoption, check the optional `schedules` array for affected tasks, status and `next_command`. A successful sync can still leave a task paused. Preview and fetch-only operations leave execution permissions untouched.
+
+## Run with an agent
+
+Check the installed command help for `--apply`. To run a task once with permission, use `th schedule run catalog-review/check --apply --json`. To authorize recurring execution, use `th schedule enable catalog-review/check --apply --json`. Repeating enablement with the same settings keeps a single timer. A one-time run leaves the recurring schedule unchanged.
+
+For a decision later, save a review and confirm it in the same workspace after approval.
 
 ```sh
-th status --for schedule.enable --json
-th schedule show catalog-review/check --json
 th schedule enable catalog-review/check --cron '30 8 * * 1-5' --review --json
 # After approval, replace REVIEW_ID with the returned data.review_id.
 th schedule enable --confirm REVIEW_ID --json
@@ -76,7 +78,7 @@ th schedule logs catalog-review/check --limit 5 --json
 
 Add, disable and remove are direct actions. Add always saves a disabled personal definition. Use `--dry-run` on these three actions for a read-only plan with no review ID. For add, put all client options before the child's `--`.
 
-Run and enable require separate approvals. Inspect the saved review including the workspace, command, inputs, timeout and timing. Confirm once in that checkout using only the operation and review ID. Repeating a task name or timing flags with `--confirm` is invalid. Saving a review grants no execution permission. Changing the command, package, interpreter resolution, binding or timing requires a fresh review. After interruption, check status and logs for the original outcome before requesting another run. An already used review ID cannot launch another task.
+A saved review binds the workspace, command, inputs, timeout and timing. Use only the operation and review ID with `--confirm`. Saving a review grants no permission. If inputs or the package change, check `th schedule status` and authorize the updated task again if appropriate. After an interruption, check the last outcome before requesting another run.
 
 A healthy recurring task has `enabled: true`, `approval: current`, `timer_state: installed` and no blockers. Check logs for execution evidence.
 

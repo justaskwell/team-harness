@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- Run `th sync` to see updated paths and review affected recurring Skill tasks together. A single confirmation renews the listed tasks with your personal timing overrides. Declining keeps the files and leaves those tasks paused. New and disabled tasks stay off.
+- Non-interactive sync reports affected tasks in the optional `schedules` array and never renews them. Check each result and its recovery command.
+- Choose files and edit the publication message in the terminal. Confirm once. Use `th status` to resume an interrupted publication.
+- Use `--apply` for an authorized `th publish`, `th schedule run` or `th schedule enable` operation. Publishing unchanged files succeeds without sending another request. Saved reviews and exact confirmations remain available.
+- Upgrade the managed client and its bundled Skill with `th update`. This CLI release works with the existing 0.3.0 service.
+
 ## 0.3.0
 
 - Upgrade a managed v0.2.0 installation with `th update`. Keep existing checkouts, sessions and publication receipts. Automatic imports from v0.1.x are removed. If you still use v0.1.x storage, complete and verify your move with v0.2.0 first.

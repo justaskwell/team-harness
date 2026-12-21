@@ -137,6 +137,33 @@ impl Calendar {
     }
 }
 
+pub fn timing(cron: &str) -> String {
+    let Ok(calendar) = Calendar::parse(cron) else {
+        return "at the configured times".to_owned();
+    };
+    let days = match (
+        calendar.restricted(2),
+        calendar.restricted(3),
+        calendar.restricted(4),
+    ) {
+        (None, None, None) => Some("daily"),
+        (None, None, Some([1, 2, 3, 4, 5])) => Some("weekdays"),
+        _ => None,
+    };
+    match (calendar.restricted(0), calendar.restricted(1), days) {
+        (Some([minute]), Some([hour]), Some(when)) => format!("{when} at {hour:02}:{minute:02}"),
+        (None, None, Some("daily")) => "every minute".into(),
+        (Some([minute]), None, Some("daily")) => format!("hourly at minute {minute:02}"),
+        (Some(minutes @ [0, step, ..]), None, Some("daily"))
+            if minutes.windows(2).all(|w| w[1] - w[0] == *step)
+                && minutes.len() * (*step as usize) == 60 =>
+        {
+            format!("every {step} minutes")
+        }
+        _ => format!("on the local schedule ({cron})"),
+    }
+}
+
 pub fn validate(cron: &str) -> Result<()> {
     Calendar::parse(cron).map(drop)
 }
@@ -156,6 +183,16 @@ pub fn occurrence(cron: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn describe_local_timing() {
+        assert_eq!(timing("0 9 * * 1-5"), "weekdays at 09:00");
+        assert_eq!(timing("30 12 * * *"), "daily at 12:30");
+        assert_eq!(timing("*/5 * * * *"), "every 5 minutes");
+        assert_eq!(timing("0 * * * *"), "hourly at minute 00");
+        // The last gap in the hour is shorter, so keep the exact expression.
+        assert!(timing("*/7 * * * *").contains("*/7"));
+    }
 
     #[test]
     fn parse_portable_subset() {

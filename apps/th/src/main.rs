@@ -109,8 +109,8 @@ fn workspace_op(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> R
         op,
         "diff" | "repo.show" | "repo.list" | "repo.search" | "repo.status"
     ) || (op == "status" && !m.contains_id("request"))
-        || (op == "sync" && m.get_flag("dry-run"));
-    let _guard = if inspect {
+        || (matches!(op, "sync" | "publish") && m.get_flag("dry-run"));
+    let guard = if inspect {
         w.read_locked()?
     } else {
         w.locked()?
@@ -118,11 +118,17 @@ fn workspace_op(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> R
     if op.starts_with("repo.") {
         return resources::repo(op, m, &w.root);
     }
+    let adopting =
+        op == "sync" && w.binding.mode == "team" && !inspect && !m.get_flag("fetch-only");
+    let prior = (adopting && interactive).then(|| schedule::renew::current(w));
     let mut result = if w.binding.mode == "personal" {
         resources::personal(op, m, &w.root)?
     } else {
         team::run(op, m, &w.root, &w.team()?, interactive)?
     };
+    if adopting && result["changed"] == true {
+        schedule::renew::after_sync(w, guard, prior.as_ref(), &mut result);
+    }
     if result.is_object() {
         if w.binding.mode == "team"
             && matches!(op, "status" | "diff")
@@ -313,7 +319,7 @@ fn main() -> ExitCode {
         }
         Err(_) => Err(Error::input(
             "INVALID_ARGUMENT",
-            "Check th schema <operation> --json. Use --review to save reviewed actions and --dry-run only for direct previews.",
+            "Check command help or th schema <operation> --json for supported arguments.",
         )),
     };
     match result {
@@ -331,7 +337,7 @@ fn main() -> ExitCode {
             } else {
                 eprintln!("{}: {}", e.code, e.message);
                 if !e.data.is_null() {
-                    eprint!("{}", output::human(e.data));
+                    eprint!("{}", output::error_details(&e.code, e.data));
                 }
             }
             ExitCode::from(e.exit)

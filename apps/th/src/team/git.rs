@@ -112,6 +112,33 @@ pub(super) fn work_entry(root: &Path, p: &str) -> Result<Option<Entry>> {
     }
 }
 impl Team<'_> {
+    // Even writing a candidate tree for a diff creates objects. Keep dry runs
+    // entirely in a disposable object store backed by the checkout's objects.
+    pub(super) fn use_scratch_objects(&mut self) -> Result<()> {
+        let objects = self.git(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "objects",
+        ])?;
+        if objects.contains(['\n', '\r']) {
+            return Err(invalid("Unsupported Git object path"));
+        }
+        let scratch = tempfile::tempdir_in(&self.state)?;
+        fs::create_dir(scratch.path().join("info"))?;
+        fs::write(
+            scratch.path().join("info/alternates"),
+            format!("{objects}\n"),
+        )?;
+        self.scratch_objects = Some(scratch);
+        Ok(())
+    }
+    pub(super) fn repository(&self) -> Repository<'_> {
+        Repository {
+            root: self.root,
+            objects: self.scratch_objects.as_ref().map(tempfile::TempDir::path),
+        }
+    }
     // A sandbox can allow workspace writes while denying the system temp directory.
     fn input(&self, command: &mut Command, bytes: &[u8]) -> Result<()> {
         let mut f = tempfile::tempfile_in(&self.state)?;
@@ -122,13 +149,13 @@ impl Team<'_> {
     }
 
     pub(super) fn command(&self, args: &[&str]) -> Command {
-        Repository { root: self.root }.command(args)
+        self.repository().command(args)
     }
     pub(super) fn git(&self, args: &[&str]) -> Result<String> {
-        Repository { root: self.root }.git(args)
+        self.repository().git(args)
     }
     pub(super) fn reference(&self, name: &str) -> Result<Option<String>> {
-        Repository { root: self.root }.reference(name)
+        self.repository().reference(name)
     }
     pub(super) fn transaction(&self, updates: &str) -> Result<()> {
         let mut cmd = self.command(&["update-ref", "--stdin"]);
@@ -159,7 +186,7 @@ impl Team<'_> {
         Ok(branch)
     }
     pub(super) fn entries(&self, tree: Option<&str>) -> Result<Tree> {
-        Repository { root: self.root }.entries(tree)
+        self.repository().entries(tree)
     }
     pub(super) fn work(&self, index: &Tree, base: &Tree) -> Result<Tree> {
         let extra = self.git(&[
@@ -217,7 +244,7 @@ impl Team<'_> {
         .into())
     }
     pub(super) fn contents(&self, e: &Entry) -> Result<Vec<u8>> {
-        Repository { root: self.root }.contents(e)
+        self.repository().contents(e)
     }
     pub(super) fn store_blob(&self, bytes: &[u8]) -> Result<String> {
         let mut cmd = self.command(&["hash-object", "-w", "--stdin"]);
@@ -241,6 +268,7 @@ impl Team<'_> {
 // A seed has Git objects but no member connection or workspace state.
 pub(super) struct Repository<'a> {
     pub root: &'a Path,
+    pub objects: Option<&'a Path>,
 }
 
 impl Repository<'_> {
@@ -250,6 +278,9 @@ impl Repository<'_> {
             if k.to_string_lossy().starts_with("GIT_") {
                 cmd.env_remove(k);
             }
+        }
+        if let Some(dir) = self.objects {
+            cmd.env("GIT_OBJECT_DIRECTORY", dir);
         }
         cmd.current_dir(self.root)
             .stdin(Stdio::null())

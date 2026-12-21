@@ -37,9 +37,7 @@ Use [rustup](https://rustup.rs/) with the [pinned toolchain](../rust-toolchain.t
 ```sh
 make build-cli
 export PATH="$PWD/target/release:$PATH"
-th --version
-th schema --index --json
-th doctor --json
+th --help
 ```
 
 ## Start offline
@@ -97,7 +95,7 @@ Starting a new team? Follow the [operator and Owner setup](team-setup.md) first.
 
 Confirm the destination, authorize Google in the browser and check the team and role before accepting an invitation. A pasted second line cannot replace your confirmation. Keep browser callbacks and session credentials private.
 
-Login needs a browser on the same machine, an available loopback port 13315 and a writable home directory. On Linux, install `xdg-open` to launch the browser. Use the team alias from the login result.
+Login needs a browser on the same machine, an available loopback port 13315 and a writable home directory. On Linux, install `xdg-open` to launch the browser. Use the existing path or the suggested `th init` command shown after login. You can choose another directory. Keep `--team` for a new team workspace.
 
 `th` saves a [private plaintext session](../SECURITY.md) for each connection under `~/.th/credentials/`. It stays in place when the CLI updates. Current members can reuse the URL without a new invitation.
 
@@ -125,7 +123,7 @@ Your files, Git history, unfinished work, team membership and sign-in sessions s
 
 ## Review and adopt changes
 
-Use `th sync --dry-run` to inspect the next step or `th sync` to fetch and adopt. In JSON, `would_adopt: null` means the comparison is incomplete. Check `remote_error` for an access or connectivity problem. If the target is available but has yet to be downloaded, fetch it for review. Choose one sync mode per call. To review an exact commit before adopting it, use the following sequence. Supply the full commit ID reported by the fetch.
+Run `th sync` to get team updates. If an update affects your recurring Skill tasks, [review them together](schedules.md#after-a-team-update). Use `th sync --dry-run` for an optional preview. In JSON, `would_adopt: null` means the comparison is incomplete. Check `remote_error` for an access or connectivity problem. If the target is available but has yet to be downloaded, fetch it for review. Choose one sync mode per call. To review an exact commit before adopting it, use the following sequence. Supply the full commit ID reported by the fetch.
 
 ```sh
 th sync --fetch-only
@@ -140,15 +138,13 @@ Team `th status` and `th diff` report changes within the shared resource paths (
 
 Run `th publish` in a terminal to choose files. Explicit paths select files or directories. `--all` selects every eligible change. Eligible paths are `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml` and files under `.agents/skills/<name>/`. Review deletions and supporting files. Use `--staged` or `--worktree` to disambiguate differing versions.
 
-For a direct change, `--dry-run` inspects without saving anything. The JSON mode is `dry_run`. Apply by omitting the flag. For a reviewed change, `--review` saves the exact plan locally and returns mode `review`, a `review_id` and the argument array `confirm_command`. Only run that command after approval. Never repeat action inputs with `--confirm`. Check `action_kind` and `unattended_forms` in the installed schema when updating scripts.
+For one file, try `th publish repositories.yaml`. Check the team, selected changes and what stays local. Confirm with `y`, press `e` to edit the message or press Enter to cancel. If nothing changed, the command says so and exits successfully.
 
-In the terminal, inspect the target, selected versions, remaining local files, size and full diff. Press Enter to keep the displayed message or type a replacement. Editing produces a new review ID and redisplays the exact change. Only the final confirmation sends it.
+On builds offering `--apply`, an authorized job can publish directly with `th publish repositories.yaml --apply --json`. A successful unchanged result includes `"changed": false` and creates no commit. The file is shared in full, including any other edits in it. Use `th publish repositories.yaml --dry-run` to see the change without saving a review.
 
-An agent can prepare a publication without submitting it.
+To decide later, save an exact version. Older clients can require this form for automation. Check the installed `th publish --help` or `unattended_forms` in `th schema publish --json`.
 
 ```sh
-th status --for publish --json
-th diff --json
 th publish .agents/skills/check-release-notes --review -m "Check release notes" --json
 ```
 
@@ -156,10 +152,9 @@ Check the review ID, team, message, exact changes and remaining files. The `team
 
 ```sh
 th publish --confirm "$REVIEW_ID" --json
-th status --json
 ```
 
-If the result is uncertain, use [receipt recovery](troubleshooting.md#an-interrupted-publication). Have another member fetch, review and test the change in a clean session.
+If the result is uncertain, run [`th status`](troubleshooting.md#an-interrupted-publication). Teammates can use `th sync` to get the changes.
 
 ## Check the local service
 

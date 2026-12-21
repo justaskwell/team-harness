@@ -25,7 +25,7 @@ fn variant(form: &str, parts: &[&str]) -> Value {
 
 pub(super) fn output_schema(id: &str) -> Value {
     let one = |fields: &str| vec![variant("result", &[fields])];
-    let variants = match id {
+    let mut variants = match id {
         "schema" => {
             one("cli_version:string schema_version:integer operations:array exit_codes:array")
         }
@@ -99,7 +99,7 @@ pub(super) fn output_schema(id: &str) -> Value {
                 &[if id == "schedule.run" {
                     RUN
                 } else {
-                    "local_id:string task:string enabled:boolean removed:boolean active_run:object? revision:string operation:string"
+                    "local_id:string task:string enabled:boolean removed:boolean active_run:object? revision:string operation:string next_run_at?:string"
                 }],
             ),
         ],
@@ -107,6 +107,15 @@ pub(super) fn output_schema(id: &str) -> Value {
         | "member.invitations" => one(PAGE),
         _ => unreachable!("Missing data contract for {id}"),
     };
+    if matches!(id, "publish" | "schedule.run" | "schedule.enable") {
+        let mut apply = variants
+            .iter()
+            .find(|v| v["form"] == "confirm")
+            .unwrap()
+            .clone();
+        apply["form"] = json!("apply");
+        variants.push(apply);
+    }
     json!({"variants":variants})
 }
 
@@ -115,6 +124,8 @@ fn checkout_variants(id: &str) -> Vec<Value> {
         "publish" => vec![
             variant("review", &[CHECKOUT, REVIEW, SNAPSHOT]),
             variant("confirm", &[CHECKOUT, RECEIPT]),
+            variant("dry-run", &[CHECKOUT, "mode:string", SNAPSHOT]),
+            variant("unchanged", &[CHECKOUT, "mode?:string changed:boolean"]),
         ],
         "status" => vec![
             variant(
@@ -169,7 +180,7 @@ fn checkout_variants(id: &str) -> Vec<Value> {
                 "adopt",
                 &[
                     CHECKOUT,
-                    "target?:string downloaded:string? adopted:string changed:boolean head:string latest:string recovery_ref?:string? agents_md?:boolean skills_directory?:boolean",
+                    "target?:string downloaded:string? adopted:string changed:boolean updated_paths?:array schedules?:array head:string latest:string recovery_ref?:string? agents_md?:boolean skills_directory?:boolean",
                 ],
             ),
         ],

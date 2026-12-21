@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::fmt::Write;
 use unicode_width::UnicodeWidthStr;
 
-fn text(value: &str) -> String {
+pub fn text(value: &str) -> String {
     escape(value, true)
 }
 fn escape(value: &str, multiline: bool) -> String {
@@ -74,6 +74,39 @@ fn render(out: &mut String, depth: usize, key: &str, value: &Value) {
         }
     }
 }
+fn quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+    {
+        return s.to_owned();
+    }
+    format!("'{}'", escape(s, false).replace('\'', "'\\''"))
+}
+
+fn command_line(args: &[Value]) -> String {
+    args.iter()
+        .filter_map(Value::as_str)
+        .map(quote)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn error_details(code: &str, data: Value) -> String {
+    match code {
+        "RECEIPT_PENDING" => String::new(),
+        "ALIGNMENT_PENDING" => format!(
+            "Local update blocked by {}.\n",
+            cell(&data["blocker"]["code"])
+        ),
+        "VERSION_REQUIRED" => format!("File  {}\n", cell(&data["path"])),
+        "TEAM_VERSION_CHANGED" if data["paths"].is_array() => {
+            human(serde_json::json!({"paths":data["paths"]}))
+        }
+        _ => human(data),
+    }
+}
+
 pub fn human(mut value: Value) -> String {
     if let Some(fields) = value.as_object_mut()
         && fields.get("skills").is_some_and(Value::is_array)
@@ -94,26 +127,13 @@ pub fn human(mut value: Value) -> String {
     if let Some(args) = value.get_mut("confirm_command")
         && let Some(command) = args.as_array()
     {
-        *args = Value::String(
-            command
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|a| {
-                    if a.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
-                    {
-                        a.to_owned()
-                    } else {
-                        format!("'{}'", a.replace(char::from(39), "'\\''"))
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
+        *args = Value::String(command_line(command));
     }
-    if value["mode"] == "review" && value["patch"].is_string() {
+    if matches!(value["mode"].as_str(), Some("review" | "dry_run")) && value["patch"].is_string() {
         out.push_str(&publication(&value));
-        render(&mut out, 0, "confirm_command", &value["confirm_command"]);
+        if let Some(command) = value.get("confirm_command") {
+            render(&mut out, 0, "confirm_command", command);
+        }
     } else {
         render(&mut out, 0, "", &value);
     }
@@ -128,7 +148,310 @@ fn cell(value: &Value) -> String {
     }
 }
 
+fn login(data: &Value) -> String {
+    let alias = data["team"].as_str().unwrap_or_default();
+    let mut out = format!(
+        "Signed in to {} as {} ({}).\n",
+        cell(&data["team"]),
+        cell(&data["account_id"]),
+        cell(&data["role"])
+    );
+    let Ok(rows) = crate::config().and_then(|c| crate::workspace::registrations(&c)) else {
+        out.push_str("Run th workspace list to find your workspace.\n");
+        return out;
+    };
+    let mut known = false;
+    for row in rows
+        .iter()
+        .filter(|r| r.connection_id.as_deref() == data["connection_id"].as_str())
+    {
+        known = true;
+        if row.path.is_dir() {
+            let _ = writeln!(
+                out,
+                "Workspace  {}",
+                escape(&row.path.display().to_string(), false)
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Workspace unavailable at {}. Check th workspace list.",
+                escape(&row.path.display().to_string(), false)
+            );
+        }
+    }
+    if !known {
+        let folder = if th_resources::valid_name(alias) {
+            alias
+        } else {
+            "team"
+        };
+        let _ = writeln!(
+            out,
+            "To start in a new directory, run th init ~/{} --team {}",
+            quote(folder),
+            quote(alias)
+        );
+    }
+    out
+}
+
+fn team_status(data: &Value) -> String {
+    let mut out = String::new();
+    let root = data["workspace"]
+        .as_str()
+        .map_or(String::new(), |p| format!(" --workspace {}", quote(p)));
+    let mut pending = false;
+    for request in data["requests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["status"] == "pending")
+    {
+        pending = true;
+        out.push_str("Publication unconfirmed. ");
+        if request["reason"] == "base_current"
+            && data["latest"].is_string()
+            && data["latest"] == request["base"]
+            && data["remote_error"].is_null()
+            && data["notices"].as_array().is_some_and(Vec::is_empty)
+            && let Some(id) = request["preview_id"].as_str()
+        {
+            let _ = writeln!(
+                out,
+                "To continue only the original request, run th{root} publish --confirm {}",
+                quote(id)
+            );
+        } else if data["remote_error"].is_null() {
+            let _ = writeln!(
+                out,
+                "Check again with th{root} status before sending again."
+            );
+        }
+    }
+    let mut conflict = false;
+    for notice in data["notices"].as_array().into_iter().flatten() {
+        if notice["code"] == "TEAM_VERSION_CHANGED" {
+            conflict = true;
+            let _ = writeln!(
+                out,
+                "The team version changed. Local edits were kept. Run th{root} sync before publishing again."
+            );
+            for path in notice["paths"].as_array().into_iter().flatten() {
+                let _ = writeln!(out, "  {}", cell(path));
+            }
+        }
+    }
+    if data["alignment_pending"].is_string() {
+        let _ = writeln!(
+            out,
+            "Published successfully. Run th{root} sync to finish updating this workspace."
+        );
+    } else if data["adoption_pending"] == true || data["base"].is_null() {
+        let _ = writeln!(
+            out,
+            "Workspace update incomplete. Run th{root} sync to resume."
+        );
+    } else if !pending && !conflict && data["latest"].is_string() && data["latest"] != data["base"]
+    {
+        let _ = writeln!(
+            out,
+            "Team updates available. Run th{root} sync to get them."
+        );
+    }
+    if let Some(code) = data["remote_error"].as_str() {
+        if matches!(
+            code,
+            "LOGIN_REQUIRED" | "TEAM_ACCESS_REQUIRED" | "ACCESS_DENIED"
+        ) {
+            let _ = writeln!(out, "Check team access with th{root} whoami.");
+        } else {
+            let _ = writeln!(
+                out,
+                "Could not reach the team. Reconnect and run th{root} status."
+            );
+        }
+    }
+    local_changes(&mut out, data, &root);
+    out
+}
+
+fn local_changes(out: &mut String, data: &Value, root: &str) {
+    if let Some(path) = data["workspace"].as_str() {
+        let _ = writeln!(out, "Workspace  {}", escape(path, false));
+    }
+    if let Some(items) = data["items"].as_array() {
+        if items.is_empty() {
+            out.push_str("No local changes to share.\n");
+        } else {
+            let _ = writeln!(out, "Local changes ({})", data["total_items"]);
+            for row in items {
+                let _ = writeln!(
+                    out,
+                    "  {}  {}{}",
+                    cell(&row["change"]),
+                    cell(&row["path"]),
+                    if row["staged"] == true {
+                        " (staged)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            if let Some(cursor) = data["next_cursor"].as_str() {
+                let _ = writeln!(
+                    out,
+                    "More changes: th{root} status --cursor {}",
+                    quote(cursor)
+                );
+            }
+        }
+    }
+}
+
+pub fn task_prompt(data: &Value) -> String {
+    let plan = &data["plan"];
+    let inputs = &plan["inputs"];
+    let timing = if plan["execution"] == "once" {
+        "Run once. The schedule will stay unchanged.".to_owned()
+    } else {
+        format!(
+            "Repeat {}. Next run {}",
+            crate::schedule::timing(plan["cron"].as_str().unwrap_or_default()),
+            cell(&data["next_run_at"])
+        )
+    };
+    format!(
+        "{}  {timing}\nWorkspace  {}\nDirectory  {}\nCommand  {}\nProgram  {}    Timeout  {}s\n",
+        cell(&data["task"]),
+        cell(&data["workspace"]),
+        cell(&inputs["cwd"]),
+        command_line(inputs["argv"].as_array().unwrap()),
+        cell(&inputs["program"]),
+        plan["timeout"]
+    )
+}
+
+fn schedule_guidance(out: &mut String, row: &Value) {
+    for blocker in row["blockers"].as_array().into_iter().flatten() {
+        if let Some(args) = blocker["next_command"].as_array() {
+            let _ = writeln!(
+                out,
+                "{} is paused because its inputs or workspace changed. To authorize it again, run {}",
+                cell(&row["task"]),
+                command_line(args)
+            );
+        }
+    }
+}
+
+pub fn renew_prompt(rows: &[Value]) -> String {
+    let mut out = String::from("Team files updated. Review changes to recurring tasks:\n");
+    for row in rows.iter().filter(|r| r["previous_timeout"].is_number()) {
+        let _ = writeln!(
+            out,
+            "  {}  {}",
+            cell(&row["task"]),
+            command_line(row["run"].as_array().unwrap())
+        );
+        let cron = |key: &str| crate::schedule::timing(row[key].as_str().unwrap());
+        let _ = write!(out, "    Schedule  ");
+        if row["previous_cron"] != row["cron"] {
+            let _ = write!(out, "{} -> ", cron("previous_cron"));
+        }
+        let _ = write!(out, "{}    Timeout  ", cron("cron"));
+        if row["previous_timeout"] != row["timeout"] {
+            let _ = write!(out, "{}s -> ", row["previous_timeout"]);
+        }
+        let _ = writeln!(out, "{}s", row["timeout"]);
+        for path in row["changed_files"].as_array().into_iter().flatten() {
+            let _ = writeln!(out, "    {}", cell(path));
+        }
+    }
+    out.push_str("Continue running the listed tasks with the updated packages? [y/N]");
+    out
+}
+
 pub fn list(op: &str, data: Value) -> String {
+    match op {
+        "login" if data["verified"] == true => return login(&data),
+        "status" if data["requests"].is_array() => return team_status(&data),
+        "sync" if data["changed"].is_boolean() && data["adopted"].is_string() => {
+            let mut out = if data["changed"] == true {
+                String::from("Updated to the team version.\n")
+            } else {
+                String::from("No workspace changes.\n")
+            };
+            for path in data["updated_paths"].as_array().into_iter().flatten() {
+                let _ = writeln!(out, "  {}", cell(path));
+            }
+            for row in data["schedules"].as_array().into_iter().flatten() {
+                let name = cell(&row["task"]);
+                if row["status"] == "renewed" {
+                    let _ = writeln!(
+                        out,
+                        "Renewed {name}. Next run {}",
+                        cell(&row["next_run_at"])
+                    );
+                } else if let Some(args) = row["next_command"].as_array() {
+                    let reason = match row["status"].as_str() {
+                        Some("paused") => format!("{name} paused after the package changed."),
+                        Some("blocked") => format!("{name} blocked ({}).", cell(&row["code"])),
+                        Some("failed") => {
+                            format!("Could not renew {name} ({}).", cell(&row["code"]))
+                        }
+                        _ => "Could not check local schedules.".into(),
+                    };
+                    let _ = writeln!(out, "{reason} Run {}", command_line(args));
+                }
+            }
+            if data["latest"] != data["adopted"] {
+                out.push_str("A newer team version is available. Run th sync to get it.\n");
+            }
+            if data["head"] != data["adopted"] {
+                out.push_str("Personal commits remain local.\n");
+            }
+            return out;
+        }
+        "publish" if data["changed"] == false => return "Nothing to publish.\n".into(),
+        "publish" if data["status"] == "confirmed" => {
+            return format!(
+                "Published successfully. Team commit {}\n",
+                cell(&data["commit"])
+            );
+        }
+        "schedule.enable" if data["enabled"] == true => {
+            return format!(
+                "Enabled {}. Next local run {}\n",
+                cell(&data["task"]),
+                cell(&data["next_run_at"])
+            );
+        }
+        "schedule.run" if data["outcome"].is_string() => {
+            let mut out = format!("{} finished. Schedule unchanged.\n", cell(&data["task"]));
+            if let Some(n) = data["findings"].as_u64() {
+                let _ = writeln!(out, "Findings  {n}");
+            }
+            if let Some(s) = data["summary"].as_str() {
+                let _ = writeln!(out, "{}", escape(s, false));
+            }
+            if !data["log_warning"].is_null() {
+                out.push_str("Could not save the run log.\n");
+            }
+            return out;
+        }
+        "schedule.show" | "schedule.status" if data["task"].is_string() => {
+            let mut out = String::new();
+            schedule_guidance(&mut out, &data);
+            out.push_str(&human(data));
+            return out;
+        }
+        _ => {}
+    }
+    table(op, data)
+}
+
+fn table(op: &str, data: Value) -> String {
     let columns: &[(&str, &str)] = match op {
         "workspace.list" => &[
             ("Workspace", "path"),
@@ -143,7 +466,7 @@ pub fn list(op: &str, data: Value) -> String {
             ("Conflict", "conflict"),
             ("Source", "source"),
         ],
-        "repo.list" => &[
+        "repo.list" | "repo.search" => &[
             ("Repository", "name"),
             ("Present", "present"),
             ("Description", "description"),
@@ -152,6 +475,13 @@ pub fn list(op: &str, data: Value) -> String {
             ("Member", "display_name"),
             ("Role", "role"),
             ("Account", "account_id"),
+        ],
+        "schedule.status" => &[
+            ("Task", "task"),
+            ("Timer", "timer_state"),
+            ("Approval", "approval"),
+            ("Run", "outcome"),
+            ("Next run", "next_run_at"),
         ],
         "schedule.list" => &[
             ("Task", "task"),
@@ -172,7 +502,18 @@ pub fn list(op: &str, data: Value) -> String {
             .collect::<Vec<_>>(),
     ];
     for item in items.as_array().into_iter().flatten() {
-        rows.push(columns.iter().map(|(_, key)| cell(&item[*key])).collect());
+        rows.push(
+            columns
+                .iter()
+                .map(|(_, key)| match *key {
+                    "outcome" if item["active_run"].is_object() => {
+                        cell(&item["active_run"]["outcome"])
+                    }
+                    "outcome" => cell(&item["last_run"]["outcome"]),
+                    _ => cell(&item[*key]),
+                })
+                .collect(),
+        );
     }
     let count = rows.len() - 1;
     let mut out = String::new();
@@ -197,6 +538,11 @@ pub fn list(op: &str, data: Value) -> String {
     if let Some(cursor) = data["next_cursor"].as_str() {
         let _ = writeln!(out, "Next page  --cursor {}", text(cursor));
     }
+    if op.starts_with("schedule.") {
+        for row in items.as_array().into_iter().flatten() {
+            schedule_guidance(&mut out, row);
+        }
+    }
     for warning in data["warnings"].as_array().into_iter().flatten() {
         render(&mut out, 0, "warning", warning);
     }
@@ -207,23 +553,19 @@ pub fn publication(details: &Value) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "Team  {}    Workspace  {}    Account  {}",
+        "Team  {}    Account  {}\nMessage  {}\nSelected  {} file(s)",
         cell(&details["team"]),
-        cell(&details["workspace_id"]),
-        cell(&details["account_id"])
-    );
-    let _ = writeln!(
-        out,
-        "Message  {}\nReview  {}\nEncoded  {} / 4194304 bytes (4 MiB)",
+        cell(&details["account_id"]),
         cell(&details["message"]),
-        cell(&details["review_id"]),
-        details["encoded_bytes"]
+        details["files"]
     );
-    let _ = writeln!(
-        out,
-        "Selected  {} files, {} raw bytes",
-        details["files"], details["raw_bytes"]
-    );
+    if details["exceeds_size_limit"] == true {
+        let _ = writeln!(
+            out,
+            "Encoded  {} bytes (4 MiB limit)",
+            details["encoded_bytes"]
+        );
+    }
     for file in details["selection"].as_array().into_iter().flatten() {
         let mode = if file["delete"] == true {
             "delete".into()
@@ -265,6 +607,27 @@ mod tests {
             output,
             "Member  Role    Account\n陈云    editor  a\n1 of 1\n"
         );
+    }
+    #[test]
+    fn status_guidance_follows_verified_receipts() {
+        let mut status = json!({
+            "workspace":"/local/a team", "base":"old", "latest":"old", "notices":[],
+            "requests":[{"status":"pending","reason":"base_current","base":"old","preview_id":"p_x"}]
+        });
+        assert!(
+            team_status(&status).contains("th --workspace '/local/a team' publish --confirm p_x")
+        );
+        status["remote_error"] = json!("TEAM_UNAVAILABLE");
+        let offline = team_status(&status);
+        assert!(offline.starts_with("Publication unconfirmed.") && offline.contains("Reconnect"));
+        assert!(!offline.contains("--confirm"));
+        status["remote_error"] = Value::Null;
+        status["requests"] = json!([]);
+        status["latest"] = json!("new");
+        status["notices"] = json!([{"code":"TEAM_VERSION_CHANGED","paths":["README.md"]}]);
+        let conflict = team_status(&status);
+        assert!(conflict.contains("README.md"));
+        assert_eq!(conflict.matches(" sync").count(), 1);
     }
     #[test]
     fn list_views() {

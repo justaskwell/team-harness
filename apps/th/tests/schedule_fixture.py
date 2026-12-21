@@ -90,7 +90,7 @@ def cancel(*args):
             finally:
                 if proc.poll() is None:
                     proc.kill()
-            assert proc.returncode == 2 and "CANCELLED" in err and b"review" in text.lower(), (text, err)
+            assert proc.returncode == 2 and "CANCELLED" in err and b"Run once" in text and b"review_id" not in text, (text, err)
     finally:
         os.close(master)
         os.close(slave)
@@ -191,12 +191,18 @@ echo '{"findings": 2, "detail": "private-schedule-fixture"}'
         assert not (home / "Library/LaunchAgents").exists()
         assert not (home / ".config/systemd").exists()
     stale = review("run", "check")["review_id"]
+    direct = job("run", "check", "--apply")
+    assert direct["confirmation"] is None and direct["outcome"] == "findings"
+    assert (home / "count").read_text() == "xx"
+    assert not job("status", "check")["enabled"]
+    job("run", "--confirm", stale, code=4, error="SCHEDULE_REVIEW_REQUIRED")
+    stale = review("run", "check")["review_id"]
     script.write_text("printf stale >> \"$HOME/count\"\n")
     review("run", "check", confirm=stale, code=4, error="SCHEDULE_REVIEW_REQUIRED")
     if can_enable:
         job("enable", "--confirm", recurring["review_id"], code=4, error="SCHEDULE_REVIEW_REQUIRED")
         assert not job("show", "check")["enabled"]
-    assert (home / "count").read_text() == "x"
+    assert (home / "count").read_text() == "xx"
     assert not apply("disable", "check")["enabled"]
     assert apply("remove", "check")["removed"]
     job("show", "check", code=2, error="UNKNOWN_TASK")
@@ -391,6 +397,14 @@ def existing_grant():
     assert status["timer_state"] == "missing"
     assert review("run", name)["plan"]["previously_approved"] == fingerprint
     assert path.read_text() == original
+    grant["fingerprint"] = "0" * 64
+    path.write_text(json.dumps({**json.loads(original), "grant": grant}))
+    status = job("status", name)
+    assert status["approval"] == "stale"
+    blocker = next(x for x in status["blockers"] if x["code"] == "SCHEDULE_REVIEW_REQUIRED")
+    assert blocker["next_command"] == ["th", "--workspace", str(root), "schedule", "enable", name]
+    assert f"schedule enable {name}" in invoke(CLI, "schedule", "status", name)
+    path.write_text(original)
 
 
 def findings_reports():

@@ -20,6 +20,7 @@ const PERSONAL_HISTORY: &str = "When aligning with the team version, th keeps th
 struct Team<'a> {
     root: &'a Path,
     state: PathBuf,
+    scratch_objects: Option<tempfile::TempDir>,
     connection: &'a crate::workspace::TeamConnection,
     session: std::cell::OnceCell<transport::Session>,
 }
@@ -64,6 +65,7 @@ pub fn expired_candidates(w: &crate::Workspace) -> Result<Vec<PathBuf>> {
     let connection = w.team()?;
     let t = Team {
         session: std::cell::OnceCell::new(),
+        scratch_objects: None,
         root: &w.root,
         state,
         connection: &connection,
@@ -83,6 +85,7 @@ pub fn publication_blockers(w: &crate::workspace::Workspace) -> Result<Vec<Error
     let connection = w.team()?;
     let team = Team {
         session: std::cell::OnceCell::new(),
+        scratch_objects: None,
         root: &w.root,
         connection: &connection,
         state: crate::workspace::state(&w.root),
@@ -97,12 +100,16 @@ pub fn run(
     connection: &crate::workspace::TeamConnection,
     interactive: bool,
 ) -> Result<Value> {
-    let ctx = Team {
+    let mut ctx = Team {
         session: std::cell::OnceCell::new(),
+        scratch_objects: None,
         root,
         connection,
         state: crate::workspace::state(root),
     };
+    if op == "publish" && m.get_flag("dry-run") {
+        ctx.use_scratch_objects()?;
+    }
     match op {
         "init" | "sync" => ctx.sync(m, op == "init"),
         "status" => ctx.status(m),
@@ -218,7 +225,7 @@ impl Team<'_> {
                     return Err(Error::new(
                         5,
                         "RECEIPT_PENDING",
-                        "Confirm the original publication before adopting",
+                        "Publication unconfirmed. Run th status before updating the workspace.",
                     )
                     .data(request.summary()));
                 }
@@ -264,7 +271,10 @@ impl Team<'_> {
 }
 
 pub fn check_seed(root: &Path, head: &str) -> Result<()> {
-    let team = git::Repository { root };
+    let team = git::Repository {
+        root,
+        objects: None,
+    };
     if team.git(&["rev-parse", "--is-shallow-repository"])? != "false"
         || team.reference("HEAD")?.as_deref() != Some(head)
         || !team
