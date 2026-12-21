@@ -1,0 +1,4 @@
+/.local/
+/repositories/
+/.agents/*
+!/.agents/skills/

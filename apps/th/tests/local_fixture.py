@@ -108,12 +108,39 @@ def local():
     readiness = th("status", "--for", "publish", cwd=root)
     assert readiness["blockers"][0]["code"] == "TEAM_REQUIRED"
     assert readiness["prerequisites_met"] is False and readiness["next_action"] == "workspace.list"
+    template = ROOT / "examples/workspace"
+    seed = home / "team-seed"
+    th("operator", "seed", seed)
+    def tree(directory):
+        return {p.relative_to(directory): p.read_bytes() if p.is_file() else None
+                for p in directory.rglob("*") if ".git" not in p.relative_to(directory).parts}
+    assert tree(root) == tree(seed)
+    assert (root / "repositories.yaml").read_bytes() == (template / "repositories.yaml").read_bytes()
+    for workspace in (root, template):
+        guidance = (workspace / "AGENTS.md").read_text()
+        assert "docs/<project>/" in guidance and "repositories.yaml" in guidance
     assert first["mode"] == "personal" and first["created"] and not (root / "rules").exists()
     assert th("init", root)["local_id"] == first["local_id"]
     assert th("status", cwd=root)["total_items"] == 0
     (root / "AGENTS.md").write_text("stage this\n")
     run("git", "add", "AGENTS.md", cwd=root)
     (root / "AGENTS.md").write_text("later\n")
+    readme = root / "README.md"
+    original = readme.read_bytes()
+    readme.unlink()
+    (root / "docs").rmdir()
+    plan = th("workspace", "fill", "--dry-run", cwd=root)
+    assert set(plan["would_create"]) == {"README.md", "docs"} and not plan["created"]
+    assert not readme.exists() and not (root / "docs").exists()
+    (root / "docs").symlink_to(home)
+    th("workspace", "fill", cwd=root, code=4)
+    assert not readme.exists()
+    (root / "docs").unlink()
+    applied = th("--workspace", root, "workspace", "fill")
+    assert applied["created"] == plan["would_create"] and "AGENTS.md" in applied["preserved"]
+    assert readme.read_bytes() == original and (root / "docs").is_dir()
+    assert not th("workspace", "fill", cwd=root)["created"]
+    assert (root / ".agents/skills/check-release-notes/SKILL.md").is_file()
     change = th("diff", "AGENTS.md", cwd=root)["items"][0]
     assert "+stage this" in change["staged"] and "+later" in change["unstaged"]
     th("publish", "--all", "--review", cwd=root, code=3)

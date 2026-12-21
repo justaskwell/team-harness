@@ -1,9 +1,9 @@
 # Command reference
 
-Generated from this checkout's `th 0.4.1` build with `scripts/command_reference.py`. Installed releases may differ.
+Generated from this checkout's `th 0.5.0` build with `scripts/command_reference.py`. Installed releases may differ.
 Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
 
-Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget` and `operator bootstrap`. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
+Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget` and `operator` commands. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
 
 For a paged result, pass the returned cursor to `--cursor` with the same query. Restart the inspection if its input changes.
 
@@ -125,7 +125,7 @@ Inspect agent entry points, Git and local setup.
 
 ### th init
 
-Start a personal workspace or join a verified team.
+Start from the workspace template or join a verified team.
 
 - `--team` — Connection alias or ID
 - `<directory>` — New or existing root. A stale registration requires separate confirmation
@@ -136,6 +136,12 @@ List local workspaces and bindings.
 
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page
+
+### th workspace fill
+
+Add missing workspace template files without replacing existing files.
+
+- `--dry-run` — Inspect without writing or saving a review
 
 ### th workspace forget
 
@@ -354,6 +360,12 @@ Read one skill and list its resources.
 - `--source` — Choose an exact skill directory
 
 ## Operator operations
+
+### th operator seed
+
+Write the built-in workspace template to a new or empty directory.
+
+- `<directory>` — Local seed directory before Git initialization
 
 ### th operator bootstrap
 

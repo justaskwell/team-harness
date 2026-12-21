@@ -25,11 +25,11 @@ Set `TH_REALM_ID` to the verified Realm UUID. Keep it distinct from the Space bi
 
 ## Initialize the private repository
 
-Use an empty **private** GitHub repository dedicated to this team. For a new repository set `RESOURCE_URL` to its credential-free clone URL and `SEED` to a new directory outside this source checkout. Review the [example](../examples/team/) and customize it before pushing.
+Use an empty **private** GitHub repository dedicated to this team. For a new repository set `RESOURCE_URL` to its credential-free clone URL and `SEED` to a new directory outside this source checkout. The CLI includes the [workspace template](../examples/workspace/). Generate it locally before initializing Git. Review the guidance, catalog and example Skill and customize them before pushing. The seed command creates files only. Members will receive the committed version when they join.
 
 ```sh
+th operator seed "$SEED"
 git init -b main "$SEED"
-cp -R examples/team/. "$SEED/"
 git -C "$SEED" add -A
 git -C "$SEED" diff --cached
 git -C "$SEED" commit -m "Initialize team instructions and example Skill"

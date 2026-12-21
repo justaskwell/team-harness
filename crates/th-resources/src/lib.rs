@@ -41,9 +41,10 @@ pub fn allowed(path: &str) -> bool {
     matches!(
         path,
         "AGENTS.md" | "README.md" | ".gitignore" | "repositories.yaml"
-    ) || path
-        .strip_prefix(".agents/skills/")
-        .is_some_and(|rest| rest.contains('/') && safe(path))
+    ) || (path.starts_with("docs/") && safe(path))
+        || path
+            .strip_prefix(".agents/skills/")
+            .is_some_and(|rest| rest.contains('/') && safe(path))
 }
 
 #[must_use]
@@ -229,6 +230,32 @@ impl Metadata<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_documents_use_the_portable_tree_rules() {
+        assert!(
+            layout(
+                [
+                    ("docs/README.md", "100644"),
+                    ("docs/项目/images/map.png", "100644")
+                ]
+                .into_iter()
+            )
+            .is_ok()
+        );
+        for path in [
+            "docs",
+            "docs/",
+            "docs//file",
+            "docs/../file",
+            "docs/.git/config",
+            "docs-old/file",
+            ".local/docs/file",
+        ] {
+            assert!(!allowed(path), "{path}");
+        }
+        assert!(layout([("docs/link", "120000")].into_iter()).is_err());
+    }
 
     #[test]
     fn exact_utf8_and_depth_limits() {

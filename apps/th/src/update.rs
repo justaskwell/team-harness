@@ -261,6 +261,8 @@ pub fn schedule(op: &str) {
                 | "doctor"
                 | "workspace.list"
                 | "workspace.forget"
+                | "workspace.fill"
+                | "operator.seed"
                 | "status"
                 | "init"
                 | "diff"

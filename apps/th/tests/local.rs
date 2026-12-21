@@ -20,7 +20,7 @@ fn discovery_is_offline_and_covers_the_parser() {
     let home = dir.path();
     let doc = check(home, &["schema"], 0);
     let entries = doc["data"]["operations"].as_array().unwrap();
-    assert_eq!(entries.len(), 44);
+    assert_eq!(entries.len(), 46);
     for id in ["skill.install", "skill.uninstall"] {
         let item = entries.iter().find(|v| v["id"] == id).unwrap();
         assert_eq!(item["authority"], "local");
@@ -100,7 +100,7 @@ fn operations_describe_actual_targets_and_symmetric_conflicts() {
         let id = row["id"].as_str().unwrap();
         assert_eq!(
             row["group"],
-            if id == "operator.bootstrap" {
+            if id.starts_with("operator.") {
                 "operator"
             } else {
                 "member"
@@ -111,7 +111,10 @@ fn operations_describe_actual_targets_and_symmetric_conflicts() {
         let arg = |key: &str| args.iter().find(|a| a["id"] == key).unwrap();
         assert_eq!(
             args.iter().any(|a| a["id"] == "workspace"),
-            !matches!(id, "init" | "workspace.forget" | "operator.bootstrap")
+            !matches!(
+                id,
+                "init" | "workspace.forget" | "operator.seed" | "operator.bootstrap"
+            )
         );
         if id == "schedule.add" {
             assert_eq!(

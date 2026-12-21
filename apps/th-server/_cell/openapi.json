@@ -2,7 +2,7 @@
   "openapi": "3.1.2",
   "info": {
     "title": "Team Harness",
-    "version": "0.3.0",
+    "version": "0.5.0",
     "description": "Team discovery, verified Git history, selective publication and receipt lookup."
   },
   "servers": [
@@ -148,6 +148,7 @@
       "post": {
         "operationId": "team_harness_publish",
         "summary": "Publish an approved batch as an Owner or Editor",
+        "description": "Select root AGENTS.md, README.md, .gitignore, repositories.yaml or regular files under docs/ and .agents/skills/<name>/. Each named Skill requires its SKILL.md.",
         "requestBody": {
           "required": true,
           "content": {

@@ -18,10 +18,11 @@ For a terminal-first setup, see [install the native client](docs/getting-started
 
 ## Work together
 
-- **Personal work.** Put everyday instructions in `AGENTS.md`, reusable workflows in `.agents/skills/` and GitHub project references in `repositories.yaml`. Use `th doctor` to find the actual sources.
+- **Local work.** Keep project documents in `docs/<project>/`. Put everyday instructions in `AGENTS.md`, reusable workflows in `.agents/skills/` and GitHub project references in `repositories.yaml`. Use `th doctor` to find the actual sources.
+- **One workspace template.** Run `th init ~/my-harness` for personal use or `th operator seed ~/team-seed` to prepare a new team. In an existing workspace, [preview missing files](docs/getting-started.md#fill-missing-template-files) with `th workspace fill --dry-run`.
 - **Across projects.** Run `th skill install` to [choose trusted workspace Skills](docs/getting-started.md#use-a-skill-across-projects) for your user account. The links follow your local checkout.
 - **Team access.** An operator [sets up one Cell service](docs/team-setup.md) and a private GitHub branch. Members sign in through Cell. Access to business code stays with each member's own GitHub account.
-- **Share a change.** Run `th publish` to choose files or `th publish repositories.yaml` to select one file. Confirm the changes once. Teammates can pick them up with `th sync`.
+- **Share a change.** Run `th publish` to choose files or `th publish docs/gateway` to share one project’s documents. Confirm the changes once. Teammates can pick them up with `th sync`.
 - **Local checks.** [Schedule a personal command or a Skill task](docs/schedules.md) on macOS or Linux. Review the code and choose a time for each checkout. Sync leaves execution disabled until you approve it.
 - **Automation.** An authorized job can run `th publish repositories.yaml --apply --json`. Use `--review` when you want to decide later. Check `th publish --help` for the options supported by your installed version.
 

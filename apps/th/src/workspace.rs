@@ -1,4 +1,5 @@
 mod model;
+pub mod template;
 pub use model::{Binding, Registration, TeamConnection};
 mod registration;
 mod registry;
@@ -320,35 +321,10 @@ fn register(c: &mut Value, root: &Path, b: &Binding) -> Result<()> {
     Ok(())
 }
 fn seed(root: &Path) -> Result<()> {
-    fs::create_dir_all(root.join(".agents/skills"))?;
-    fs::create_dir_all(root.join("repositories"))?;
-    fs::write(
-        root.join(".gitignore"),
-        "/.local/\n/repositories/\n/.agents/*\n!/.agents/skills/\n",
-    )?;
-    fs::write(
-        root.join("AGENTS.md"),
-        "# Personal workspace\n\nUse the th Skill for Team Harness tasks. Inspect available operations with `th schema --index --json`. Keep project-specific instructions with their code.\n",
-    )?;
-    fs::write(
-        root.join("README.md"),
-        "# Personal harness\n\nKeep everyday guidance in AGENTS.md and task skills in .agents/skills/. Inspect changes with th status.\n",
-    )?;
-    fs::write(
-        root.join("repositories.yaml"),
-        "version: 1\nrepositories: []\n",
-    )?;
-    git(
-        root,
-        &[
-            "add",
-            "--",
-            ".gitignore",
-            "AGENTS.md",
-            "README.md",
-            "repositories.yaml",
-        ],
-    )?;
+    template::apply(root, false)?;
+    let mut args = vec!["add", "--"];
+    args.extend(template::FILES.iter().map(|&(path, _)| path));
+    git(root, &args)?;
     git(
         root,
         &[
@@ -412,6 +388,10 @@ pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
             fs::set_permissions(root.join(STATE), fs::Permissions::from_mode(0o700))?;
             let mut b = json!({"local_id":Uuid::new_v4().to_string(),"mode":"personal","format":1});
             if let Some(t) = &selected {
+                // Git transfers files only. Keep the same local directories on first checkout.
+                for dir in template::DIRS {
+                    fs::create_dir(root.join(dir))?;
+                }
                 b["mode"] = json!("team");
                 b["connection_id"] = json!(t.connection_id);
             } else {

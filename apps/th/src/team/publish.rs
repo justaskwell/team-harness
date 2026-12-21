@@ -170,14 +170,15 @@ fn cancelled() -> Error {
 fn choose(eligible: &[&String]) -> Result<Vec<String>> {
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for path in eligible {
-        let key = path.split('/').take(3).collect::<Vec<_>>().join("/");
+        let depth = if path.starts_with("docs/") { 2 } else { 3 };
+        let key = path.split('/').take(depth).collect::<Vec<_>>().join("/");
         groups.entry(key).or_default().push((*path).clone());
     }
     let mut choices = Vec::new();
     for (k, paths) in groups {
         choices.push(paths.clone());
         eprintln!("{} [ ] {k}", choices.len());
-        if k.starts_with(".agents/") {
+        if paths[0] != k {
             for p in paths {
                 choices.push(vec![p.clone()]);
                 eprintln!("    {} [ ] {p}", choices.len());

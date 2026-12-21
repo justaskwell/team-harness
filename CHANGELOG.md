@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Start from one built-in workspace template with `th init` or prepare a team seed with `th operator seed <directory>`. Preview missing defaults with `th workspace fill --dry-run`. Run `th workspace fill` to add missing paths while preserving existing files.
+- Commit project documents under `docs/` locally and share selected files or directories with a team. Preview with `th publish docs/gateway --dry-run`. Use `th sync` to receive updates.
+- Upgrade the service and all participating clients to 0.5.0 before sharing documents. Older clients can reject a team tree containing `docs/`. Review private drafts before using `th publish --all`, which now includes eligible documents. Keep private files in `.local/`. Existing ignore rules remain in effect.
+
 ## 0.4.1
 
 - Recurring tasks on managed installations can now prepare a CLI update alongside the task and activate it on a later launch. Workers and interactive commands share one hourly check. A failed update leaves tasks running on the existing client.

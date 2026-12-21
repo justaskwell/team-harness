@@ -263,6 +263,37 @@ schedules:
     .unwrap();
 }
 
+fn share_documents(alex: &Profile, blair: &Profile) {
+    let name = "docs/gateway/guide.md";
+    let guide = alex.root.join(name);
+    fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    fs::write(&guide, "First edition").unwrap();
+    fs::write(alex.root.join("docs/draft.md"), "Separate draft").unwrap();
+    assert_eq!(alex.run(0, &["diff", "docs/gateway"])["total_items"], 1);
+    let all = alex.run(0, &["publish", "--all", "--dry-run"]);
+    assert!(all["paths"].as_array().unwrap().contains(&json!(name)));
+    let plan = alex.run(0, &["publish", "docs/gateway/", "--dry-run"]);
+    assert_eq!(plan["paths"], json!([name]));
+    alex.run(0, &["publish", "docs/gateway", "--apply"]);
+    blair.run(0, &["sync"]);
+    assert_eq!(
+        fs::read_to_string(blair.root.join(name)).unwrap(),
+        "First edition"
+    );
+    assert!(!blair.root.join("docs/draft.md").exists());
+    fs::write(&guide, "Second edition").unwrap();
+    alex.run(0, &["publish", name, "--apply"]);
+    blair.run(0, &["sync"]);
+    assert_eq!(
+        fs::read_to_string(blair.root.join(name)).unwrap(),
+        "Second edition"
+    );
+    fs::remove_file(guide).unwrap();
+    alex.run(0, &["publish", name, "--apply"]);
+    blair.run(0, &["sync"]);
+    assert!(!blair.root.join(name).exists());
+}
+
 #[test]
 #[ignore = "requires the debug th binary and loopback access"]
 fn cli_to_service() {
@@ -345,10 +376,11 @@ fn cli_to_service() {
         assert!(!who.home.path().join(".th/schedules").exists());
         assert!(!who.root.join(".git/task-ran").exists());
     }
+    share_documents(&alex, &blair);
     state.revoked.store(true, Ordering::Release);
     blair.run(3, &["sync"]);
     assert!(blair.root.join(".agents/skills/task/SKILL.md").exists());
     state.stop.store(true, Ordering::Release);
     drop(TcpStream::connect(addr).unwrap());
-    assert_eq!(worker.join().unwrap(), 1);
+    assert_eq!(worker.join().unwrap(), 4);
 }

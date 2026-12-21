@@ -211,7 +211,7 @@ fn publish() -> Command {
     let confirmation =
         confirm().conflicts_with_all(["paths", "all", "staged", "worktree", "message"]);
     command("publish", "Share selected changes with your team")
-        .before_help("Choose files: th publish\nShare one file: th publish repositories.yaml\nCheck the changes and confirm once.")
+        .before_help("Choose files: th publish\nShare project docs: th publish docs/gateway\nCheck the changes and confirm once.")
         .arg(apply())
         .arg(dry().conflicts_with_all(["review","confirm","apply"]))
         .arg(paths())
@@ -256,6 +256,9 @@ fn operator() -> Command {
     )
     .hide(true)
     .subcommand_required(true)
+    .subcommand(command("seed", "Write the built-in workspace template to a new or empty directory")
+        .arg(arg("directory", "Local seed directory before Git initialization"))
+        .after_help("Review the files, initialize Git and push the reviewed commit to the private repository before th operator bootstrap."))
     .subcommand(
         command(
             "bootstrap",
@@ -284,9 +287,12 @@ pub fn cli() -> Command {
                 .num_args(1..)
                 .help("Operation or group, dotted or space separated"),
         );
-    let workspaces = command("workspace", "Manage local workspace registrations")
+    let workspaces = command("workspace", "Manage local workspaces and templates")
         .subcommand_required(true)
         .subcommand(paged(command("list", "List local workspaces and bindings")))
+        .subcommand(command("fill", "Add missing workspace template files without replacing existing files")
+            .arg(dry())
+            .after_help("Preview with --dry-run. Includes deleted paths and the example Skill. Review local changes before sharing. No staging, commit or publication."))
         .subcommand(
             command(
                 "forget",
@@ -307,14 +313,14 @@ pub fn cli() -> Command {
         .arg(opt("application", "Choose one discovered application"));
     let init = scope(command(
         "init",
-        "Start a personal workspace or join a verified team",
+        "Start from the workspace template or join a verified team",
     ))
     .arg(arg(
         "directory",
         "New or existing root. A stale registration requires separate confirmation",
     ));
     let init = init.before_help("Personal workspace: th init ~/my-harness\nTeam workspace:     th init ~/atlas --team atlas (use the name from th login)")
-        .after_help("On STALE_REGISTRATION check the path, team and mode. Resume a moved checkout in place. For an authorized fresh start, use the returned forget_args including --stale, then retry_args. Forget retires timers and removes the registration.");
+        .after_help("Use th workspace fill --dry-run to check for missing template files in an existing workspace.\nOn STALE_REGISTRATION check the path, team and mode. Resume a moved checkout in place. For an authorized fresh start, use the returned forget_args including --stale, then retry_args. Forget retires timers and removes the registration.");
     let diff = paged(command("diff", "Compare local layers or incoming changes"))
         .arg(flag(
             "incoming",
@@ -389,6 +395,8 @@ pub fn authority(op: &str) -> &'static str {
 }
 fn effect(op: &str) -> &'static str {
     match op {
+        "operator.seed" => "write the workspace template locally",
+        "workspace.fill" => "add missing template files locally",
         "operator.bootstrap" => "verify or create a Workspace and print deployment instructions",
         "cleanup" => "inspect or remove expired client-owned files",
         "schedule.add" => "save a disabled local task",
@@ -441,7 +449,10 @@ pub fn argument_conflict(error: &clap::Error) -> Error {
         .data(json!({"conflicts":flags}))
 }
 pub fn allows_workspace(id: &str) -> bool {
-    !matches!(id, "init" | "workspace.forget" | "operator.bootstrap")
+    !matches!(
+        id,
+        "init" | "workspace.forget" | "operator.seed" | "operator.bootstrap"
+    )
 }
 
 fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
@@ -526,6 +537,8 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             _ => "Check the target, inputs and reported blockers before retrying.",
         });
         v["output"] = json!(match id {
+            "operator.seed" | "workspace.fill" =>
+                "path, template, dry_run, created, would_create and preserved paths",
             "cleanup" => "dry_run, candidates, removed, protected items and warnings",
             id if id.starts_with("schedule.") && effect(id) != "inspect" =>
                 "review_id and plan for reviewed actions, applied task state, or run_id, outcome and child exit_code",

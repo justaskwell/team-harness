@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import pty
+import select
+import time
 import subprocess
 import sys
 import tempfile
@@ -35,9 +37,19 @@ def terminal(*args, reply=None, code=0):
         os.set_blocking(reader, False)
         if reply is not None:
             master.write((reply + "\n").encode())
-        child = subprocess.run([CLI, "skill", *args], env=env, cwd=workspace,
-                               stdin=tty, stdout=tty, stderr=tty, timeout=10)
-        output = master.read().decode()
+        # Drain while the CLI runs. A multi-Skill report can fill the PTY buffer.
+        with subprocess.Popen([CLI, "skill", *args], env=env, cwd=workspace,
+                              stdin=tty, stdout=tty, stderr=tty) as child:
+            deadline = time.monotonic() + 10
+            chunks = []
+            while child.poll() is None:
+                if time.monotonic() >= deadline:
+                    child.kill()
+                    raise subprocess.TimeoutExpired(child.args, 10)
+                if select.select([reader], [], [], 0.05)[0]:
+                    chunks.append(master.read())
+            chunks.append(master.read() or b"")
+            output = b"".join(chunks).decode()
         assert child.returncode == code, (args, child.returncode, output)
         return output
 
@@ -74,7 +86,7 @@ def selection():
     assert not (user / "alpha").is_symlink() and (user / "beta").samefile(source / "beta")
     assert th("skill", "uninstall", "beta")["changed"] == 1
     terminal("install", reply="all")
-    assert th("skill", "uninstall", "--all")["changed"] == 2
+    assert th("skill", "uninstall", "--all")["changed"] == 3
 
 
 def lifecycle():
@@ -130,7 +142,7 @@ def conflicts():
     report = th("doctor")
     assert {w["code"] for w in report["warnings"]} == {"BROKEN_LINK", "DUPLICATE_SKILL"}
     summary = report["skill_summary"]
-    assert summary["conflicts"] == summary["broken_links"] == 1 and summary["sources"] == 3
+    assert summary["conflicts"] == summary["broken_links"] == 1 and summary["sources"] == 4
     rows = {row["source"]: row for row in th("skill", "list")["items"]}
     candidate = rows[str(source / "beta")]
     assert candidate["installation"] == "conflict" and candidate["conflict"] and not candidate["installed"]

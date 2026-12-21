@@ -66,7 +66,9 @@ pub(super) fn set(tree: &mut Tree, path: &str, value: Option<&Entry>) {
 }
 pub(super) use th_resources::{allowed as shared, safe};
 pub(super) fn scope(p: &str) -> bool {
-    shared(p) || ((p == ".agents/skills" || p.starts_with(".agents/skills/")) && safe(p))
+    shared(p)
+        || p == "docs"
+        || ((p == ".agents/skills" || p.starts_with(".agents/skills/")) && safe(p))
 }
 pub(super) fn entry_path(root: &Path, p: &str) -> Result<PathBuf> {
     if !shared(p) {
@@ -199,6 +201,7 @@ impl Team<'_> {
             "README.md",
             ".gitignore",
             "repositories.yaml",
+            "docs",
             ".agents/skills",
         ])?;
         let mut result = Tree::new();

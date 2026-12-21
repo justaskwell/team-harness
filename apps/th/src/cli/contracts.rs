@@ -29,6 +29,9 @@ pub(super) fn output_schema(id: &str) -> Value {
         "schema" => {
             one("cli_version:string schema_version:integer operations:array exit_codes:array")
         }
+        "operator.seed" | "workspace.fill" => one(
+            "path:string template:string mode?:string dry_run:boolean created:array would_create:array preserved:array",
+        ),
         "operator.bootstrap" => one("workspace_id:string seed:string commands:array verify:string"),
         "workspace.list" => vec![variant("page", &[PAGE])],
         "workspace.forget" => one(

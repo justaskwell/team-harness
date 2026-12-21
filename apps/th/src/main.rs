@@ -39,6 +39,7 @@ fn execute(m: &ArgMatches) -> Result<Value> {
         workspace::find(Some(root))?;
     }
     match op {
+        "operator.seed" => return workspace::template::seed(m),
         "operator.bootstrap" => return identity::bootstrap(m, interactive),
         "schema" => return cli::schema(m),
         "update" => return update::manual(),
@@ -98,6 +99,11 @@ fn execute(m: &ArgMatches) -> Result<Value> {
     workspace_op(op, m, &w, interactive)
 }
 fn workspace_op(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Result<Value> {
+    if op == "workspace.fill" {
+        let dry = m.get_flag("dry-run");
+        let _guard = if dry { w.read_locked()? } else { w.locked()? };
+        return workspace::template::apply(&w.root, dry);
+    }
     if matches!(op, "skill.install" | "skill.uninstall") {
         let _guard = (!m.get_flag("dry-run")).then(|| w.locked()).transpose()?;
         return resources::links::run(op, m, &w.root, interactive);
@@ -157,6 +163,19 @@ impl Readiness {
         }
     }
 }
+fn needs_root(id: &str) -> bool {
+    matches!(
+        id,
+        "workspace.fill"
+            | "publish"
+            | "sync"
+            | "diff"
+            | "status"
+            | "skill.install"
+            | "skill.uninstall"
+    ) || id.starts_with("repo.")
+        || id.starts_with("schedule.")
+}
 fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
     if !cli::known(id) {
         return Err(Error::input(
@@ -165,17 +184,12 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
         ));
     }
     let mut report = Readiness::default();
-    let needs_root = matches!(
-        id,
-        "publish" | "sync" | "diff" | "status" | "skill.install" | "skill.uninstall"
-    ) || id.starts_with("repo.")
-        || id.starts_with("schedule.");
     let auth = cli::authority(id);
     if auth == "operator" {
         report.add("PRIVATE_TERMINAL_REQUIRED", true, None, true);
     }
     let mut denied = false;
-    if needs_root && w.is_none() {
+    if needs_root(id) && w.is_none() {
         report.add("WORKSPACE_REQUIRED", false, Some("workspace.list"), true);
     } else if matches!(auth, "member" | "owner" | "editor" | "connection") {
         let bound = match w {

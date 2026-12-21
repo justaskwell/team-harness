@@ -3,7 +3,7 @@ use history::Error;
 pub const SCOPE: Error = Error::new(
     403,
     "invalid_scope",
-    "Select only the approved root files and skill resources.",
+    "Select only the approved root files, docs/ and skill resources.",
 );
 pub const STRUCTURE: Error = Error::new(
     422,

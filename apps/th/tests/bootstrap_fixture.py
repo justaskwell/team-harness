@@ -55,7 +55,13 @@ esac
     gh.chmod(0o700)
     member.env["PATH"] = str(member.home) + os.pathsep + member.env["PATH"]
     seed = member.home / "seed"
-    seed.mkdir()
+    generated = member.run("operator", "seed", "seed")
+    assert generated["template"] == "workspace" and not (seed / ".git").exists()
+    source = Path(__file__).resolve().parents[3] / "examples/workspace"
+    for item in source.rglob("*"):
+        if item.is_file() and "__pycache__" not in item.parts:
+            assert (seed / item.relative_to(source)).read_bytes() == item.read_bytes()
+    assert member.run("operator", "seed", "seed", code=4)["code"] == "SEED_NOT_EMPTY"
 
     def git(*args):
         subprocess.run(["git", *args], env=member.env, cwd=seed, timeout=5,

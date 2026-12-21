@@ -390,6 +390,22 @@ def flows(base, server, fixture):
     a, b = Profile(base,"alex",server), Profile(base,"blair",server)
     assert not a.git("status", "--porcelain")
     assert a.git("rev-parse","HEAD") == fixture.git("rev-parse","HEAD")
+    check = a.home / "template-check"
+    a.th("init", check, "--team", "team")
+    skill = check / ".agents/skills/check-release-notes"
+    assert not skill.exists()
+    skill.mkdir(parents=True, exist_ok=True)
+    (skill / "check.py").write_text("# customized")
+    head = fixture.git("rev-parse", "HEAD")
+    plan = a.th("workspace", "fill", "--dry-run", cwd=check)
+    assert plan["template"] == "workspace" and not (skill / "SKILL.md").exists()
+    result = a.th("workspace", "fill", cwd=check)
+    assert result["created"] == plan["would_create"] and (skill / "SKILL.md").is_file()
+    assert (skill / "check.py").read_text() == "# customized"
+    assert (check / "AGENTS.md").read_text() == "Use the team skills.\n"
+    assert not a.th("workspace", "fill", cwd=check)["created"]
+    assert not a.git("-C", check, "diff", "--cached", "--name-only")
+    assert fixture.git("rev-parse", "HEAD") == a.git("-C", check, "rev-parse", "HEAD") == head
     # One local commit contains two files. Publish one and retain the rest.
     (a.root / "AGENTS.md").write_text("Private proposal\n")
     readme = a.root / "README.md"
@@ -509,6 +525,8 @@ def flows(base, server, fixture):
     # A local file in the way of an incoming directory must stop before the
     # journal or ref transition. Preserve both Git state and the local file.
     blocker = b.root / ".agents"
+    (blocker / "skills").rmdir()
+    blocker.rmdir()
     blocker.write_text("Private file\n")
     original_base = b.git("rev-parse","refs/team/base")
     b.th("sync",exit_code=4)

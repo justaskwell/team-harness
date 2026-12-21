@@ -52,7 +52,7 @@ th skill list
 th workspace list
 ```
 
-Ask your agent to add a Skill to `.agents/skills/check-release-notes/SKILL.md`. Include YAML front matter with a name and description. Add a reference or a script next to the Skill if needed. Run a passing example and a failing example before keeping the change.
+Ask your agent to try the bundled `.agents/skills/check-release-notes/SKILL.md` and adapt it to your project. Run a passing example and a failing example before keeping the change.
 
 ```sh
 th skill search release
@@ -60,7 +60,25 @@ th skill show check-release-notes
 th diff
 ```
 
-Use Git to commit changes locally. Keep everyday guidance in `AGENTS.md`. For a code project, `th repo add owner/name` records a GitHub project in `repositories.yaml`. Pass `--description "Local purpose"` to override the GitHub description. A blank override is rejected. Search offline with quoted terms such as `th skill search "release 检查"`. All terms must match, and exact names sort first. Read the catalog with `th repo list` or `th repo search <keyword>`. Use `th repo ensure owner/name` to obtain a checkout and `th repo sync owner/name` for an explicit update. These operations use your own GitHub CLI and Git access. Removing a catalog entry leaves the checkout on disk.
+Keep workspace project notes in `docs/<project>/`, for example `docs/gateway/README.md`. Create the folder when needed. Link to documentation already maintained in the source repository. Use Git to commit documents locally. A team connection adds [selective publication](#share-a-tested-change) and sync. The [repository catalog template](../examples/workspace/repositories.yaml) starts empty at the workspace root.
+
+Keep everyday guidance in `AGENTS.md`. For a code project, `th repo add owner/name` records a GitHub project in `repositories.yaml`. Pass `--description "Local purpose"` to override the GitHub description. A blank override is rejected. Search offline with quoted terms such as `th skill search "release 检查"`. All terms must match, and exact names sort first. Read the catalog with `th repo list` or `th repo search <keyword>`. Use `th repo ensure owner/name` to obtain a checkout and `th repo sync owner/name` for an explicit update. These operations use your own GitHub CLI and Git access. Removing a catalog entry leaves the checkout on disk.
+
+## Fill missing template files
+
+The CLI embeds [one workspace template](../examples/workspace/). The same local tools, files and conventions apply with or without a team connection. A team operator can [prepare the team seed](team-setup.md#initialize-the-private-repository) offline. Joining a team checks out its published files. Running `th init` again on an existing workspace keeps its contents.
+
+From an initialized workspace, preview the paths first. To select a different checkout, pass `--workspace <root>`.
+
+```sh
+th workspace fill --dry-run
+th workspace fill
+th status
+```
+
+The template includes `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml` and directories for notes, checkouts and Skills. It also includes the example `check-release-notes` Skill. Existing files keep their contents, including empty files. A symbolic link or conflicting path type stops the check.
+
+**Check intentional deletions before applying.** Fill uses the bundled defaults for every missing path. To recover a customized version, restore it from Git first. Fill leaves the index and history untouched. Review any local changes before publishing. After an interruption, preview again to see what remains.
 
 ## Use a Skill across projects
 
@@ -136,7 +154,11 @@ Team `th status` and `th diff` report changes within the shared resource paths (
 
 ## Share a tested change
 
-Run `th publish` in a terminal to choose files. Explicit paths select files or directories. `--all` selects every eligible change. Eligible paths are `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml` and files under `.agents/skills/<name>/`. Review deletions and supporting files. Use `--staged` or `--worktree` to disambiguate differing versions.
+Run `th publish` in a terminal to choose files. Explicit paths select files or directories. `--all` selects every eligible change. Eligible paths are `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml` and files under `docs/` or `.agents/skills/<name>/`. Review deletions and supporting files. Use `--staged` or `--worktree` to disambiguate differing versions.
+
+For project documentation, preview with `th publish docs/gateway --dry-run`. Run `th publish docs/gateway` to share that directory or `th publish docs/gateway/README.md` for one file. Other members receive the changes with `th sync`. Keep private drafts in `.local/`. Check that the service and all clients support `docs/` before publishing the first document.
+
+Older workspaces may ignore `/docs/`. Check a missing file with `git check-ignore -v docs/gateway/README.md`. To share just that file, stage it with `git add -f -- docs/gateway/README.md` and review `th publish docs/gateway/README.md --staged --dry-run`. Review existing private files before removing an ignore rule. Template fill preserves custom ignore rules.
 
 For one file, try `th publish repositories.yaml`. Check the team, selected changes and what stays local. Confirm with `y`, press `e` to edit the message or press Enter to cancel. If nothing changed, the command says so and exits successfully.
 
