@@ -127,6 +127,8 @@ th member list
 th status
 ```
 
+For [Team Secrets](secrets.md), check the separate login or sync result and preview `th run --dry-run -- <program>` from the registered workspace. System variables take priority. The team supplies missing names.
+
 Owners manage invitations and roles. Editors and Owners can publish. Viewers can read and make private edits. Use `th member --help` for membership operations. `th logout --team example` ends the shared local connection's session. Membership and local files remain.
 
 ## Manage workspace registrations

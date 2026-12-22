@@ -2,6 +2,8 @@
 
 A team needs one Cell service, a business Workspace and a private GitHub branch. The **operator** manages hosting and repository access. The **team lead** signs in as an application user and becomes the Workspace Owner. One person can perform both roles. Members use `th` without a Cell platform account, a Cell CLI installation or access to the resource repository.
 
+For [Team Secrets](secrets.md), configure a dedicated `TH_SECRETS_KEK` in this service's Cell secrets and arrange protected backup of that key and the Workspace KV record. Follow the [service configuration and recovery instructions](../apps/th-server/README.md#team-secrets). Verify a new member can sign in, run with synthetic data and sync before using business credentials.
+
 ## Prepare the Space and sign-in
 
 Use the [build prerequisites](../CONTRIBUTING.md) and [matching Cell CLI](getting-started.md#check-the-local-service). Run the operator commands from the source root. Start in a private terminal.
@@ -76,7 +78,7 @@ cell env set --space "$SPACE" --cell "$CELL_NAME" --public --expected-version 0 
 cell env set --space "$SPACE" --cell "$CELL_NAME" --public --expected-version 0 TH_GITHUB_BRANCH "$TH_GITHUB_BRANCH"
 ```
 
-Pipe the repository credential directly from your secret source to `cell env set --space "$SPACE" --cell "$CELL_NAME" --expected-version 0 TH_GITHUB_TOKEN --value-stdin`. Check the Cell scope, four variables and one secret with `cell env list`. Keep credentials out of command arguments and terminal recordings. Follow [packaging and deployment](../apps/th-server/README.md#independent-deployment) and verify the active release and limits before continuing.
+Pipe the repository credential directly from your secret source to `cell env set --space "$SPACE" --cell "$CELL_NAME" --expected-version 0 TH_GITHUB_TOKEN --value-stdin`. Check the Cell scope, four variables and the repository credential with `cell env list`. To enable Team Secrets, supply the dedicated wrapping key separately using the same protected input method. Keep credentials out of command arguments and terminal recordings. Follow [packaging and deployment](../apps/th-server/README.md#independent-deployment) and verify the active release and limits before continuing.
 
 ## Verify before inviting anyone
 

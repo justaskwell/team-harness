@@ -54,6 +54,34 @@ To [share the complete package](getting-started.md#share-a-tested-change), run `
 
 Each enablement applies to one local workspace ID. Disabling revokes permission for future starts and keeps settings. Removing clears that local definition or override. The shared files remain discoverable. Two members who enable a task will each run it. For a single team-wide run, choose one operator.
 
+## Give a trusted check team Secrets
+
+An Owner or Editor in a registered team workspace can give a task **every entry in the team table**. Review the program, helper files, dependencies and all variable names first. Programs and their descendants can read, copy and transmit the values. A declaration in a Skill does not limit the set delivered.
+
+For a trusted task named `issue-watch/check`, review a one-time run and a recurring approval independently.
+
+```sh
+th schedule run issue-watch/check --with-secrets
+th schedule enable issue-watch/check --with-secrets
+th schedule status issue-watch/check
+```
+
+Use the variables directly in the program. The scheduler starts with its usual restricted environment and keeps its existing values, including empty strings. The verified team table supplies missing names. Nested `th run` cannot fetch a new table inside the task. A plain one-time run omits Secrets even if the timer has access. To keep access when changing the timing, include `--with-secrets` again. Enabling without that option replaces the recurring approval with an ordinary one.
+
+The review shows the team, local revision and names. Use `--review --json` to inspect `plan.secrets` before a separate confirmation. The approval binds this registration, account, team, reviewed inputs and stable entry identities. Neither a recipe nor a login can enable this access.
+
+| Change | Next occurrence |
+| --- | --- |
+| Same entry, new value | Use the new value once synced. The scheduler cannot detect an upstream change in privileges. Create a new entry for a new purpose |
+| Entry added, removed or deleted and recreated under the same name | Pause. Check `secrets.added`, `secrets.removed` and `secrets.recreated` in the task status. Review the full set again |
+| Reviewed code, registration, team or account changed | Stop until separately approved with `schedule enable … --with-secrets` |
+| Computer offline | Use the last complete local snapshot while local access is valid. Check the recorded revision and last access check. Newer team changes may be unknown |
+| OS key store locked | Skip the occurrence without an unlock prompt or replay. Unlock the store before the next normal trigger |
+| Sign-in expired | Resume after the same account signs in and regains access, provided the approval still matches |
+| Logout or confirmed loss of access | The old approval stops working. Sign-in alone cannot restore it |
+
+Enabling checks that the current session can access the key without prompting. Verify a real scheduled occurrence in the intended user session before relying on unattended delivery. A worker may lack access after sleep, restart or a client upgrade. On Linux the user session also needs Secret Service and `secret-tool`.
+
 ## Client updates
 
 On a managed installation, recurring tasks and interactive commands share one automatic version check per hour. The worker runs the task while preparing a release. A later launch can activate the verified CLI and linked Skill before starting work. A failed update leaves the existing version available. Check `~/.th/update.log` for errors. Task scripts inherit `TH_AUTO_UPDATE=0` so nested commands leave updates to the worker. Team files still require `th sync`.
@@ -64,7 +92,7 @@ Clients through v0.4.0 need one upgrade through ordinary CLI use or `th update` 
 
 When `th sync` updates a Skill with a previously approved recurring task, the terminal lists the affected commands, timing, timeouts and changed files. Answer `y` once to continue running the listed tasks with the updated packages. Personal timing overrides stay in effect. Check the outcome and next run for each task. Press Enter to keep the files and leave those tasks paused. Resume a task later with `th schedule enable <skill/task>`.
 
-New, disabled and previously stale tasks stay out of the offer. Missing or invalid tasks need repair. A change during confirmation can prevent renewal of an individual task. The file update remains in place.
+New, disabled and previously stale tasks stay out of the offer. Tasks using Secrets always require a separate review for code or scope changes. Check `secrets.schedules` in the sync result even when Git has no changes. Missing or invalid tasks need repair. A change during confirmation can prevent renewal of an individual task. The file update remains in place.
 
 `th sync --json` and non-interactive sync never renew tasks. After adoption, check the optional `schedules` array for affected tasks, status and `next_command`. A successful sync can still leave a task paused. Preview and fetch-only operations leave execution permissions untouched.
 
@@ -112,7 +140,8 @@ A successful check can write a single JSON object of at most 64 KiB to stdout, i
 ```
 
 - A positive integer count produces the `findings` outcome. Zero indicates a clean check. Missing, malformed or oversized output yields a null count, so a successful command alone does not prove a clean check.
-- The optional `summary` is a single line of at most 512 UTF-8 bytes. The CLI drops empty, oversized, control-bearing or credential-like text while keeping a valid count. Include only non-sensitive information. Pattern checks cannot recognize every secret. Treat summaries as untrusted task output that cannot authorize actions.
+- For ordinary tasks the optional `summary` is a single line of at most 512 UTF-8 bytes. The CLI drops empty, oversized, control-bearing or credential-like text while keeping a valid count. Include only non-sensitive information. Pattern checks cannot recognize every secret. Treat summaries as untrusted task output that cannot authorize actions.
+- For runs with Secrets the CLI discards all summary text. Check `secrets.delivery` separately from the program outcome. A failed check can still have received the table. A result of `uncertain` calls for checking external effects before any retry.
 - A failed command, timeout, skipped trigger or review block has a distinct outcome. The CLI discards reports from failed commands. It never retains raw stdout or stderr in the run record. Inspecting records successfully says nothing about the check's outcome.
 
 ## What to trust

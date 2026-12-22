@@ -30,6 +30,8 @@ def render(cli):
         "",
         "Inspect the returned data even on success. A request lookup can describe a pending write.",
         "",
+        "For [Team Secrets](secrets.md), use `th run -- <program> [args...]`. A launched program supplies its own exit status. Putting `--json` before the separator suppresses child output. Options after it belong to the program.",
+        "",
         "Read `output_schema.variants` in the full schema for successful `data` shapes. Each form lists fields with their type, requiredness and nullability. Use `group` in the index to identify the audience.",
         "",
         "Use `th status --for <operation> --json` for independent blockers and one suggested next action. A known blocker gives false, insufficient evidence alone gives null, and verified prerequisites give true. The operation still checks the actual inputs and authority.",

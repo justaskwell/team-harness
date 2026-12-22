@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Manage one encrypted [Secrets table](docs/secrets.md) per team. Sign in or sync to refresh it. Use `th run --dry-run -- <program>` to check what an unchanged program would receive.
+- Review `--with-secrets` separately for one-time and recurring tasks. Check scope changes during sync. Secret-bearing runs discard free-text summaries.
+- Configure the [service wrapping key](apps/th-server/README.md#team-secrets) before distributing a Secrets-capable client.
+
 ## 0.5.4
 
 - Find failed or timed-out runs across workspace tasks with `th schedule logs --failed`. Narrow the results by task or run ID.

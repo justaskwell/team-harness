@@ -19,6 +19,8 @@ For a paged result, pass the returned cursor to `--cursor` with the same query. 
 
 Inspect the returned data even on success. A request lookup can describe a pending write.
 
+For [Team Secrets](secrets.md), use `th run -- <program> [args...]`. A launched program supplies its own exit status. Putting `--json` before the separator suppresses child output. Options after it belong to the program.
+
 Read `output_schema.variants` in the full schema for successful `data` shapes. Each form lists fields with their type, requiredness and nullability. Use `group` in the index to identify the audience.
 
 Use `th status --for <operation> --json` for independent blockers and one suggested next action. A known blocker gives false, insufficient evidence alone gives null, and verified prerequisites give true. The operation still checks the actual inputs and authority.
@@ -31,6 +33,38 @@ Discover installed operations offline.
 
 - `--index` — Return compact operation summaries
 - `<command>` — Operation or group, dotted or space separated
+
+### th secret list
+
+List team names or inspect declared gaps as a Viewer.
+
+### th secret get
+
+Reveal one value in a private terminal after confirmation.
+
+- `<name>` — Team environment variable name
+
+### th secret set
+
+Create or replace a team variable using hidden terminal input.
+
+- `<name>` — Team environment variable name
+- `--stdin` — Read the exact UTF-8 value from a pipe or file, including trailing newlines. Requires --apply
+- `--apply` — Authorize this team-wide change without prompting
+
+### th secret delete
+
+Remove a team variable after reviewing its impact.
+
+- `<name>` — Team environment variable name
+- `--apply` — Authorize this team-wide change without prompting
+
+### th run
+
+Run a program with team variables, keeping existing environment values.
+
+- `--dry-run` — Show the local revision, names and team variables skipped because an environment value already exists
+- `<program>` — After -- pass a program and its literal arguments, including any child options
 
 ### th schedule list
 
@@ -65,6 +99,7 @@ Enable a recurring task or update its timing.
 - `--apply` — Proceed without prompting or a separate review
 - `--review` — Save a review for later confirmation without applying it
 - `--confirm` — Apply the saved review by ID without repeating action inputs
+- `--with-secrets` — Add team variables to the restricted task environment. Existing task values win. Discard raw output
 - `<task>` — Personal name or exact skill/task
 
 ### th schedule disable
@@ -88,6 +123,7 @@ Run once without changing the schedule.
 - `--apply` — Proceed without prompting or a separate review
 - `--review` — Save a review for later confirmation without applying it
 - `--confirm` — Apply the saved review by ID without repeating action inputs
+- `--with-secrets` — Add team variables to the restricted task environment. Existing task values win. Discard raw output
 - `<task>` — Personal name or exact skill/task
 
 ### th schedule status

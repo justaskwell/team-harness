@@ -15,8 +15,18 @@ use std::{
     time::Duration,
 };
 
+mod schedule;
+mod secrets;
+mod terminal;
+
 #[derive(Default)]
 struct State {
+    tables: crate::tests::secrets::Memory,
+    drop_secret_receipt: AtomicBool,
+    hold_delivery: AtomicBool,
+    waiting: AtomicBool,
+    demoted: AtomicBool,
+    removed: AtomicBool,
     revoked: AtomicBool,
     renamed: AtomicBool,
     drop_receipt: AtomicBool,
@@ -24,6 +34,25 @@ struct State {
     checkpoints: AtomicUsize,
     cut_pack: AtomicBool,
     lookups: AtomicUsize,
+}
+
+fn identity(headers: &Headers, state: &State) -> Option<(&'static str, &'static str)> {
+    match headers.get("x-cell-session") {
+        Some("binding.alex") if state.removed.load(Ordering::Acquire) => Some(("alex", "")),
+        Some("binding.alex") => {
+            let role = if state.demoted.load(Ordering::Acquire) {
+                "viewer"
+            } else {
+                "editor"
+            };
+            Some(("alex", role))
+        }
+        Some("binding.chen") => Some(("chen", "owner")),
+        Some("binding.blair") if !state.revoked.load(Ordering::Acquire) => {
+            Some(("blair", "viewer"))
+        }
+        _ => None,
+    }
 }
 
 fn respond(repo: &Fixture, mut conn: TcpStream, state: &State) {
@@ -65,13 +94,7 @@ fn respond(repo: &Fixture, mut conn: TcpStream, state: &State) {
     assert!(n <= 4 * 1024 * 1024);
     let mut body = vec![0; n];
     reader.read_exact(&mut body).unwrap();
-    let account = match headers.get("x-cell-session") {
-        Some("binding.alex") => Some(("alex", "editor")),
-        Some("binding.blair") if !state.revoked.load(Ordering::Acquire) => {
-            Some(("blair", "viewer"))
-        }
-        _ => None,
-    };
+    let account = identity(&headers, state);
     let response = if let Some(resource) = path.strip_prefix("/applications/demo/auth/") {
         mock_auth(resource, account, state.renamed.load(Ordering::Acquire))
     } else {
@@ -79,15 +102,31 @@ fn respond(repo: &Fixture, mut conn: TcpStream, state: &State) {
             && headers.get("x-cell-workspace") == Some("team")
         {
             for (k, v) in member(role).iter_utf8() {
-                headers.set(k, v.as_bytes().to_vec());
+                if !role.is_empty() || !k.starts_with("x-cell-workspace-") {
+                    headers.set(k, v.as_bytes().to_vec());
+                }
             }
             headers.set("x-cell-user-id", user.as_bytes().to_vec());
         }
         let route_path = path.strip_prefix("/service").unwrap();
-        let request = Request::new(method, route_path, None, None, headers, body);
-        block_on(route(request, setting, repo)).unwrap_or_else(error)
+        let request = Request::new(method.clone(), route_path, None, None, headers, body);
+        block_on(route_with_store(request, setting, repo, &state.tables)).unwrap_or_else(error)
     };
     eprintln!("{} {}", path, response.status());
+    if path == "/service/v1/secrets"
+        && method == Method::Post
+        && response.status() == 200
+        && state.drop_secret_receipt.swap(false, Ordering::AcqRel)
+    {
+        return;
+    }
+    if path == "/service/v1/secrets" && state.hold_delivery.load(Ordering::Acquire) {
+        state.waiting.store(true, Ordering::Release);
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while state.hold_delivery.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
     if path == "/service/v1/checkpoints" && response.status() == 200 {
         state.checkpoints.fetch_add(1, Ordering::Relaxed);
     }
@@ -133,7 +172,7 @@ fn mock_auth(resource: &str, account: Option<(&str, &str)>, renamed: bool) -> Re
             };
             json!({"account":{"id":who,"display_name":name},"session":{"application_id":"app","account_id":who}})
         }
-        ("workspace", Some((_, role))) => {
+        ("workspace", Some((_, role))) if !role.is_empty() => {
             json!({"status":"active","role":role,"workspace_id":"team","version":1})
         }
         _ => return error(DENIED),
@@ -154,6 +193,7 @@ impl Profile {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join(".th");
         fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(
             home.path().join(".gitconfig"),
             format!("[user]\n\tname = {user} Local\n\temail = {user}.git@example.invalid\n"),
@@ -161,7 +201,7 @@ impl Profile {
         .unwrap();
         let cfg = json!({"teams":{"demo":{
             "connection_id":"connection","workspace_id":"team","application_id":"app","space":"demo",
-            "account_id":user,"server":format!("{origin}/service/"),"role":if user=="alex" {"editor"} else {"viewer"},"binding_id":"binding"
+            "account_id":user,"server":format!("{origin}/service/"),"role":match user {"alex" => "editor", "chen" => "owner", _ => "viewer"},"binding_id":"binding"
         }}});
         fs::write(dir.join("config.json"), cfg.to_string()).unwrap();
         let cli = std::env::current_exe()
@@ -400,9 +440,7 @@ fn check_publication_author(colleague: &Profile, commit: &str) {
     );
 }
 
-#[test]
-#[ignore = "requires the debug th binary and loopback access"]
-fn cli_to_service() {
+fn start_server() -> (String, Arc<State>, thread::JoinHandle<usize>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     let origin = format!("http://{addr}");
@@ -419,6 +457,19 @@ fn cli_to_service() {
         repo.git(&["fsck", "--strict"], b"");
         repo.commits.get()
     });
+    (origin, state, worker)
+}
+
+fn stop_server(origin: &str, state: &State, worker: thread::JoinHandle<usize>) -> usize {
+    state.stop.store(true, Ordering::Release);
+    drop(TcpStream::connect(origin.strip_prefix("http://").unwrap()).unwrap());
+    worker.join().unwrap()
+}
+
+#[test]
+#[ignore = "requires the debug th binary and loopback access"]
+fn cli_to_service() {
+    let (origin, state, worker) = start_server();
     let alex = Profile::new("alex", &origin);
     let blair = Profile::new("blair", &origin);
     for who in [&alex, &blair] {
@@ -494,7 +545,5 @@ fn cli_to_service() {
     state.revoked.store(true, Ordering::Release);
     blair.run(3, &["sync"]);
     assert!(blair.root.join(".agents/skills/task/SKILL.md").exists());
-    state.stop.store(true, Ordering::Release);
-    drop(TcpStream::connect(addr).unwrap());
-    assert_eq!(worker.join().unwrap(), 6);
+    assert_eq!(stop_server(&origin, &state, worker), 6);
 }

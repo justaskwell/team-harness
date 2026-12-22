@@ -43,7 +43,7 @@ Run `make verify` at the repository root. It checks the dependency graph, format
 | `make check` | Run native and Wasm Clippy checks |
 | `make test` | Run the workspace tests, including real Git, loopback servers and private terminals |
 | `make build` | Build both release targets |
-| `make integration` | Run the separate two-member CLI to service test against a local GitHub adapter |
+| `make integration` | Run CLI to service tests with local Git, isolated accounts, terminal and Secrets fixtures |
 | `make package-cli` | Write a platform archive, checksums and standalone Skill under `target/distribution/` |
 | `TH_TEST_LARGE_HISTORY=1 cargo test -p th --locked --test git_flow -- --nocapture` | Exercise 100 and 256 MiB synthetic Git histories locally. Allow several GiB of free space. |
 
