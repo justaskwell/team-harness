@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- Team publications use the review's configured Git name and email as the commit author. The service records the authenticated member in a `Team-Account` trailer. Existing publication receipts remain recoverable.
+- Personal initialization uses the configured Git author and stages the template for a first commit when the identity is missing. Local commits created during team sync record the configured author and the active team account.
+- Upgrade the service before distributing the new client.
+
 ## 0.5.0
 
 - Start from one built-in workspace template with `th init` or prepare a team seed with `th operator seed <directory>`. Preview missing defaults with `th workspace fill --dry-run`. Run `th workspace fill` to add missing paths while preserving existing files.

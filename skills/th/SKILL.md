@@ -1,7 +1,7 @@
 ---
 name: th
 metadata:
-  cli-version: "0.5.0"
+  cli-version: "0.5.1"
 description: Set up Team Harness, use a personal or team workspace, find code, install or uninstall workspace Skills, manage local schedules and storage, inspect changes, sync a team version, share selected improvements, or resume interrupted work.
 ---
 
