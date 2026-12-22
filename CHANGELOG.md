@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.4
+
+- Find failed or timed-out runs across workspace tasks with `th schedule logs --failed`. Narrow the results by task or run ID.
+- Inspect a Skill's sources, schedule declaration, task approvals and recent outcomes with `th doctor --skill <name>`.
+- Scheduled and one-time tasks receive their scheduler run ID in `TH_RUN_ID` for use in private Skill reports.
+- Upgrade the managed CLI and bundled Skill with `th update`. This release works with the v0.5.3 service.
+
 ## 0.5.3
 
 - Publish explicitly selected workspace files or directories, including scripts and Makefiles outside the default shared paths. Preview them with commands such as `th diff tools/checks` and `th publish tools/checks --dry-run`.
