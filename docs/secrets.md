@@ -25,15 +25,18 @@ th run -- python3 tools/count.py
 
 ## Manage the table
 
-Run these commands in the team workspace. Check the displayed team and affected tasks before confirming. Other computers see a change after `th sync`.
+Run these commands in the team workspace. Check the displayed team and affected tasks before confirming a write or deletion. Other computers see a change after `th sync`.
 
 | Goal | Command | Effect |
 | --- | --- | --- |
-| View names and freshness | `th secret list` | Reads a local snapshot. A Viewer receives the declaration report only |
-| Reveal one value | `th secret get ISSUES_TOKEN` | Requires a private terminal and confirmation. Keep recording and screen sharing off |
+| View names and freshness | `th secret list` | Keeps values hidden. A Viewer receives the declaration report only |
+| View all values | `th secret list --show` | Displays the team and revision followed by one `NAME=value` per line. Line breaks and tabs are escaped |
+| View one value | `th secret get ISSUES_TOKEN` | Displays the stored value alone, preserving line breaks and tabs |
 | Add or rotate | `th secret set ISSUES_TOKEN` | Reads a hidden line. Reusing a name updates that entry in place |
 | Remove | `th secret delete ISSUES_TOKEN` | Confirms team-wide removal. Recreating the name creates a different entry |
 | Refresh | `th sync` | Reports the Secrets and Git outcomes separately. Preview and fetch-only modes skip the Secrets refresh |
+
+**Both value commands display plaintext immediately without confirmation.** Only Owners and Editors can use them. Turn off recording and screen sharing first. They read the team's local snapshot even if your shell defines the same variable. Both require a private terminal and reject redirected input or output, `--json` and `--non-interactive`. Use `th secret list --json` for a report without values.
 
 Authorized automation can pipe exact UTF-8 bytes to `th secret set ISSUES_TOKEN --stdin --apply` or use `th secret delete ISSUES_TOKEN --apply`. A trailing newline in the stream is part of the value. Keep values out of arguments, shell history, chat, Git and logs. An empty value is valid. NUL is rejected. Use portable environment names up to 128 ASCII characters. Shell, loader and Team Harness control names are [reserved](../crates/th-secrets/src/lib.rs).
 

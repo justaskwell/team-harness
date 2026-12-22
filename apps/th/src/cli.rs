@@ -169,13 +169,16 @@ fn dry() -> Arg {
 fn secret() -> Command {
     let name = || arg("name", "Team environment variable name");
     let authorize = || flag("apply", "Authorize this team-wide change without prompting");
+    let privacy = "Only Owners and Editors can view values. Turn off recording and screen sharing. Both stdin and stdout must be terminals. Omit --json and --non-interactive when viewing values.";
     command("secret", "Manage the current team's encrypted environment")
         .subcommand_required(true)
         .subcommands([
-            command("list", "List team names or inspect declared gaps as a Viewer"),
-            command("get", "Reveal one value in a private terminal after confirmation")
+            command("list", "List team variable names by default or inspect declared gaps as a Viewer")
+                .arg(flag("show", "Show every team NAME=value immediately in a private terminal (Owner or Editor)"))
+                .after_help(privacy),
+            command("get", "Show one team value immediately in a private terminal")
                 .arg(name())
-                .after_help("Avoid recording the terminal. JSON and redirected output cannot reveal a value."),
+                .after_help(privacy),
             command("set", "Create or replace a team variable using hidden terminal input")
                 .arg(name())
                 .arg(flag("stdin", "Read the exact UTF-8 value from a pipe or file, including trailing newlines. Requires --apply").requires("apply"))
@@ -607,7 +610,8 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     "init"=>"may prompt to replace a stale registration in a terminal",
     "secret.set"=>"hidden terminal input and confirmation, or --stdin --apply for trusted automation",
     "secret.delete"=>"confirm in a terminal or authorize with --apply",
-    "secret.get"=>"private terminal and confirmation required",
+    "secret.list"=>"unattended by default. --show requires an Owner or Editor in a private terminal and displays values without prompting",
+    "secret.get"=>"private terminal required. Displays the value without prompting",
     "schedule.run"|"schedule.enable"|"publish" => "confirm in a terminal, execute with --apply or save and confirm a review",
     "operator.bootstrap"|"member.invite"=>"personal terminal required",
     "member.leave"|"member.remove"|"member.revoke"=>"explicit confirmation",
@@ -650,7 +654,8 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 "team, revision, last access check, names, collisions and launch status. Existing environment values win for collisions, even when empty. No child output in JSON mode.",
             "secret.set" | "secret.delete" =>
                 "team, name, action, revision, local refresh status and affected local tasks",
-            "secret.list" => "team, role and revision with names or a Viewer declaration report",
+            "secret.list" =>
+                "team, role and revision with names or a Viewer declaration report. --show writes all NAME=value pairs to a private terminal only.",
             "secret.get" => "private terminal only. No successful JSON form.",
             "operator.seed" | "workspace.fill" =>
                 "path, template, dry_run, created, would_create and preserved paths",

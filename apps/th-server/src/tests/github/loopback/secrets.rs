@@ -116,6 +116,14 @@ fn cli_to_service_secrets() {
     let list = viewer.secret_json(0, &["secret", "list"], None);
     assert!(list["data"]["names"].is_null());
     assert!(list["data"]["missing"].is_array());
+    for args in [
+        ["secret", "list", "--show"],
+        ["secret", "get", "SERVICE_TOKEN"],
+    ] {
+        let denied = viewer.secret_json(3, &args, None);
+        assert_eq!(denied["code"], "SECRETS_ACCESS_DENIED");
+        assert!(!denied.to_string().contains("SERVICE_TOKEN"));
+    }
     viewer.dry_run(3);
     viewer.set_entry("HIDDEN", "x", 3);
     assert_eq!(

@@ -73,22 +73,29 @@ fn same_binding(expected: &str, observed: &str) -> Result<()> {
     Ok(())
 }
 
-fn reveal(w: &Workspace, name: &str, interactive: bool) -> Result<Value> {
+fn reveal(w: &Workspace, name: Option<&str>, interactive: bool) -> Result<Value> {
     let table = load(w)?;
     let mut tty = input::terminal(interactive)?;
-    let team = output::text(&table.team);
-    let binding = table.binding;
-    drop(table.entries);
-    input::confirm(&format!(
-        "Reveal {name} from {team}? Anyone viewing or recording this terminal can read it."
-    ))?;
-    // The team or eligible account may have changed during confirmation.
-    let current = load(w)?;
-    same_binding(&binding, &current.binding)?;
-    let entry = current.entries.get(name).ok_or_else(|| missing(name))?;
-    let value = Zeroizing::new(output::text(&entry.value));
-    writeln!(tty, "{}", value.as_str())?;
-    Ok(json!({}))
+    if let Some(name) = name {
+        let entry = table.entries.get(name).ok_or_else(|| missing(name))?;
+        let value = Zeroizing::new(output::text(&entry.value));
+        writeln!(tty, "{}", value.as_str())?;
+    } else {
+        writeln!(
+            tty,
+            "Team  {}    Revision  {}",
+            output::single_line(&table.team),
+            output::single_line(&table.revision)
+        )?;
+        if table.entries.is_empty() {
+            writeln!(tty, "No team variables.")?;
+        }
+        for (name, entry) in &table.entries {
+            let value = Zeroizing::new(output::single_line(&entry.value));
+            writeln!(tty, "{name}={}", value.as_str())?;
+        }
+    }
+    Ok(Value::Null)
 }
 
 fn write(
@@ -175,12 +182,13 @@ pub fn execute(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Re
             Ok(launch::report(&table))
         }
         "run" => launch::run(m, load(w)?),
+        "secret.list" if m.get_flag("show") => reveal(w, None, interactive),
         "secret.list" => list(w),
         _ => {
             let name = m.get_one::<String>("name").unwrap();
             validate_name(name)?;
             if op == "secret.get" {
-                reveal(w, name, interactive)
+                reveal(w, Some(name), interactive)
             } else {
                 write(
                     w,

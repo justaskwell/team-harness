@@ -130,6 +130,12 @@ fn operations_describe_actual_targets_and_symmetric_conflicts() {
         assert_eq!(row["group"], index["data"]["operations"][i]["group"]);
         let args = row["arguments"].as_array().unwrap();
         let arg = |key: &str| args.iter().find(|a| a["id"] == key).unwrap();
+        if id == "secret.list" {
+            assert_eq!(arg("show")["flag"], "show");
+            assert_eq!(arg("show")["takes_value"], false);
+            assert_eq!(arg("show")["required"], false);
+            assert!(row["interaction"].as_str().unwrap().contains("--show"));
+        }
         assert_eq!(
             args.iter().any(|a| a["id"] == "workspace"),
             !matches!(

@@ -37,19 +37,21 @@ def machine(*args, **options):
     return response
 
 
-def terminal(*args, replies=(), code=0):
+def terminal(*args, replies=(), code=0, redirect="", env=None):
     # Give the child its own controlling terminal, including /dev/tty.
     master, slave = pty.openpty()
     attach = """
 import fcntl, subprocess, sys, termios
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 before = termios.tcgetattr(0)
-code = subprocess.run(sys.argv[1:], timeout=10).returncode
+streams = {sys.argv[1]: subprocess.PIPE} if sys.argv[1] else {}
+result = subprocess.run(sys.argv[2:], timeout=10, **streams)
+assert not result.stdout
 assert termios.tcgetattr(0) == before
-sys.exit(code)
+sys.exit(result.returncode)
 """
-    child = subprocess.Popen([sys.executable, "-c", attach, CLI, *args],
-                             stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+    child = subprocess.Popen([sys.executable, "-c", attach, redirect, CLI, *args],
+                             stdin=slave, stdout=slave, stderr=slave, start_new_session=True, env=env)
     pending = list(replies)
     text = bytearray()
     deadline = time.monotonic() + 12
@@ -86,6 +88,7 @@ sys.exit(code)
 def private_entry():
     key = "CLI_HIDDEN"
     before = machine("secret", "list")["data"]["revision"]
+    assert b"No team variables" in terminal("secret", "list", "--show")
     for replies in [
         [(HIDDEN, MARKER + b"\x03")],
         [(HIDDEN, MARKER + b"\ry\r"), (PROMPT, b"n\r")],
@@ -95,10 +98,20 @@ def private_entry():
         assert machine("secret", "list")["data"]["revision"] == before
     saved = terminal("secret", "set", key, replies=[(HIDDEN, MARKER + b"\r"), (PROMPT, b"y\r")])
     assert MARKER not in saved and b"demo" in saved and b"Editors" in saved
-    assert MARKER not in terminal("secret", "get", key, replies=[(PROMPT, b"n\r")], code=2)
-    assert terminal("secret", "get", key, replies=[(PROMPT, b"y\r")]).count(MARKER) == 1
-    assert machine("secret", "get", key, code=2)["code"] == "PRIVATE_TERMINAL_REQUIRED"
-    assert b"PRIVATE_TERMINAL_REQUIRED" in invoke("secret", "get", key, code=2).stderr
+    names = terminal("secret", "list")
+    assert key.encode() in names and MARKER not in names and PROMPT not in names
+    assert terminal("secret", "get", key).splitlines() == [MARKER]
+    missing = terminal("secret", "get", "CLI_MISSING", code=2)
+    assert b"SECRET_NOT_FOUND" in missing and PROMPT not in missing and MARKER not in missing
+    for args in [("secret", "get", key), ("secret", "list", "--show")]:
+        assert machine(*args, code=2)["code"] == "PRIVATE_TERMINAL_REQUIRED"
+        assert b"PRIVATE_TERMINAL_REQUIRED" in invoke(*args, code=2).stderr
+        for flag in ["--json", "--non-interactive"]:
+            denied = terminal(*args, flag, code=2)
+            assert b"PRIVATE_TERMINAL_REQUIRED" in denied and MARKER not in denied
+        for stream in ["stdin", "stdout"]:
+            denied = terminal(*args, redirect=stream, code=2)
+            assert b"PRIVATE_TERMINAL_REQUIRED" in denied and MARKER not in denied
     assert b"PIPE_REQUIRED" in terminal("secret", "set", key, "--apply", "--stdin", code=2)
     assert b"CANCELLED" in terminal("secret", "delete", key, replies=[(PROMPT, b"n\r")], code=2)
     assert machine("secret", "list")["data"]["names"] == [key]
@@ -114,8 +127,9 @@ def new_session():
 
 def pending_prompts():
     before = machine("secret", "list")["data"]["revision"]
-    for op in ["get", "delete"]:
-        rejected = terminal("secret", op, "CLI_HIDDEN", replies=[(PROMPT, new_session)], code=4)
+    for op in ["set", "delete"]:
+        replies = [(HIDDEN, MARKER + b"\r")] if op == "set" else []
+        rejected = terminal("secret", op, "CLI_HIDDEN", replies=[*replies, (PROMPT, new_session)], code=4)
         assert b"TEAM_MISMATCH" in rejected and MARKER not in rejected
         assert machine("secret", "list")["data"]["revision"] == before
 
@@ -144,18 +158,26 @@ assert os.environb[b"CLI_HIDDEN"] == sys.stdin.buffer.read()
 
 
 def direct_launch():
-    value = MARKER + "  '雪' = $HOME \"😀\"\nsecond\n".encode()
+    value = MARKER + "  '雪' = $HOME \"😀\"\nsecond\tline\n".encode()
     machine("secret", "set", "CLI_TEXT", "--stdin", "--apply", data=value)
     machine("secret", "set", "CLI_EMPTY", "--stdin", "--apply")
     revision = machine("secret", "list")["data"]["revision"]
+    env = dict(os.environ, CLI_TEXT="parent", CLI_EMPTY="parent", UNRELATED="ordinary",
+               TH_SECRETS_KEK="synthetic-unrelated-configuration")
+    shown = terminal("secret", "list", "--show", env=env)
+    assert b"demo" in shown and PROMPT not in shown and b"Viewer access" not in shown
+    assert shown.splitlines()[1:] == [
+        b"CLI_EMPTY=", b"CLI_HIDDEN=" + MARKER + b"-updated",
+        b"CLI_TEXT=" + value.replace(b"\n", b"\\n").replace(b"\t", b"\\t"),
+    ]
+    assert terminal("secret", "get", "CLI_TEXT", env=env).replace(b"\r\n", b"\n") == value + b"\n"
+    assert machine("secret", "list")["data"]["revision"] == revision
     for invalid in [b"\0", b"\xff", b"x" * 32769]:
         reply = machine("secret", "set", "CLI_TEXT", "--stdin", "--apply", data=invalid, code=2)
         assert reply["code"] == "INVALID_SECRET_VALUE"
     for name in ["PATH", "TH_OTHER", "LD_PRELOAD", "NO-HYPHEN", "CLI_TEXT=" + MARKER.decode()]:
         reply = machine("secret", "set", name, "--stdin", "--apply", data=value, code=2)
         assert reply["code"] == "INVALID_SECRET_NAME"
-    env = dict(os.environ, CLI_TEXT="parent", CLI_EMPTY="parent", UNRELATED="ordinary",
-               TH_SECRETS_KEK="synthetic-unrelated-configuration")
     preview = machine("run", "--dry-run", "--", "touch", "launched", env=env)["data"]
     assert preview["started"] is False and not Path("launched").exists()
     assert preview["team"] == "demo" and preview["revision"] == revision

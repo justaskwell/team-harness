@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Manage one encrypted [Secrets table](docs/secrets.md) per team. Sign in or sync to refresh it. Use `th run --dry-run -- <program>` to check what an unchanged program would receive.
+- In a private terminal, `th secret get NAME` and `th secret list --show` display one or all team values immediately. The default `th secret list` keeps values hidden.
 - Review `--with-secrets` separately for one-time and recurring tasks. Check scope changes during sync. Secret-bearing runs discard free-text summaries.
 - Configure the [service wrapping key](apps/th-server/README.md#team-secrets) before distributing a Secrets-capable client.
 

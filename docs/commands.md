@@ -36,11 +36,13 @@ Discover installed operations offline.
 
 ### th secret list
 
-List team names or inspect declared gaps as a Viewer.
+List team variable names by default or inspect declared gaps as a Viewer.
+
+- `--show` — Show every team NAME=value immediately in a private terminal (Owner or Editor)
 
 ### th secret get
 
-Reveal one value in a private terminal after confirmation.
+Show one team value immediately in a private terminal.
 
 - `<name>` — Team environment variable name
 

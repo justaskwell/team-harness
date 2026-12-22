@@ -6,6 +6,9 @@ use unicode_width::UnicodeWidthStr;
 pub fn text(value: &str) -> String {
     escape(value, true)
 }
+pub fn single_line(value: &str) -> String {
+    escape(value, false)
+}
 fn escape(value: &str, multiline: bool) -> String {
     let mut safe = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -144,7 +147,7 @@ pub fn human(mut value: Value) -> String {
 fn cell(value: &Value) -> String {
     match value {
         Value::Null => "-".into(),
-        Value::String(v) => escape(v, false),
+        Value::String(v) => single_line(v),
         v => v.to_string(),
     }
 }
@@ -460,7 +463,8 @@ fn secrets_status(out: &mut String, data: &Value) {
 fn secret_output(op: &str, data: &Value) -> Option<String> {
     let mut out = String::new();
     match op {
-        "secret.get" => {} // Already displayed once on the controlling terminal.
+        // Private reads already wrote to the controlling terminal.
+        "secret.get" | "secret.list" if data.is_null() => {}
         "secret.list" if !data["names"].is_array() => {
             let _ = writeln!(
                 out,
