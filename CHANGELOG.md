@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.3
+
+- Publish explicitly selected workspace files or directories, including scripts and Makefiles outside the default shared paths. Preview them with commands such as `th diff tools/checks` and `th publish tools/checks --dry-run`.
+- Sync shared scripts with their executable permissions. The picker and `--all` cover default paths and exact files already in the adopted team version.
+- Upgrade the service and participating clients before publishing the first custom path.
+
 ## 0.5.2
 
 - Team publications and local commits created during team sync record the member's display name in `Team-Account` and their account ID in `Team-Account-ID`.
