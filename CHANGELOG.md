@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- Team publications and local commits created during team sync record the member's display name in `Team-Account` and their account ID in `Team-Account-ID`.
+- Receipt recovery keeps the original display name and supports older commit formats. Upgrade the service before distributing the new client.
+
 ## 0.5.1
 
 - Team publications use the review's configured Git name and email as the commit author. The service records the authenticated member in a `Team-Account` trailer. Existing publication receipts remain recoverable.
