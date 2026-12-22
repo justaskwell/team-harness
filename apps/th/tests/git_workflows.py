@@ -24,6 +24,7 @@ def configured_home(root, owner, url):
                       space="fixture", binding_id="binding", application_id="app",
                       account_id=owner, role="editor")
     settings.write_text(json.dumps({"teams": {"team": connection}}))
+    (home / ".gitconfig").write_text(f"[user]\nname = {owner.title()} Git\nemail = {owner}@example.invalid\n")
     return home
 
 
@@ -471,6 +472,7 @@ def flows(base, server, fixture):
     a.th("publish","README.md","--review",exit_code=2)
     a.th("publish","README.md","--apply",exit_code=2)
     staged = a.preview("--staged","README.md")
+    a.git("config", "user.name", "Updated Alex")
     fixture.lose_response = True
     pending = a.confirm(staged,exit_code=5)
     readiness = a.th("status","--for","publish")
@@ -493,6 +495,9 @@ def flows(base, server, fixture):
     b.confirm(b.preview(".gitignore"))
     recovered = a.th("status","--request",pending["request_id"])
     assert recovered["status"] == "confirmed"
+    commit = recovered["commit"]
+    assert fixture.git("show", "-s", "--format=%an <%ae>", commit) == "Alex Git <alex@example.invalid>"
+    assert fixture.git("show", "-s", "--format=%(trailers:key=Team-Account,valueonly)", commit) == "alex"
     combined = a.th("status", "--for", "publish")
     assert combined["prerequisites_met"] is False
     assert combined["next_action"] == "sync"
@@ -567,9 +572,14 @@ def flows(base, server, fixture):
     (a.root/"AGENTS.md").write_text("Reviewed resolution\n")
     a.git("add","AGENTS.md")
     a.git("commit","-qm","Reviewed merge")
+    a.git("config", "user.name", "Sync Author")
+    a.git("config", "user.email", "sync@example.invalid")
     a.th("sync")
     assert a.git("rev-list","--count","refs/team/base..HEAD") == "1"
     assert a.git("rev-parse","HEAD^") == clash["target"]
+    assert a.git("log", "-1", "--format=%an <%ae>%n%B") == (
+        "Sync Author <sync@example.invalid>\nPersonal changes\n\nTeam-Account: alex"
+    )
     assert (a.root/"AGENTS.md").read_text() == "Reviewed resolution\n"
     assert private.read_text() == "Private\n"
     shared_schedule(a, b, base, server)
@@ -617,7 +627,7 @@ def main():
                 assert self.headers.get("X-Cell-Workspace") == "space-work"
                 token = self.headers.get("X-Cell-Session")
                 assert token and token.startswith("binding.")
-                assert fixture.handle(self,token)
+                assert fixture.handle(self,token.split(".", 1)[1])
             do_POST = do_GET
             def log_message(self, *args):
                 pass

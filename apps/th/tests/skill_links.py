@@ -219,6 +219,7 @@ def unsafe_paths():
 
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp).resolve()
+    (home / ".gitconfig").write_text("[user]\nname = Skill Fixture\nemail = skill@example.invalid\n")
     env = {"HOME": str(home), "PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "TH_AUTO_UPDATE": "0"}
     workspace, other = home / "my workspace", home / "other"
     user, source = home / SKILLS, workspace / SKILLS

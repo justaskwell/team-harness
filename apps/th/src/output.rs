@@ -553,9 +553,21 @@ pub fn publication(details: &Value) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "Team  {}    Account  {}\nMessage  {}\nSelected  {} file(s)",
+        "Team  {}    Account  {}",
         cell(&details["team"]),
         cell(&details["account_id"]),
+    );
+    if let Some(author) = details["author"].as_object() {
+        let _ = writeln!(
+            out,
+            "Author  {} <{}>",
+            cell(&author["name"]),
+            cell(&author["email"])
+        );
+    }
+    let _ = writeln!(
+        out,
+        "Message  {}\nSelected  {} file(s)",
         cell(&details["message"]),
         details["files"]
     );

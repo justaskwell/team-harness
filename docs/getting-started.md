@@ -52,6 +52,8 @@ th skill list
 th workspace list
 ```
 
+Personal initialization commits the starter files with your configured Git name and email. If Git has no configured author, the starter files stay staged for your first commit. In that case, `th status --json` reports `head: null`.
+
 Ask your agent to try the bundled `.agents/skills/check-release-notes/SKILL.md` and adapt it to your project. Run a passing example and a failing example before keeping the change.
 
 ```sh
@@ -152,6 +154,8 @@ th status
 
 Team `th status` and `th diff` report changes within the shared resource paths (`scope` is `shared_paths`). Use `git status` to check other local files as well. The client uses the adopted team commit as the base. It folds any remaining committed personal changes into one local commit and preserves the staging and working layers separately when they can be reconciled. Inspect conflicts before trying again. An incomplete Git transfer cannot advance the adopted version.
 
+The local commit created during team alignment uses your configured Git author and records the active team account in its `Team-Account` message trailer.
+
 ## Share a tested change
 
 Run `th publish` in a terminal to choose files. Explicit paths select files or directories. `--all` selects every eligible change. Eligible paths are `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml` and files under `docs/` or `.agents/skills/<name>/`. Review deletions and supporting files. Use `--staged` or `--worktree` to disambiguate differing versions.
@@ -160,7 +164,9 @@ For project documentation, preview with `th publish docs/gateway --dry-run`. Run
 
 Older workspaces may ignore `/docs/`. Check a missing file with `git check-ignore -v docs/gateway/README.md`. To share just that file, stage it with `git add -f -- docs/gateway/README.md` and review `th publish docs/gateway/README.md --staged --dry-run`. Review existing private files before removing an ignore rule. Template fill preserves custom ignore rules.
 
-For one file, try `th publish repositories.yaml`. Check the team, selected changes and what stays local. Confirm with `y`, press `e` to edit the message or press Enter to cancel. If nothing changed, the command says so and exits successfully.
+For one file, try `th publish repositories.yaml`. Check the team, Git author, selected changes and what stays local. Confirm with `y`, press `e` to edit the message or press Enter to cancel. If nothing changed, the command says so and exits successfully.
+
+Configure `user.name` and `user.email` in Git before publishing. The review records the author from this checkout and the service writes it to the published commit. The service also records the authenticated team account in a `Team-Account` trailer.
 
 On builds offering `--apply`, an authorized job can publish directly with `th publish repositories.yaml --apply --json`. A successful unchanged result includes `"changed": false` and creates no commit. The file is shared in full, including any other edits in it. Use `th publish repositories.yaml --dry-run` to see the change without saving a review.
 
@@ -170,7 +176,7 @@ To decide later, save an exact version. Older clients can require this form for 
 th publish .agents/skills/check-release-notes --review -m "Check release notes" --json
 ```
 
-Check the review ID, team, message, exact changes and remaining files. The `team` alias matches `th whoami`. Check the connection, Workspace and account IDs when you use multiple teams. If `has_personal_commits` is true, local alignment after publication saves the previous `HEAD` under a recovery ref and folds any remaining committed changes into one local commit. Only after approval, set `REVIEW_ID` to the reviewed ID and confirm it. Never substitute a regenerated ID silently.
+Check the review ID, team, Git author, message, exact changes and remaining files. The `team` alias matches `th whoami`. Check the connection, Workspace and account IDs when you use multiple teams. If `has_personal_commits` is true, local alignment after publication saves the previous `HEAD` under a recovery ref and folds any remaining committed changes into one local commit. Only after approval, set `REVIEW_ID` to the reviewed ID and confirm it. Never substitute a regenerated ID silently.
 
 ```sh
 th publish --confirm "$REVIEW_ID" --json

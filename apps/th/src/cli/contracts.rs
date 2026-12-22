@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 
 const PAGE: &str = "items:array total_items:integer next_cursor:string?";
 const CHECKOUT: &str = "workspace:string local_id:string";
-const PERSONAL: &str = "mode:string head:string";
+const PERSONAL: &str = "mode:string head:string?";
 const REVIEW: &str = "mode:string review_id:string confirm_command:array";
-const SNAPSHOT: &str = "message:string team:string connection_id:string workspace_id:string account_id:string base:string head:string has_personal_commits:boolean expected_tree:string paths:array files:integer raw_bytes:integer encoded_bytes:integer exceeds_size_limit:boolean capacity_verified:boolean selection:array remaining_files:integer remaining:array patch:string warnings:array";
+const SNAPSHOT: &str = "message:string author:object? team:string connection_id:string workspace_id:string account_id:string base:string head:string has_personal_commits:boolean expected_tree:string paths:array files:integer raw_bytes:integer encoded_bytes:integer exceeds_size_limit:boolean capacity_verified:boolean selection:array remaining_files:integer remaining:array patch:string warnings:array";
 const RECEIPT: &str = "preview_id:string request_id:string status:string base:string commit:string? tree:string? reason:string? alignment?:object alignment_pending?:boolean";
 const MEMBER: &str =
     "operation_id:string workspace_id:string target:string role:string? verified:boolean";

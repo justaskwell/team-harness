@@ -184,6 +184,7 @@ class Member:
     def __init__(self, name, base, home):
         self.home = home / name
         self.home.mkdir()
+        (self.home / ".gitconfig").write_text(f"[user]\nname = {name}\nemail = {name}@example.org\n")
         self.team = base + "/th/"
         self.env = dict(PATH=os.environ["PATH"], HOME=str(self.home), TH_AUTO_UPDATE="0",
                         TH_TEST_SESSION=session(name), TH_TEST_CELL_API=base,

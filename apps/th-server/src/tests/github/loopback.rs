@@ -147,6 +147,11 @@ impl Profile {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join(".th");
         fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            home.path().join(".gitconfig"),
+            format!("[user]\n\tname = {user} Local\n\temail = {user}.git@example.invalid\n"),
+        )
+        .unwrap();
         let cfg = json!({"teams":{"demo":{
             "connection_id":"connection","workspace_id":"team","application_id":"app","space":"demo",
             "account_id":user,"server":format!("{origin}/service/"),"role":if user=="alex" {"editor"} else {"viewer"},"binding_id":"binding"
@@ -294,6 +299,24 @@ fn share_documents(alex: &Profile, blair: &Profile) {
     assert!(!blair.root.join(name).exists());
 }
 
+fn check_publication_author(colleague: &Profile, commit: &str) {
+    let attribution = Command::new("git")
+        .current_dir(&colleague.root)
+        .args([
+            "show",
+            "-s",
+            "--format=%an%n%ae%n%(trailers:key=Team-Account,valueonly)",
+            commit,
+        ])
+        .output()
+        .unwrap();
+    assert!(attribution.status.success());
+    assert_eq!(
+        std::str::from_utf8(&attribution.stdout).unwrap().trim(),
+        "alex Local\nalex.git@example.invalid\nalex"
+    );
+}
+
 #[test]
 #[ignore = "requires the debug th binary and loopback access"]
 fn cli_to_service() {
@@ -337,6 +360,11 @@ fn cli_to_service() {
         "--confirm",
         preview["review_id"].as_str().unwrap(),
     ];
+    fs::write(
+        alex.home.path().join(".gitconfig"),
+        "[user]\n\tname = Updated Local\n\temail = updated.git@example.invalid\n",
+    )
+    .unwrap();
     state.drop_receipt.store(true, Ordering::Release);
     let pending = alex.run(5, &confirm);
     let result = alex.run(
@@ -360,6 +388,7 @@ fn cli_to_service() {
     blair.run(0, &["sync"]);
     assert!(!state.cut_pack.load(Ordering::Acquire));
     assert!(state.checkpoints.load(Ordering::Acquire) >= 2);
+    check_publication_author(&blair, result["commit"].as_str().unwrap());
     assert_eq!(
         fs::read(blair.root.join(".agents/skills/task/fixture.bin")).unwrap(),
         [0, 1, 255]

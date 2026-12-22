@@ -551,7 +551,10 @@
           },
           "message": {
             "type": "string",
-            "description": "Reviewed message, normalized, 1 to 8192 UTF-8 bytes. Request and Actor trailers are reserved."
+            "description": "Original reviewed message, normalized, 1 to 8192 UTF-8 bytes. Team-Harness-* trailers are reserved. Team-Account is also reserved when the original request includes an author."
+          },
+          "author": {
+            "$ref": "#/components/schemas/PublishAuthor"
           },
           "continuation": {
             "type": [
@@ -585,7 +588,10 @@
           },
           "message": {
             "type": "string",
-            "description": "Reviewed message, normalized, 1 to 8192 UTF-8 bytes. Request and Actor trailers are reserved."
+            "description": "Reviewed message, normalized, 1 to 8192 UTF-8 bytes. Team-Harness-* and Team-Account trailers are reserved."
+          },
+          "author": {
+            "$ref": "#/components/schemas/PublishAuthor"
           },
           "scope": {
             "type": "array",
@@ -608,6 +614,25 @@
           "message",
           "scope",
           "files"
+        ],
+        "additionalProperties": false
+      },
+      "PublishAuthor": {
+        "description": "Author resolved from the publisher's local Git identity and frozen with the reviewed request. Supply the same author for receipt lookups. Older requests omit this field. The service supplies Team-Account from the authenticated session.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "email": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "name",
+          "email"
         ],
         "additionalProperties": false
       },

@@ -3,8 +3,36 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::UnicodeNormalization;
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitAuthor {
+    pub name: String,
+    pub email: String,
+}
+
+impl GitAuthor {
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        [&self.name, &self.email].into_iter().all(|part| {
+            !part.is_empty()
+                && part.trim() == part
+                && !part.contains(['<', '>'])
+                && !part.chars().any(char::is_control)
+        })
+    }
+}
+
 #[must_use]
 pub fn valid_message(message: &str) -> bool {
+    valid_legacy_message(message)
+        && !message.lines().any(|line| {
+            line.split_once(':')
+                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("team-account"))
+        })
+}
+
+#[must_use]
+pub fn valid_legacy_message(message: &str) -> bool {
     !message.is_empty()
         && message.trim() == message
         && message.len() <= 8192
@@ -12,8 +40,9 @@ pub fn valid_message(message: &str) -> bool {
             .chars()
             .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
         && !message.lines().any(|line| {
-            let line = line.trim_start().to_ascii_lowercase();
-            line.starts_with("team-harness-")
+            line.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("team-harness-")
         })
 }
 

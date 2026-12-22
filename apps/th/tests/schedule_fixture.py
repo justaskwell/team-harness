@@ -528,6 +528,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = home / "workspace with spaces"
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(home), "TMPDIR": str(home),
            "GIT_CONFIG_NOSYSTEM": "1", "GH_TOKEN": SECRET, "LANG": "C", "TH_AUTO_UPDATE": "0"}
+    (home / ".gitconfig").write_text("[user]\n\tname = Test\n\temail = test@example.invalid\n")
     local_id = th("init", root, cwd=home)["local_id"]
     commands()
     personal()

@@ -30,9 +30,12 @@ class GitFixture:
             input=data, cwd=self.repository,
             env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}).decode().strip()
 
-    def commit(self, message):
+    def commit(self, message, author=None):
         self.git("add", "-A")
-        self.git("commit", "-qm", message)
+        if author is None:
+            self.git("commit", "-qm", message)
+        else:
+            self.git("commit", "--author", f"{author['name']} <{author['email']}>", "-qm", message)
         return self.git("rev-parse", "HEAD")
 
     def _transport(self, handler, path, data):
@@ -95,7 +98,9 @@ class GitFixture:
         if path not in ("publishes", "publishes/lookup"):
             return reply(404, {})
         rid = req["request_id"]
-        key = (member, rid, req["base"], req["message"], req["expected_tree"])
+        author = req.get("author")
+        key = (member, rid, req["base"], req["message"], req["expected_tree"],
+               json.dumps(author, sort_keys=True))
         if path == "publishes":
             self.sends += 1
         if req.get("continuation") == "expired":
@@ -121,7 +126,10 @@ class GitFixture:
             dst.chmod(0o755 if file["mode"] == "100755" else 0o644)
         self.git("add", "-A")
         assert self.git("write-tree") == req["expected_tree"]
-        commit = self.commit(req["message"])
+        message = req["message"]
+        if author is not None:
+            message += f"\n\nTeam-Harness-Request: {rid}\nTeam-Account: {member}"
+        commit = self.commit(message, author)
         result = dict(commit=commit, tree=req["expected_tree"], request_id=rid)
         self.receipts[key] = result
         if self.lose_response:

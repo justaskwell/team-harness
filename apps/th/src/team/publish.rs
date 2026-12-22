@@ -16,6 +16,7 @@ use std::{
     fs,
     time::{Duration, Instant},
 };
+use th_resources::GitAuthor;
 use uuid::Uuid;
 
 const MAX_PUBLICATION_BYTES: usize = 4 * 1024 * 1024;
@@ -43,6 +44,8 @@ pub(super) struct Preview {
     pub expected_tree: String,
     pub changes: Vec<Item>,
     message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    author: Option<GitAuthor>,
     patch: String,
     remaining: Vec<String>,
     warnings: Vec<String>,
@@ -60,6 +63,9 @@ pub(super) struct Submission {
     #[serde(default)]
     continuation: Option<String>,
     reason: Option<String>,
+    // A review from an older client first records its author at confirmation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    author: Option<GitAuthor>,
 }
 impl Submission {
     pub fn pending(&self) -> bool {
@@ -87,8 +93,11 @@ impl Preview {
     pub(super) fn paths(&self) -> Vec<&str> {
         self.changes.iter().map(|item| item.path.as_str()).collect()
     }
-    fn payload(&self, id: &str, lookup: bool) -> Value {
+    fn payload(&self, id: &str, lookup: bool, author: Option<&GitAuthor>) -> Value {
         let mut v = json!({"request_id":id,"base":self.base,"expected_tree":self.expected_tree,"message":self.message});
+        if let Some(author) = author {
+            v["author"] = json!(author);
+        }
         if !lookup {
             v["files"] = self.changes.iter().map(|e| e.wire.clone()).collect();
             v["scope"] = json!(self.paths());
@@ -96,7 +105,11 @@ impl Preview {
         v
     }
     fn encoded_bytes(&self) -> Result<usize> {
-        let payload = self.payload("00000000-0000-0000-0000-000000000000", false);
+        let payload = self.payload(
+            "00000000-0000-0000-0000-000000000000",
+            false,
+            self.author.as_ref(),
+        );
         Ok(serde_json::to_vec(&payload)?.len())
     }
     fn details(&self, team: &Team<'_>, bytes: usize) -> Value {
@@ -122,6 +135,7 @@ impl Preview {
         }
         json!({
             "message": self.message,
+            "author": self.author,
             "team": team.connection.record["alias"], "connection_id": self.binding.connection_id,
             "workspace_id": self.binding.workspace_id, "account_id": self.binding.account_id,
             "base": self.base, "head": self.head, "has_personal_commits": personal,
@@ -378,6 +392,14 @@ impl Team<'_> {
                 .insert("Unselected companion files will retain their team versions".to_owned());
         }
         self.valid_tree(&candidate)?;
+        let author = match crate::runtime::git_author(self.root) {
+            Ok(author) => Some(author),
+            Err(e) if m.get_flag("dry-run") && e.code == "GIT_AUTHOR_REQUIRED" => {
+                warnings.insert(e.message);
+                None
+            }
+            Err(e) => return Err(e),
+        };
         let expected_tree = self.write_tree(&v.base, &v.team, &candidate)?;
         let patch = self.patch(&v.base, &expected_tree)?;
         Ok(Some(Preview {
@@ -389,6 +411,7 @@ impl Team<'_> {
             changes,
             expected_tree,
             message,
+            author,
             patch,
             remaining,
             warnings: warnings.into_iter().collect(),
@@ -606,7 +629,8 @@ impl Team<'_> {
         let start = Instant::now();
         let mut restarted = false;
         for _ in 0..16 {
-            let mut payload = p.payload(&r.request_id, true);
+            let mut payload =
+                p.payload(&r.request_id, true, p.author.as_ref().or(r.author.as_ref()));
             if let Some(cursor) = &r.continuation {
                 payload["continuation"] = json!(cursor);
             }
@@ -666,6 +690,12 @@ impl Team<'_> {
                 commit: None,
                 continuation: None,
                 reason: None,
+                author: if p.author.is_none() {
+                    validate_message(&p.message)?;
+                    Some(crate::runtime::git_author(self.root)?)
+                } else {
+                    None
+                },
             }
         };
         Ok((r, first_attempt))
@@ -682,7 +712,11 @@ impl Team<'_> {
                     "Finish local alignment with th sync first",
                 ));
             }
-            let payload = p.payload(&r.request_id, false);
+            let payload = p.payload(
+                &r.request_id,
+                false,
+                p.author.as_ref().or(r.author.as_ref()),
+            );
             let bytes = serde_json::to_vec(&payload)?.len();
             if bytes > MAX_PUBLICATION_BYTES {
                 return Err(too_large(Some(id), bytes));

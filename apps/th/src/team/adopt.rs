@@ -171,19 +171,24 @@ impl Team<'_> {
         }
     }
     fn commit(&self, tree: &str, parent: &str) -> Result<String> {
+        let author = crate::runtime::git_author(self.root)?;
+        // Adoption uses the account pinned by the authenticated team operation.
+        let message = format!(
+            "Personal changes\n\nTeam-Account: {}",
+            self.connection.account_id
+        );
         let mut cmd = self.command(&[
             "commit-tree",
             oid(tree)?,
             "-p",
             oid(parent)?,
             "-m",
-            "Personal changes",
+            &message,
         ]);
-        // Keep synthetic commits local, including in a fresh profile without Git identity.
-        cmd.env("GIT_AUTHOR_NAME", "Team Harness")
-            .env("GIT_AUTHOR_EMAIL", "th@localhost")
-            .env("GIT_COMMITTER_NAME", "Team Harness")
-            .env("GIT_COMMITTER_EMAIL", "th@localhost");
+        cmd.env("GIT_AUTHOR_NAME", &author.name)
+            .env("GIT_AUTHOR_EMAIL", &author.email)
+            .env("GIT_COMMITTER_NAME", &author.name)
+            .env("GIT_COMMITTER_EMAIL", &author.email);
         Ok(oid(git::text(git::checked(&mut cmd)?)?.trim())?.to_owned())
     }
     pub(super) fn adopt(&self, target: &str, receipt: Option<(&Preview, &str)>) -> Result<Value> {

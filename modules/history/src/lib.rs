@@ -5,7 +5,7 @@ mod walk;
 
 pub use github::{Cell, Repository, Transport};
 pub use smart::{advertise, upload};
-pub use walk::{Commit, checkpoints};
+pub use walk::{Commit, CommitAuthor, checkpoints};
 
 /// Failures have static, public details. Upstream bodies, URLs and tokens stay private.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

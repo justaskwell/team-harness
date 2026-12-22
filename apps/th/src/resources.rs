@@ -122,7 +122,11 @@ pub fn personal(op: &str, m: &ArgMatches, root: &Path) -> Result<Value> {
         }
     }
     result["mode"] = json!("personal");
-    result["head"] = json!(git(root, &["rev-parse", "HEAD"])?.trim());
+    result["head"] = match git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
+        Ok(head) => json!(head.trim()),
+        Err(error) if error.code == "GIT_FAILED" && error.data["exit"] == 1 => Value::Null,
+        Err(error) => return Err(error),
+    };
     Ok(result)
 }
 

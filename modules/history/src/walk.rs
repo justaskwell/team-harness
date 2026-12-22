@@ -23,6 +23,13 @@ struct Object {
 struct Details {
     tree: Object,
     message: String,
+    author: Option<CommitAuthor>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommitAuthor {
+    pub name: String,
+    pub email: String,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +45,7 @@ pub struct Commit {
     pub sha: String,
     pub tree: String,
     pub message: String,
+    pub author: Option<CommitAuthor>,
     pub parent: Option<String>,
 }
 
@@ -110,6 +118,7 @@ impl<T: Transport> Repository<T> {
                 sha,
                 tree: commit.tree.sha,
                 message: commit.message,
+                author: commit.author,
                 parent: expected.clone(),
             });
         }

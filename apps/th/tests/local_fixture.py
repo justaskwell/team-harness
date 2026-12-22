@@ -105,6 +105,9 @@ def local():
         assert set(error["data"]["conflicts"]) == {a, b}
     assert th("status", "--for", "update")["blockers"][0]["code"] == "UNMANAGED_INSTALL"
     first = th("init", root)
+    assert run("git", "log", "-1", "--format=%an <%ae>%n%B", cwd=root).strip() == (
+        "Local Git Author <local@example.invalid>\nInitialize personal workspace"
+    )
     readiness = th("status", "--for", "publish", cwd=root)
     assert readiness["blockers"][0]["code"] == "TEAM_REQUIRED"
     assert readiness["prerequisites_met"] is False and readiness["next_action"] == "workspace.list"
@@ -501,6 +504,14 @@ with tempfile.TemporaryDirectory() as tmp:
     entry.unlink()
     entry.parent.rmdir()
     git_errors()
+    staged = home / "without-identity"
+    assert th("init", staged)["mode"] == "personal"
+    status = th("status", cwd=staged)
+    assert status["head"] is None
+    assert any(row["path"] == "AGENTS.md" and row["index"] == "A" for row in status["items"])
+    assert "new file" in th("diff", "AGENTS.md", cwd=staged)["items"][0]["staged"]
+    run("git", "config", "--global", "user.name", "Local Git Author")
+    run("git", "config", "--global", "user.email", "local@example.invalid")
     local()
     workspace_recovery()
     distribution()

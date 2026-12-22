@@ -34,6 +34,9 @@ impl Fixture {
             .to_owned()
     }
     fn raw_git(&self, args: &[&str], input: &[u8]) -> Vec<u8> {
+        self.git_with_env(args, input, &[])
+    }
+    fn git_with_env(&self, args: &[&str], input: &[u8], env: &[(&str, &str)]) -> Vec<u8> {
         let mut process = Command::new("git")
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
@@ -44,6 +47,7 @@ impl Fixture {
             .env("GIT_AUTHOR_EMAIL", "alex@example.invalid")
             .env("GIT_COMMITTER_NAME", "Fixture")
             .env("GIT_COMMITTER_EMAIL", "cli@example.invalid")
+            .envs(env.iter().copied())
             .current_dir(self.dir.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -61,6 +65,11 @@ impl Fixture {
     }
     fn head(&self) -> String {
         self.git(&["rev-parse", "HEAD"], b"")
+    }
+    fn author(&self, id: &str) -> Value {
+        let identity = self.git(&["show", "-s", "--format=%an%x00%ae", id], b"");
+        let (name, email) = identity.split_once('\0').unwrap();
+        json!({"name":name,"email":email})
     }
     fn blob(&self, data: &[u8]) -> String {
         self.git(&["hash-object", "-w", "--stdin"], data)
@@ -83,7 +92,9 @@ impl Fixture {
             let tree = words.next().unwrap();
             let parents = words.map(|x| json!({"sha":x})).collect::<Vec<_>>();
             let message = self.git(&["show", "-s", "--format=%B", id], b"");
-            rows.push(json!({"sha":id,"parents":parents,"commit":{"tree":{"sha":tree},"message":message}}));
+            rows.push(json!({"sha":id,"parents":parents,"commit":{
+                "tree":{"sha":tree},"message":message,"author":self.author(id)
+            }}));
         }
         Value::Array(rows)
     }
@@ -109,14 +120,35 @@ impl Fixture {
     }
     fn make_commit(&self, payload: &Value) -> Value {
         self.commits.set(self.commits.get() + 1);
-        assert_eq!(payload["author"]["name"], "alex");
         assert_eq!(payload["committer"]["name"], "Team Harness");
         assert_eq!(payload["parents"].as_array().unwrap().len(), 1);
         let base = payload["parents"][0].as_str().unwrap();
         let tree = payload["tree"].as_str().unwrap();
         let message = payload["message"].as_str().unwrap();
-        let id = self.git(&["commit-tree", tree, "-p", base, "-m", message], b"");
-        json!({"sha":id,"tree":{"sha":tree},"parents":[{"sha":base}],"message":message})
+        let output = self.git_with_env(
+            &["commit-tree", tree, "-p", base, "-m", message],
+            b"",
+            &[
+                (
+                    "GIT_AUTHOR_NAME",
+                    payload["author"]["name"].as_str().unwrap(),
+                ),
+                (
+                    "GIT_AUTHOR_EMAIL",
+                    payload["author"]["email"].as_str().unwrap(),
+                ),
+                (
+                    "GIT_COMMITTER_NAME",
+                    payload["committer"]["name"].as_str().unwrap(),
+                ),
+                (
+                    "GIT_COMMITTER_EMAIL",
+                    payload["committer"]["email"].as_str().unwrap(),
+                ),
+            ],
+        );
+        let id = std::str::from_utf8(&output).unwrap().trim_end();
+        json!({"sha":id,"tree":{"sha":tree},"parents":[{"sha":base}],"message":message,"author":self.author(id)})
     }
 }
 
@@ -258,9 +290,26 @@ fn lookup(batch: &Value) -> Value {
 }
 
 #[test]
+fn legacy_receipt_allows_message_lines_reserved_in_new_publications() {
+    let repo = Fixture::new();
+    let mut body = publication(&repo);
+    body["message"] = json!("Old publication\n\nTeam-Account: Example from the old message");
+    let message = format!(
+        "{}\n\nTeam-Harness-Request: req_01\nTeam-Harness-Actor: alex",
+        body["message"].as_str().unwrap()
+    );
+    repo.git(&["commit", "-qm", &message], b"");
+    assert_eq!(query(&repo, member("editor"), SEND, Some(&body)).0, 400);
+    let (code, receipt) = query(&repo, member("editor"), LOOKUP, Some(&lookup(&body)));
+    assert_eq!(code, 200);
+    assert_eq!(receipt["commit"], repo.head());
+}
+
+#[test]
 fn batch_replay_and_lost_reply_preserve_one_official_commit() {
     let repo = Fixture::new();
-    let body = publication(&repo);
+    let mut body = publication(&repo);
+    body["author"] = json!({"name": "Alex Example", "email": "alex.git@example.invalid"});
     let expected = &body["expected_tree"];
     let (code, unknown) = query(&repo, member("editor"), LOOKUP, Some(&lookup(&body)));
     assert_eq!(
@@ -272,6 +321,14 @@ fn batch_replay_and_lost_reply_preserve_one_official_commit() {
     assert_eq!(code, 201);
     assert_eq!(receipt["commit"], repo.head());
     assert_eq!(receipt["tree"], *expected);
+    assert_eq!(repo.author("HEAD"), body["author"]);
+    assert_eq!(
+        repo.git(&["show", "-s", "--format=%B", "HEAD"], b""),
+        format!(
+            "{}\n\nTeam-Harness-Request: req_01\nTeam-Account: alex",
+            body["message"].as_str().unwrap()
+        )
+    );
     assert_eq!(
         repo.git(&["rev-parse", "HEAD^{tree}"], b""),
         expected.as_str().unwrap()
@@ -291,6 +348,12 @@ fn batch_replay_and_lost_reply_preserve_one_official_commit() {
         (200, receipt)
     );
     let mut altered = body;
+    altered["author"]["email"] = json!("different@example.invalid");
+    assert_eq!(
+        query(&repo, member("viewer"), LOOKUP, Some(&lookup(&altered))).0,
+        409
+    );
+    altered["author"]["email"] = json!("alex.git@example.invalid");
     altered["files"][1]["base64"] = json!("AA==");
     assert_eq!(query(&repo, member("editor"), SEND, Some(&altered)).0, 422);
     assert_eq!(repo.commits.get(), 1);
@@ -300,7 +363,8 @@ fn batch_replay_and_lost_reply_preserve_one_official_commit() {
 #[test]
 fn continuation_is_bound_to_member_request_and_original_head() {
     let repo = Fixture::new();
-    let body = publication(&repo);
+    let mut body = publication(&repo);
+    body["author"] = json!({"name": "Alex Example", "email": "alex.git@example.invalid"});
     let (code, receipt) = query(&repo, member("owner"), SEND, Some(&body));
     assert_eq!(code, 201);
     for _ in 0..16 {
@@ -317,6 +381,9 @@ fn continuation_is_bound_to_member_request_and_original_head() {
     assert_eq!(query(&repo, blair.clone(), LOOKUP, Some(&details)).0, 400);
     let mut changed = details.clone();
     changed["request_id"] = json!("req_02");
+    assert_eq!(query(&repo, member("owner"), LOOKUP, Some(&changed)).0, 400);
+    changed = details.clone();
+    changed["author"]["name"] = json!("Different Author");
     assert_eq!(query(&repo, member("owner"), LOOKUP, Some(&changed)).0, 400);
     repo.git(&["commit", "--allow-empty", "-qm", "Another"], b"");
     let head = repo.head();
@@ -347,7 +414,12 @@ fn candidate_must_be_complete_and_portable() {
     body["files"][1]["path"] = json!(".local/config");
     assert_eq!(query(Offline, member("editor"), SEND, Some(&body)).0, 403);
     body = original.clone();
-    body["message"] = json!("Example\nTeam-Harness-Actor: someone");
+    for trailer in ["Team-Harness-Actor", "team-account"] {
+        body["message"] = json!(format!("Example\n{trailer}: someone"));
+        assert_eq!(query(Offline, member("editor"), SEND, Some(&body)).0, 400);
+    }
+    body = original.clone();
+    body["author"] = json!({"name": "Alex\nAnother", "email": "alex@example.invalid"});
     assert_eq!(query(Offline, member("editor"), SEND, Some(&body)).0, 400);
     body = original;
     body["files"][2]["sha"] = json!(null);
@@ -440,7 +512,20 @@ fn git_history_rejects_unpublished_wants_haves_and_other_capabilities() {
 fn mode_changes_and_deletions_must_preserve_valid_packages() {
     let repo = Fixture::new();
     let body = publication(&repo);
-    assert_eq!(query(&repo, member("owner"), SEND, Some(&body)).0, 201);
+    let (status, receipt) = query(&repo, member("owner"), SEND, Some(&body));
+    assert_eq!(status, 201);
+    assert_eq!(
+        repo.author("HEAD"),
+        json!({"name":"alex","email":"alex@members.invalid"})
+    );
+    assert!(
+        repo.git(&["show", "-s", "--format=%B", "HEAD"], b"")
+            .ends_with("Team-Harness-Actor: alex")
+    );
+    assert_eq!(
+        query(&repo, member("owner"), LOOKUP, Some(&lookup(&body))),
+        (200, receipt)
+    );
     let skill = ".agents/skills/check/SKILL.md";
     let binary = ".agents/skills/check/test.bin";
     let tree = repo.git(&["rev-parse", "HEAD^{tree}"], b"");

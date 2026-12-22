@@ -325,16 +325,26 @@ fn seed(root: &Path) -> Result<()> {
     let mut args = vec!["add", "--"];
     args.extend(template::FILES.iter().map(|&(path, _)| path));
     git(root, &args)?;
+    let author = match crate::runtime::git_author(root) {
+        Ok(author) => author,
+        // The starter files are staged so a fresh offline profile can begin
+        // work and make its first commit once it has a Git identity.
+        Err(error) if error.code == "GIT_AUTHOR_REQUIRED" => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let identity = format!("{} <{}>", author.name, author.email);
     git(
         root,
         &[
             "-c",
-            "user.name=Team Harness",
+            &format!("committer.name={}", author.name),
             "-c",
-            "user.email=th@localhost",
+            &format!("committer.email={}", author.email),
             "-c",
             "commit.gpgsign=false",
             "commit",
+            "--author",
+            &identity,
             "-qm",
             "Initialize personal workspace",
         ],

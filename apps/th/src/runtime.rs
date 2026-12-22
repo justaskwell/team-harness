@@ -259,6 +259,36 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .map_err(|_| Error::new(1, "IO_ERROR", "Invalid Git output encoding"))
 }
 
+pub fn git_author(dir: &Path) -> Result<th_resources::GitAuthor> {
+    let required = || {
+        Error::input(
+            "GIT_AUTHOR_REQUIRED",
+            "Configure Git user.name and user.email for this checkout.",
+        )
+    };
+    let ident = git(
+        dir,
+        &["-c", "user.useConfigOnly=true", "var", "GIT_AUTHOR_IDENT"],
+    )
+    .map_err(|error| {
+        if error.data["cause"] == "MISSING_GIT_IDENTITY" {
+            required()
+        } else {
+            error
+        }
+    })?;
+    let (name, rest) = ident.split_once(" <").ok_or_else(required)?;
+    let (email, _) = rest.split_once("> ").ok_or_else(required)?;
+    let author = th_resources::GitAuthor {
+        name: name.into(),
+        email: email.into(),
+    };
+    if !author.valid() {
+        return Err(required());
+    }
+    Ok(author)
+}
+
 /// Discard pasted lines before displaying a new decision. A fresh reader
 /// prevents buffered input from one question answering the next.
 pub fn prompt(question: &str) -> Result<String> {

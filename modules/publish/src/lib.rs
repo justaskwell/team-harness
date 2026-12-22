@@ -4,9 +4,12 @@ mod resources;
 mod tree;
 
 use cell_sdk::{Method, Response};
-use history::{CHAIN, Commit, INPUT, LIMIT, Repository, Result, Transport, UPSTREAM, oid};
+use history::{
+    CHAIN, Commit, CommitAuthor, INPUT, LIMIT, Repository, Result, Transport, UPSTREAM, oid,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use th_resources::{GitAuthor, valid_legacy_message, valid_message};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,6 +18,7 @@ struct Publication {
     base: String,
     expected_tree: String,
     message: String,
+    author: Option<GitAuthor>,
     continuation: Option<String>,
     files: Option<Vec<tree::Change>>,
     scope: Option<Vec<String>>,
@@ -30,10 +34,9 @@ struct Candidate {
     sha: String,
     tree: Object,
     message: String,
+    author: Option<CommitAuthor>,
     parents: Vec<Object>,
 }
-
-use th_resources::valid_message;
 
 enum Evidence {
     Current(String),
@@ -42,7 +45,12 @@ enum Evidence {
 }
 
 impl Publication {
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, read_only: bool) -> Result<()> {
+        let check_message = if read_only && self.author.is_none() {
+            valid_legacy_message
+        } else {
+            valid_message
+        };
         if self.request_id.is_empty()
             || self.request_id.len() > 128
             || !self
@@ -51,7 +59,8 @@ impl Publication {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
             || !oid(&self.base)
             || !oid(&self.expected_tree)
-            || !valid_message(&self.message)
+            || !check_message(&self.message)
+            || self.author.as_ref().is_some_and(|author| !author.valid())
         {
             return Err(INPUT);
         }
@@ -59,10 +68,21 @@ impl Publication {
     }
 
     fn text(&self, member: &str) -> String {
+        let account = if self.author.is_some() {
+            "Team-Account"
+        } else {
+            "Team-Harness-Actor"
+        };
         format!(
-            "{}\n\nTeam-Harness-Request: {}\nTeam-Harness-Actor: {member}",
+            "{}\n\nTeam-Harness-Request: {}\n{account}: {member}",
             self.message, self.request_id
         )
+    }
+
+    fn author_matches(&self, actual: Option<&CommitAuthor>) -> bool {
+        self.author.as_ref().is_none_or(|author| {
+            actual.is_some_and(|actual| actual.name == author.name && actual.email == author.email)
+        })
     }
 
     fn receipt(&self, status: u16, commit: &str) -> Response {
@@ -83,7 +103,10 @@ impl Publication {
     }
 
     fn compare(&self, member: &str, head: &str, candidate: &Commit) -> Evidence {
-        if candidate.message == self.text(member) && candidate.tree == self.expected_tree {
+        if candidate.message == self.text(member)
+            && candidate.tree == self.expected_tree
+            && self.author_matches(candidate.author.as_ref())
+        {
             Evidence::Confirmed(candidate.sha.clone())
         } else {
             Evidence::Other(Response::json(
@@ -97,10 +120,24 @@ impl Publication {
     }
 
     async fn inspect<T: Transport>(&self, repo: &Repository<T>) -> Result<Evidence> {
-        let purpose = format!(
-            "receipt:{}:{}:{}:{}",
-            self.request_id, self.base, self.expected_tree, self.message
-        );
+        let purpose = if let Some(author) = &self.author {
+            format!(
+                "receipt-author:{}",
+                json!([
+                    self.request_id,
+                    self.base,
+                    self.expected_tree,
+                    self.message,
+                    author
+                ])
+            )
+        } else {
+            // Preserve existing lookup continuations for requests from older clients.
+            format!(
+                "receipt:{}:{}:{}:{}",
+                self.request_id, self.base, self.expected_tree, self.message
+            )
+        };
         let page = match repo.page(&purpose, self.continuation.as_deref(), 16).await {
             Ok(page) => page,
             Err(CHAIN) => {
@@ -143,9 +180,13 @@ impl Publication {
 
     async fn advance<T: Transport>(&self, repo: &Repository<T>) -> Result<Response> {
         let message = self.text(repo.member());
+        let author = self.author.as_ref().map_or_else(
+            || json!({"name":repo.member(),"email":format!("{}@members.invalid",repo.member())}),
+            |author| json!(author),
+        );
         let body = json!({
             "message":message,"parents":[self.base],"tree":self.expected_tree,
-            "author":{"name":repo.member(),"email":format!("{}@members.invalid",repo.member())},
+            "author":author,
             "committer":{"name":"Team Harness","email":"service@team-harness.invalid"}
         });
         let candidate: Candidate = repo
@@ -154,6 +195,7 @@ impl Publication {
         if !oid(&candidate.sha)
             || candidate.tree.sha != self.expected_tree
             || candidate.message != message
+            || !self.author_matches(candidate.author.as_ref())
             || candidate.parents.len() != 1
             || candidate.parents[0].sha != self.base
         {
@@ -214,7 +256,7 @@ pub async fn handle<T: Transport>(
     }
     let mut publication: Publication = serde_json::from_slice(&body).map_err(|_| INPUT)?;
     drop(body);
-    publication.validate()?;
+    publication.validate(read_only)?;
     if read_only {
         if publication.files.is_some() || publication.scope.is_some() {
             return Err(INPUT);
