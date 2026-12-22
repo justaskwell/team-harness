@@ -171,18 +171,6 @@ impl Store<'_> {
         }
         Ok(())
     }
-    pub fn logs(&self) -> Result<Vec<Value>> {
-        let mut rows = vec![];
-        for entry in log_files(&self.history(false)?)? {
-            if let Some(v) = read::<Value>(&entry)?
-                && v["task"] == self.name
-                && v["local_id"] == self.id
-            {
-                rows.push(v);
-            }
-        }
-        Ok(rows)
-    }
     pub fn disable(&self, s: &mut Settings, remove: bool) -> Result<()> {
         let _guard = remove.then(|| self.claim()).transpose()?;
         if remove
@@ -297,6 +285,41 @@ pub fn log_files(dir: &Path) -> Result<Vec<PathBuf>> {
     files.sort_unstable_by(|a, b| b.cmp(a));
     Ok(files)
 }
+
+// A one-time or retired task can still have logs without any current settings.
+pub fn logs(id: &str, task: Option<&str>, run: Option<&str>, failed: bool) -> Result<Vec<Value>> {
+    let files = if let Some(name) = task {
+        log_files(&Store { id, name }.history(false)?)?
+    } else {
+        let mut files = Vec::new();
+        for dir in directories(&private(&[".th", "logs", "schedules", id], false)?)? {
+            if dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                files.extend(log_files(&dir)?);
+            }
+        }
+        files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        files
+    };
+    let mut rows = Vec::new();
+    for path in files {
+        if let Some(v) = read::<Value>(&path)?
+            && v["local_id"] == id
+            && let Some(name) = v["task"].as_str()
+            && task.map_or_else(|| super::validate_name(name).is_ok(), |t| name == t)
+            && run.is_none_or(|r| v["run_id"] == r)
+            && (!failed || matches!(v["outcome"].as_str(), Some("failed" | "timeout")))
+            && path.parent().and_then(Path::file_name) == Some(digest(&name)?.as_ref())
+        {
+            rows.push(v);
+        }
+    }
+    Ok(rows)
+}
+
 pub fn all(id: &str) -> Result<Vec<Settings>> {
     let dir = private(&[".th", "schedules", id], false)?;
     let mut result = vec![];

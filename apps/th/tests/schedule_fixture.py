@@ -102,12 +102,25 @@ def commands():
         assert "Usage:" in invoke(CLI, "schedule", name, "--help")
         schema = th("schema", "schedule", name)["operations"][0]
         assert schema["id"] == f"schedule.{name}" and schema["authority"] == "local", schema
+        if name in ("run", "enable"):
+            assert "TH_RUN_ID" in schema["child_environment"]
+            assert "TH_RUN_ID" in invoke(CLI, "schedule", name, "--help")
         needs = th("status", "--for", schema["id"], cwd=home)
         assert needs["blockers"][0]["code"] == "WORKSPACE_REQUIRED"
         ready = th("status", "--for", schema["id"])
         if name != "enable":
             assert ready["prerequisites_met"], ready
     assert job("list")["total_items"] == 0
+    logs = th("schema", "schedule.logs")["operations"][0]
+    assert {tuple(v["required"]) for v in logs["unattended_forms"]} == {("task",), ("failed",)}
+    assert "--failed" in invoke(CLI, "schedule", "logs", "--help")
+    assert "--skill" in invoke(CLI, "doctor", "--help")
+    job("logs", code=2, error="INVALID_ARGUMENT")
+    job("logs", "--run", "run", code=2, error="INVALID_ARGUMENT")
+    th("doctor", "--skill", "../audit", code=2, error="INVALID_SKILL")
+    th("doctor", "--repo", "example/repo", "--skill", "audit", code=2, error="ARGUMENT_CONFLICT")
+    assert job("logs", "--failed")["items"] == []
+    assert th("doctor", "--skill", "missing", cwd=home)["schedule"]["declaration"] == "no_workspace"
     for flags in [("--cron", "not cron"), ("--cron", CRON, "--timeout", "0"),
                   ("--cron", CRON, "--timeout", "86401")]:
         review("add", "test", *flags, "--", "true", code=2)
@@ -124,6 +137,7 @@ def personal():
 test "$PWD" = "$TH_WORKSPACE_ROOT"
 test -z "${GH_TOKEN-}"
 test "$TH_AUTO_UPDATE" = 0
+printf '%s' "$TH_RUN_ID" > "$HOME/child_id"
 test "$#" = 3
 test "$1" = --json
 test "$2" = 'two words'
@@ -174,6 +188,8 @@ echo '{"findings": 2, "detail": "private-schedule-fixture"}'
     path.chmod(0o600)
     assert not (home / "count").exists()
     result = review("run", "check", confirm=token)
+    assert (home / "child_id").read_text() == result["run_id"]
+    assert uuid.UUID(result["run_id"]).version == 4
     assert result["outcome"] == "findings" and result["exit_code"] == 0 and result["findings"] == 2
     assert result["duration_ms"] >= 0 and not result["cleanup_incomplete"]
     assert not path.exists()
@@ -183,6 +199,7 @@ echo '{"findings": 2, "detail": "private-schedule-fixture"}'
     assert row["last_run"]["run_id"] == result["run_id"] and not row["enabled"]
     logs = job("logs", "check", "--run", result["run_id"])
     assert logs["total_items"] == 1 and logs["items"][0]["findings"] == 2
+    assert job("logs", "check", "--failed")["total_items"] == 0
     assert review("run", "check")["review_id"] != token
     can_enable = th("status", "--for", "schedule.enable")["prerequisites_met"]
     if can_enable:
@@ -193,6 +210,7 @@ echo '{"findings": 2, "detail": "private-schedule-fixture"}'
         assert not (home / ".config/systemd").exists()
     stale = review("run", "check")["review_id"]
     direct = job("run", "check", "--apply")
+    assert (home / "child_id").read_text() == direct["run_id"] != result["run_id"]
     assert direct["confirmation"] is None and direct["outcome"] == "findings"
     assert (home / "count").read_text() == "xx"
     assert not job("status", "check")["enabled"]
@@ -217,6 +235,7 @@ def shared():
     package = root / ".agents/skills/audit"
     package.mkdir()
     (package / "SKILL.md").write_text("---\nname: audit\ndescription: Audit local files\n---\n")
+    assert th("doctor", "--skill", "audit")["schedule"]["declaration"] == "none"
     recipe = package / "schedules.yaml"
     recipe.write_text("""version: 1
 schedules:
@@ -237,6 +256,13 @@ schedules:
     assert found["total_items"] == 1 and found["items"][0]["task"] == task
     assert len(found["warnings"]) == 1 and "broken" in found["warnings"][0]["path"]
     assert not found["items"][0]["enabled"] and found["items"][0]["blockers"]
+    broken = th("doctor", "--skill", "broken")["schedule"]
+    assert broken["declaration"] == "invalid" and broken["error"]["data"]["field"] == "version"
+    audit = th("doctor", "--skill", "audit")
+    assert len(audit["skills"]) == 1 and audit["skills"][0]["source"] == str(package)
+    assert audit["skills"][0]["installation"] == "conflict"
+    assert audit["schedule"]["tasks"][0]["blockers"][0]["code"] == "SCHEDULE_INVALID_INPUT"
+    assert all(w.get("name") != "broken" for w in audit["warnings"])
     review("run", "broken/review", code=2, error="SCHEDULE_INVALID_RECIPE")
     review("run", task, code=2, error="SCHEDULE_INVALID_INPUT")
     entry = package / "check.sh"
@@ -246,10 +272,26 @@ schedules:
     entry.write_text("""set -eu
 test "$PWD" != "$TH_WORKSPACE_ROOT"
 test "$1" = "--audit"
+printf '%s' "$TH_RUN_ID" > "$TH_WORKSPACE_ROOT/child_id"
 cat helper >> "$TH_WORKSPACE_ROOT/observed"
 """)
     helper = package / "helper"
     helper.write_text("one")
+    state = snapshot()
+    report = th("doctor", "--skill", "audit")["schedule"]
+    assert report["declaration"] == "valid" and report["recipe"] == str(recipe)
+    assert report["available"] or report["error"]["code"] == "SCHEDULE_UNAVAILABLE"
+    row, = report["tasks"]
+    assert row["task"] == task and not row["enabled"] and not row["blockers"]
+    assert row["last_run"] is None and snapshot() == state
+    recipe.chmod(0)
+    try:
+        if not os.access(recipe, os.R_OK):
+            denied = th("doctor", "--skill", "audit")["schedule"]
+            assert denied["declaration"] == "invalid" and denied["error"]["data"]["field"] == "schedules.yaml"
+            assert denied["error"]["data"]["reason"] == "PERMISSION_DENIED"
+    finally:
+        recipe.chmod(0o600)
     token = review("run", task)["review_id"]
     helper.write_text("two")
     review("run", task, confirm=token, code=4, error="SCHEDULE_REVIEW_REQUIRED")
@@ -258,7 +300,11 @@ cat helper >> "$TH_WORKSPACE_ROOT/observed"
     review("run", task, confirm=token, code=4, error="SCHEDULE_REVIEW_REQUIRED")
     recipe.write_text(recipe.read_text().replace("--changed", "--audit"))
     assert not (root / "observed").exists()
-    assert apply("run", task)["outcome"] == "success"
+    run = apply("run", task)
+    assert run["outcome"] == "success" and run["findings"] is None
+    assert (root / "child_id").read_text() == run["run_id"]
+    latest = th("doctor", "--skill", "audit")["schedule"]["tasks"][0]["last_run"]
+    assert latest["run_id"] == run["run_id"] and latest["findings"] is None
     assert (root / "observed").read_text() == "two"
     assert job("show", task)["approval"] == "none"
     assert apply("remove", task)["removed"] and recipe.is_file()
@@ -299,10 +345,11 @@ def outcomes():
         ("signal", "kill -TERM $$", "SCHEDULE_RUN_FAILED", "failed"),
     ]:
         path = root / f"{name}.sh"
-        path.write_text(body + "\n")
+        path.write_text('printf "%s" "$TH_RUN_ID" > child_id\n' + body + "\n")
         apply("add", name, "--cron", CRON, "--timeout", "1", "--", "sh", path.name)
         token = review("run", name)["review_id"]
         result = review("run", name, confirm=token, code=1, error=error)
+        assert (root / "child_id").read_text() == result["run_id"]
         assert result["outcome"] == outcome and not result["cleanup_incomplete"]
         if name == "failure":
             assert result["exit_code"] == 7
@@ -314,6 +361,42 @@ def outcomes():
         assert job("status", name)["last_run"]["run_id"] == result["run_id"]
         assert job("logs", name)["total_items"] == 1
     assert not (root / "leaked").exists()
+
+
+def snapshot():
+    return {p: (p.lstat().st_mtime_ns, p.lstat().st_size) for p in home.rglob("*")}
+
+
+def failed_logs():
+    apply("remove", "failure")
+    # A retained pre-upgrade log can outlive both the task and its recipe.
+    logs = home / ".th/logs/schedules" / local_id
+    task = "retired/daily"
+    directory = logs / hashlib.sha256(json.dumps(task).encode()).hexdigest()
+    directory.mkdir(mode=0o700)
+    for n, outcome in enumerate(["failed", "findings", "skipped", "blocked", "unknown", "success"]):
+        record = dict(local_id=local_id, task=task, run_id=str(uuid.uuid4()), outcome=outcome)
+        file = directory / f"{1600000000000000+n}-{uuid.uuid4()}.json"
+        file.write_text(json.dumps(record))
+    for field in ("task", "local_id"):
+        forged = {**record, field: "other", "outcome": "failed", "summary": SECRET}
+        (directory / f"1600000000000010-{uuid.uuid4()}.json").write_text(json.dumps(forged))
+    state = snapshot()
+    runs = job("logs", "--failed")
+    assert [r["task"] for r in runs["items"]] == ["signal", "failure", "timeout", "example", task]
+    assert {r["outcome"] for r in runs["items"]} == {"failed", "timeout"}
+    first = job("logs", "--failed", "--limit", "2")
+    rest = job("logs", "--failed", "--cursor", first["next_cursor"])
+    assert first["items"] + rest["items"] == runs["items"] and rest["next_cursor"] is None
+    job("logs", task, "--failed", "--cursor", first["next_cursor"], code=2, error="CURSOR_EXPIRED")
+    for run in runs["items"]:
+        args = ["--failed", "--run", run["run_id"]]
+        assert job("logs", *args)["items"] == [run]
+        assert job("logs", run["task"], *args)["items"] == [run]
+    assert snapshot() == state
+    for f in directory.iterdir():
+        f.unlink()
+    directory.rmdir()
 
 
 def wait_for(path):
@@ -527,7 +610,8 @@ with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp).resolve()
     root = home / "workspace with spaces"
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(home), "TMPDIR": str(home),
-           "GIT_CONFIG_NOSYSTEM": "1", "GH_TOKEN": SECRET, "LANG": "C", "TH_AUTO_UPDATE": "0"}
+           "GIT_CONFIG_NOSYSTEM": "1", "GH_TOKEN": SECRET, "LANG": "C", "TH_AUTO_UPDATE": "0",
+           "TH_RUN_ID": "ignore-inherited-id"}
     (home / ".gitconfig").write_text("[user]\n\tname = Test\n\temail = test@example.invalid\n")
     local_id = th("init", root, cwd=home)["local_id"]
     commands()
@@ -537,6 +621,7 @@ with tempfile.TemporaryDirectory() as tmp:
     outcomes()
     interrupt(crash=False)
     interrupt(crash=True)
+    failed_logs()
     existing_grant()
     findings_reports()
     log_retention()

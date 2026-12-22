@@ -53,6 +53,14 @@ fn invalid(field: &str) -> Error {
     .data(json!({"field":field}))
 }
 
+fn read_error(field: &str, kind: io::ErrorKind) -> Error {
+    let mut error = invalid(field);
+    if kind == io::ErrorKind::PermissionDenied {
+        error.data["reason"] = json!("PERMISSION_DENIED");
+    }
+    error
+}
+
 fn inline_secret(arg: &str) -> bool {
     let lower = arg.to_ascii_lowercase();
     lower.split(['?', '&', '#']).any(secret_option)
@@ -120,7 +128,7 @@ fn read_text(file: File, field: &str) -> Result<String> {
     let mut text = String::new();
     file.take(1024 * 1024 + 1)
         .read_to_string(&mut text)
-        .map_err(|_| invalid(field))?;
+        .map_err(|e| read_error(field, e.kind()))?;
     if text.len() > 1024 * 1024 {
         return Err(invalid(field));
     }
@@ -131,9 +139,10 @@ fn read_recipe(dir: &File, skill: &str) -> Result<Vec<Task>> {
     let recipe = match inputs::open(dir, Path::new(RECIPE)) {
         Ok(file) => read_text(file, RECIPE)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err(invalid(RECIPE)),
+        Err(e) => return Err(read_error(RECIPE, e.kind())),
     };
-    let header = inputs::open(dir, Path::new("SKILL.md")).map_err(|_| invalid("SKILL.md"))?;
+    let header =
+        inputs::open(dir, Path::new("SKILL.md")).map_err(|e| read_error("SKILL.md", e.kind()))?;
     if !valid_name(skill)
         || valid_metadata(&read_text(header, "SKILL.md")?).is_none_or(|(n, _)| n != skill)
     {
@@ -176,6 +185,15 @@ fn read_recipe(dir: &File, skill: &str) -> Result<Vec<Task>> {
     Ok(schedules)
 }
 
+pub(super) fn package(root: &Path, skill: &str) -> Result<Vec<Task>> {
+    let path = Path::new(SKILLS).join(skill);
+    match inputs::open(&File::open(root)?, &path) {
+        Ok(dir) => read_recipe(&dir, skill),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(read_error("directory", e.kind())),
+    }
+}
+
 pub fn discover(root: &Path) -> Result<(Vec<Task>, Vec<Value>)> {
     let mut tasks = Vec::new();
     let mut warnings = Vec::new();
@@ -194,7 +212,7 @@ pub fn discover(root: &Path) -> Result<(Vec<Task>, Vec<Value>)> {
             continue;
         }
         let result = inputs::open(&dir, Path::new(&name))
-            .map_err(|_| invalid("directory"))
+            .map_err(|e| read_error("directory", e.kind()))
             .and_then(|d| read_recipe(&d, &name));
         match result {
             Ok(package) => tasks.extend(package),
@@ -215,6 +233,7 @@ pub fn execute(
     root: &Path,
     task: &Task,
     reviewed: &Value,
+    run_id: &str,
     guard: Option<(File, &super::Store<'_>)>,
 ) -> Result<Value> {
     validate(task)?;
@@ -232,5 +251,5 @@ pub fn execute(
             "Execution inputs changed. Review the new plan.",
         ));
     }
-    process::run(root, task, &plan, stage.path(), guard)
+    process::run(root, task, &plan, stage.path(), run_id, guard)
 }

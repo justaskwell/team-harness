@@ -100,10 +100,11 @@ Compare actual timers with approved tasks and inspect results.
 
 ### th schedule logs
 
-Inspect recent run summaries.
+Inspect recent run summaries, newest first.
 
-- `<task>` — Personal name or exact skill/task
+- `<task>` — Personal name or skill/task. Required unless --failed is set
 - `--run` — Filter by one run ID
+- `--failed` — Only failed or timed-out runs. Omit the task to search this workspace
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page
 
@@ -122,6 +123,7 @@ Check and activate a managed client release.
 Inspect agent entry points, Git and local setup.
 
 - `--repo` — Check access to a registered GitHub project
+- `--skill` — Inspect local Skill sources, task declarations and scheduler readiness without running tasks
 
 ### th init
 

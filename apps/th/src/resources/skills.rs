@@ -218,6 +218,29 @@ fn resources(root: &Path, dir: &Path, all: &mut Vec<PathBuf>) -> Result<()> {
 pub fn inspect(op: &str, m: &ArgMatches, w: Option<&Workspace>) -> Result<Value> {
     let (mut rows, instructions, warnings) = sources(w)?;
     match op {
+        "doctor" if m.contains_id("skill") => {
+            let name = m.get_one::<String>("skill").unwrap();
+            if !links::valid_name(name) {
+                return Err(Error::input("INVALID_SKILL", "Use an exact Skill name"));
+            }
+            rows.retain(|r| r["name"] == name.as_str());
+            for row in &mut rows {
+                row.as_object_mut().unwrap().remove("description");
+            }
+            let mut warnings = warnings;
+            warnings.retain(|v| {
+                v["name"] == name.as_str()
+                    || v["code"] == "UNREADABLE_DIRECTORY"
+                    || v["path"].as_str().and_then(|p| Path::new(p).file_name())
+                        == Some(name.as_ref())
+            });
+            if rows.is_empty() {
+                warnings.push(json!({"code":"SKILL_NOT_FOUND","name":name}));
+            }
+            Ok(
+                json!({"name":name,"workspace":w.map(|ws| &ws.root),"skills":rows,"warnings":warnings}),
+            )
+        }
         "doctor" => {
             let tools = workspace::home()?.join(".th");
             let summary = json!({

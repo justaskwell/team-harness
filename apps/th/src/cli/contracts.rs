@@ -10,6 +10,9 @@ const SNAPSHOT: &str = "message:string author:object? team:string connection_id:
 const RECEIPT: &str = "preview_id:string request_id:string status:string base:string commit:string? tree:string? reason:string? alignment?:object alignment_pending?:boolean";
 const MEMBER: &str =
     "operation_id:string workspace_id:string target:string role:string? verified:boolean";
+const DOCTOR: &str = "cli_version:string executable:string managed:boolean git:string? guidance:object agent_entries:array instructions:array workspace:string? mode:string? connections:integer official_skill:array skill_summary:object skills:array warnings:array storage:object schedules:array repository?:object";
+const SKILL_DIAGNOSTICS: &str =
+    "name:string workspace:string? skills:array warnings:array schedule:object";
 const TASK: &str = "task:string source:string local_id:string enabled:boolean timer_state:string backend:string next_run_at:string? catch_up:string overrides?:object recommended_cron?:string recommended_timeout?:integer description?:string cron?:string timeout?:integer inputs?:object active_run?:object last_run:object? active_run_id:string? approval:string blockers:array";
 const PLAN: &str = "operation:string local_id:string task:string source:string backend:string blockers:array workspace:string user_id:integer plan:object timer_state?:string next_run_at?:string";
 const RUN: &str = "local_id:string task:string run_id:string started_at:string scheduled_at:string? trigger:string outcome:string revision:string digest:string confirmation:string? process_group?:integer? finished_at:string duration_ms:integer exit_code:integer? signal:integer? findings:integer? summary?:string cleanup_incomplete:boolean log_warning?:string";
@@ -55,9 +58,10 @@ pub(super) fn output_schema(id: &str) -> Value {
         "member.invite" => one(
             "operation_id:string workspace_id:string invitation_id:string role:string expires_at:string",
         ),
-        "doctor" => one(
-            "cli_version:string executable:string managed:boolean git:string? guidance:object agent_entries:array instructions:array workspace:string? mode:string? connections:integer official_skill:array skill_summary:object skills:array warnings:array storage:object schedules:array repository?:object",
-        ),
+        "doctor" => vec![
+            variant("result", &[DOCTOR]),
+            variant("skill", &[SKILL_DIAGNOSTICS]),
+        ],
         "update" => one(
             "previous_version:string available_version:string active_version:string updated:boolean skill:string skill_updated:boolean pending:boolean guidance:object warnings:array",
         ),

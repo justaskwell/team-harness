@@ -72,6 +72,7 @@ Use `git status`, `th diff` and `th diff --incoming` to locate overlapping edits
 
 ## Local tasks
 
+- Use `th schedule logs --failed` to find failures and timeouts across this checkout. For a Skill task such as `catalog-review/check`, use `th doctor --skill catalog-review` to verify the source, recipe and task inputs. See [run records and diagnostic fields](schedules.md#read-a-check-result).
 - Check `th schedule status <task>` and `th schedule logs <task>`. If the inputs changed, check the package and command. To authorize them again, use the displayed `th schedule enable` command. A missing shared package can still have a local timer. Use `schedule disable` to revoke it.
 - If the timer is missing or drifted, verify your macOS user session or Linux user manager, then review enablement again. If removal was incomplete, preserve unfamiliar timer files. Check the reported conflict before retrying disablement. Run `th doctor` to inspect outstanding issues.
 - If a task is busy, let it finish. For an unknown result, check the original run ID, child processes and external effects. A repeated confirmation cannot establish that the original command had no effects. After reconciling an abandoned run, review `schedule remove` to retire it. Recreate a personal definition if needed.

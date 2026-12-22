@@ -151,12 +151,14 @@ pub(super) fn run(
     task: &Task,
     plan: &Value,
     stage: &Path,
+    run_id: &str,
     guard: Option<(File, &super::super::Store<'_>)>,
 ) -> Result<Value> {
     let start = Instant::now();
     #[cfg(target_os = "linux")]
     let _ = rustix::process::set_child_subreaper(Some(Pid::INIT));
     let mut child = prepare(root, task, plan, stage, guard.is_some())?
+        .env("TH_RUN_ID", run_id)
         .spawn()
         .map_err(|_| {
             Error::new(

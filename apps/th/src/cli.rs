@@ -187,7 +187,7 @@ fn schedule() -> Command {
             .arg(confirm())
             .arg(subject(name()))
             .before_help(format!("Try th schedule {verb} health with an existing task. See th schedule list for names."))
-            .after_help("Confirm in the terminal or pass --apply for an authorized action. To decide later, use --review and then --confirm <review-id>.")
+            .after_help("Confirm in the terminal or pass --apply for an authorized action. To decide later, use --review and then --confirm <review-id>.\nEach start passes the run ID to the child as TH_RUN_ID.")
     };
     let direct = |c: Command| c.arg(dry());
     command("schedule", "Run a task once or set a local schedule")
@@ -203,7 +203,11 @@ fn schedule() -> Command {
             direct(command("remove","Retire local settings while keeping Skill files").arg(name())),
             reviewed(command("run","Run once without changing the schedule")),
             paged(command("status","Compare actual timers with approved tasks and inspect results").arg(name().required(false))),
-            paged(command("logs","Inspect recent run summaries").arg(name()).arg(opt("run","Filter by one run ID"))),
+            paged(command("logs","Inspect recent run summaries, newest first")
+                .arg(arg("task", "Personal name or skill/task. Required unless --failed is set")
+                    .required(false).required_unless_present("failed"))
+                .arg(opt("run","Filter by one run ID"))
+                .arg(flag("failed", "Only failed or timed-out runs. Omit the task to search this workspace"))),
         ])
         .after_help("Example: th schedule add health --cron '0 9 * * *' -- th doctor --json\nAdding a task leaves it disabled. Check th schedule status for timing, last results and any steps needed to resume.")
 }
@@ -328,7 +332,9 @@ pub fn cli() -> Command {
         ))
         .arg(paths());
     let check = command("doctor", "Inspect agent entry points, Git and local setup")
-        .arg(opt("repo", "Check access to a registered GitHub project"));
+        .arg(opt("repo", "Check access to a registered GitHub project"))
+        .arg(opt("skill", "Inspect local Skill sources, task declarations and scheduler readiness without running tasks")
+            .conflicts_with("repo"));
     let main = Command::new("th")
         .version(VERSION)
         .about(env!("CARGO_PKG_DESCRIPTION"))
@@ -490,9 +496,19 @@ fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
     }
     if id.starts_with("schedule.") {
         v["workspace_required"] = json!(true);
-        if id == "schedule.add" {
+        if matches!(id, "schedule.run" | "schedule.enable") {
+            v["child_environment"] = json!({
+                "TH_RUN_ID":"The run_id recorded before this start",
+                "TH_WORKSPACE_ROOT":"Absolute path of the registered checkout"
+            });
+        } else if id == "schedule.add" {
             v["separator"] =
                 json!("Place all options before --, followed by the program and its arguments");
+        } else if id == "schedule.logs" {
+            v["unattended_forms"] = json!([
+                {"required":["task"],"effect":"inspect"},
+                {"required":["failed"],"effect":"inspect"}
+            ]);
         }
     }
 }
@@ -544,12 +560,14 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 "review_id and plan for reviewed actions, applied task state, or run_id, outcome and child exit_code",
             "schedule.show" =>
                 "launch inputs, approval, timer_state, next_run_at, last_run and blockers",
+            "schedule.logs" =>
+                "items with task, run_id, outcome and available report fields, total_items and next_cursor. --failed includes failed and timeout only.",
             "skill.install" | "skill.uninstall" =>
                 "dry_run, changed and items with name, source, target, action and any current_source or comparison",
             "skill.list" | "skill.search" =>
                 "items with source, entries, target, installed, installation, workspace_source, workspace_link and conflict, plus warnings, total_items and next_cursor",
             "doctor" =>
-                "workspace, instructions, official_skill, skill_summary, skills, warnings and local tool status",
+                "workspace, instructions, official_skill, skill_summary, skills, warnings and local tool status. With --skill, name, workspace, matching skills, warnings and schedule details.",
             "publish" =>
                 "selected changes, a saved review, an unchanged result or a publication receipt. Check th status after interruption.",
             "status" => "versions, changes, preview, receipt or operation blockers",

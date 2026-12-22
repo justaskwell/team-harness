@@ -53,6 +53,10 @@ fn execute(m: &ArgMatches) -> Result<Value> {
     let found = workspace::find(explicit)?;
     if op == "doctor" {
         let mut data = resources::inspect(op, m, found.as_ref())?;
+        if let Some(name) = m.get_one::<String>("skill") {
+            data["schedule"] = schedule::skill_diagnostics(found.as_ref(), name);
+            return Ok(data);
+        }
         data["storage"] = workspace::diagnostics()?;
         data["schedules"] = schedule::diagnostics(found.as_ref())?;
         return Ok(data);

@@ -242,9 +242,11 @@ pub fn startup(args: &[OsString]) -> bool {
     }
     if let Some(root) = root()
         && root.join("pending").is_symlink()
-        && !crate::cli::cli()
-            .try_get_matches_from(args)
-            .is_ok_and(|m| m.subcommand_name() == Some("update"))
+        && !crate::cli::cli().try_get_matches_from(args).is_ok_and(|m| {
+            let (op, args) = crate::cli::leaf(&m);
+            matches!(op.as_str(), "update" | "schedule.logs")
+                || op == "doctor" && args.contains_id("skill")
+        })
     {
         activate_pending(&root, args);
     }

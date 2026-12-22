@@ -228,12 +228,8 @@ fn inspect(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
         validate_name(n)?;
     }
     if op == "schedule.logs" {
-        let name = name.unwrap();
-        let mut rows = Store { id, name }.logs()?;
-        if let Some(run) = m.get_one::<String>("run") {
-            rows.retain(|v| v["run_id"] == *run);
-        }
-        return page(m, rows);
+        let run = m.get_one::<String>("run").map(String::as_str);
+        return page(m, store::logs(id, name, run, m.get_flag("failed"))?);
     }
     let filter = m.try_get_one::<String>("source").ok().flatten();
     let (tasks, warnings) = engine::discover(&w.root)?;
@@ -586,6 +582,56 @@ fn outcome(store: &Store, state: &Settings, op: &str) -> Result<Value> {
 pub use engine::launch;
 pub use native::timing;
 pub use runs::worker;
+
+/// Only a package in the selected checkout can provide scheduled tasks.
+pub fn skill_diagnostics(w: Option<&Workspace>, name: &str) -> Value {
+    let mut report = json!({"backend":native::backend(),"tasks":[],"declaration":"no_workspace"});
+    let Some(w) = w else { return report };
+    report["recipe"] = json!(
+        w.root
+            .join(".agents/skills")
+            .join(name)
+            .join("schedules.yaml")
+    );
+    let tasks = match engine::package(&w.root, name) {
+        Ok(tasks) => tasks,
+        Err(e) => {
+            report["declaration"] = json!("invalid");
+            report["error"] = json!({"code":e.code,"data":e.data});
+            return report;
+        }
+    };
+    if tasks.is_empty() {
+        report["declaration"] = json!("none");
+        return report;
+    }
+    report["declaration"] = json!("valid");
+    let available = native::available();
+    report["available"] = json!(available.is_ok());
+    if let Err(e) = available {
+        report["error"] = json!({"code":e.code,"message":e.message});
+    }
+    let mut rows = Vec::new();
+    for task in tasks {
+        let key = task.name.clone();
+        let store = Store {
+            id: &w.binding.local_id,
+            name: &key,
+        };
+        let row = store
+            .settings()
+            .and_then(|s| details(w, &store, Some(task), &s, false));
+        match row {
+            Ok(mut v) => {
+                v.as_object_mut().unwrap().remove("description");
+                rows.push(v);
+            }
+            Err(e) => rows.push(json!({"task":key,"blockers":[{"code":e.code}]})),
+        }
+    }
+    report["tasks"] = json!(rows);
+    report
+}
 
 pub fn diagnostics(w: Option<&Workspace>) -> Result<Value> {
     let dir = workspace::home()?.join(".th/schedules");

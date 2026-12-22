@@ -465,6 +465,8 @@ exit 4
     candidate.chmod(0o600)
     assert run(installed, "--version").strip() == version
     candidate.chmod(0o700)
+    assert json.loads(run(installed, "doctor", "--skill", "th", "--json"))["data"]["name"] == "th"
+    assert json.loads(run(installed, "schedule", "logs", "--failed", "--json", code=2))["code"] == "WORKSPACE_REQUIRED"
     assert (home / ".th/current").resolve() == current
     assert run(installed, "doctor").strip() == "activated doctor"
     assert "9.0.0" in str(skill.resolve())

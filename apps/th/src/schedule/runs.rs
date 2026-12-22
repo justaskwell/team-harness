@@ -53,12 +53,13 @@ pub(super) fn start(
         }
         claims.occurrence = Some(due.into());
     }
-    let mut record = json!({"local_id":store.id,"task":task.name,"run_id":uuid::Uuid::new_v4().to_string(),
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let mut record = json!({"local_id":store.id,"task":task.name,"run_id":run_id,
         "started_at":stamp(),"scheduled_at":occurrence,"trigger":if occurrence.is_some(){"timer"}else{"manual"},
         "outcome":"running","revision":store.settings()?.revision,"digest":inputs["digest"],"confirmation":token});
     claims.active = Some(record.clone());
     store.save_runs(&claims)?;
-    let launched = engine::execute(&w.root, task, inputs, Some((guard, store)));
+    let launched = engine::execute(&w.root, task, inputs, &run_id, Some((guard, store)));
     if let Some(active) = store.runs()?.active {
         record["process_group"] = active["process_group"].clone();
     }

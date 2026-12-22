@@ -31,6 +31,7 @@ Use `th --help` for everyday tasks. The installed client describes available com
 - When the installed command offers `--apply`, use it for authorized publication, one-time execution or recurring enablement. Each is a separate decision. Publication selects whole files. Account for all changes in the selected versions. A successful unchanged result sends nothing.
 - Use `--dry-run` where available to inspect without saving. When exact review is requested or required by the client, save with `--review --json` and show scope, identity and effects. After approval, use the returned `confirm_command`. A changed plan needs new consent. Never bypass a failed confirmation.
 - After `th sync --json`, check `schedules` when present. Report paused or blocked tasks. Renew only with permission for the changed recurring work.
+- When available, use `th doctor --skill <name> --json` to inspect local sources and declared tasks. Use `th schedule logs --failed --json` for failures and timeouts. Check the full task history for findings or an unknown outcome and correlate the exact `run_id` before retrying.
 - `--json` suppresses prompts and grants no authority. After an interrupted publication, run `th status` in the original workspace to check the outcome before retrying.
 
 ## Get detailed guidance offline
