@@ -6,9 +6,9 @@ Start with the [operator walkthrough](../../docs/team-setup.md) to establish the
 
 ## Publication validation
 
-Before rolling out stricter validation, check the complete official tree read-only at the current head using the candidate [resource rules](../../crates/th-resources/src/lib.rs). Recheck after any head or rule change. Resolve invalid resources separately before deployment. The service reserves the `Team-Harness-` prefix and `Team-Account` in submitted messages, including mixed case and indented lines.
+Before rolling out stricter validation, check the complete official tree read-only at the current head using the candidate [resource rules](../../crates/th-resources/src/lib.rs). Recheck after any head or rule change. Resolve invalid resources separately before deployment. The service reserves the `Team-Harness-` prefix, `Team-Account` and `Team-Account-ID` in submitted messages, including mixed case and indented lines.
 
-New clients freeze their local Git name and email as the commit author. The service writes the verified team account in the `Team-Account` trailer and records Team Harness as the committer. Receipt lookup uses the frozen author. Older requests retain their original author and trailer format.
+Clients freeze their local Git name and email as the commit author and obtain the team display name from their authenticated account profile. The service writes that display name in `Team-Account`, derives `Team-Account-ID` from the authenticated session, and records Team Harness as the committer. Receipt lookup uses the original author and display name. Older requests retain their original author and trailer format.
 
 The CLI and service reject paths over 4096 bytes, components over 255 bytes and paths deeper than 128 components. They check case and NFC collisions, complete Skill packages, matching metadata and canonical catalog entries. Each repository name component must start without a dot or dash and must not end in `.git`.
 

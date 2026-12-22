@@ -36,6 +36,7 @@ class Profile:
         self.env = dict(os.environ, HOME=str(self.home), CODEX_HOME=str(self.home / ".codex"),
                         GIT_CONFIG_GLOBAL=os.devnull,
                         TH_TEST_CELL_API=url, TH_AUTO_UPDATE="0",
+                        TH_TEST_DISPLAY_NAME=f"{name.title()} Team",
                         TH_TEST_SESSION="binding."+name)
         self.th("init", str(self.root), "--team", "team")
 
@@ -475,6 +476,7 @@ def flows(base, server, fixture):
     a.git("config", "user.name", "Updated Alex")
     fixture.lose_response = True
     pending = a.confirm(staged,exit_code=5)
+    a.env["TH_TEST_DISPLAY_NAME"] = "Alex Renamed"
     readiness = a.th("status","--for","publish")
     assert not readiness["prerequisites_met"]
     assert readiness["prerequisites_met"] is False
@@ -497,7 +499,9 @@ def flows(base, server, fixture):
     assert recovered["status"] == "confirmed"
     commit = recovered["commit"]
     assert fixture.git("show", "-s", "--format=%an <%ae>", commit) == "Alex Git <alex@example.invalid>"
-    assert fixture.git("show", "-s", "--format=%(trailers:key=Team-Account,valueonly)", commit) == "alex"
+    assert fixture.git("show", "-s", "--format=%(trailers:key=Team-Account,valueonly)", commit) == "Alex Team"
+    assert fixture.git("show", "-s", "--format=%(trailers:key=Team-Account-ID,valueonly)", commit) == "alex"
+    a.env["TH_TEST_DISPLAY_NAME"] = "Alex Team"
     combined = a.th("status", "--for", "publish")
     assert combined["prerequisites_met"] is False
     assert combined["next_action"] == "sync"
@@ -578,7 +582,8 @@ def flows(base, server, fixture):
     assert a.git("rev-list","--count","refs/team/base..HEAD") == "1"
     assert a.git("rev-parse","HEAD^") == clash["target"]
     assert a.git("log", "-1", "--format=%an <%ae>%n%B") == (
-        "Sync Author <sync@example.invalid>\nPersonal changes\n\nTeam-Account: alex"
+        "Sync Author <sync@example.invalid>\nPersonal changes\n\n"
+        "Team-Account: Alex Team\nTeam-Account-ID: alex"
     )
     assert (a.root/"AGENTS.md").read_text() == "Reviewed resolution\n"
     assert private.read_text() == "Private\n"

@@ -51,11 +51,36 @@ fn pending(id: &str, op: &str) -> Error {
 // One command may fetch several packs and query an earlier receipt. Verify the
 // destination before the first authenticated request. The service independently
 // checks the current session and role on every request, including after revocation.
-pub fn session(connection: &Value) -> Result<String> {
+pub fn session(connection: &Value) -> Result<(String, Option<String>)> {
     if Target::pinned(connection)?.local {
-        return credentials::read(connection);
+        return Ok((credentials::read(connection)?, None));
     }
-    Ok(Account::load(connection)?.token)
+    let account = Account::load(connection)?;
+    Ok((account.token, account.display_name))
+}
+
+#[cfg(debug_assertions)]
+pub fn fixture_display_name(connection: &Value, token: &str) -> Option<String> {
+    if !Target::pinned(connection).ok()?.local {
+        return None;
+    }
+    if let Ok(name) = std::env::var("TH_TEST_DISPLAY_NAME") {
+        return th_resources::valid_team_account_name(&name).then_some(name);
+    }
+    let api = Api::verify(connection).ok()?;
+    account_display_name(connection, &api.profile(token).ok()?).ok()?
+}
+
+fn account_display_name(connection: &Value, profile: &Value) -> Result<Option<String>> {
+    let account = &profile["account"];
+    if connection["account_id"] != field(account, "id")? {
+        return Err(invalid());
+    }
+    Ok(account["display_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| th_resources::valid_team_account_name(name))
+        .map(str::to_owned))
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -68,20 +93,20 @@ struct Account {
     api: Api,
     token: String,
     workspace: Membership,
+    display_name: Option<String>,
 }
 
 impl Account {
     fn load(c: &Value) -> Result<Self> {
         let token = credentials::read(c)?;
         let api = Api::verify(c)?;
-        if c["account_id"] != api.account(&token)? {
-            return Err(invalid());
-        }
+        let display_name = account_display_name(c, &api.profile(&token)?)?;
         let workspace = serde_json::from_value(api.membership(&token)?)?;
         Ok(Self {
             api,
             token,
             workspace,
+            display_name,
         })
     }
 }

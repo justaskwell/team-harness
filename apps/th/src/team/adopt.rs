@@ -172,11 +172,11 @@ impl Team<'_> {
     }
     fn commit(&self, tree: &str, parent: &str) -> Result<String> {
         let author = crate::runtime::git_author(self.root)?;
-        // Adoption uses the account pinned by the authenticated team operation.
-        let message = format!(
-            "Personal changes\n\nTeam-Account: {}",
-            self.connection.account_id
+        let account = th_resources::team_account_trailers(
+            self.team_account_name()?,
+            &self.connection.account_id,
         );
+        let message = format!("Personal changes\n\n{account}");
         let mut cmd = self.command(&[
             "commit-tree",
             oid(tree)?,

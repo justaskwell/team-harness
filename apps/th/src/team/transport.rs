@@ -37,6 +37,7 @@ fn failed() -> Error {
 pub(super) struct Session {
     token: String,
     client: Client,
+    display_name: std::cell::OnceCell<String>,
 }
 impl Team<'_> {
     // One command, one immutable connection. A changed account creates a
@@ -45,14 +46,32 @@ impl Team<'_> {
         if let Some(session) = self.session.get() {
             return Ok(session);
         }
-        let token = crate::identity::session(&self.connection.record)?;
+        let (token, display_name) = crate::identity::session(&self.connection.record)?;
         let client = Client::builder()
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(45))
             .build()
             .map_err(|_| failed())?;
-        Ok(self.session.get_or_init(|| Session { token, client }))
+        Ok(self.session.get_or_init(|| Session {
+            token,
+            client,
+            display_name: display_name
+                .map_or_else(std::cell::OnceCell::new, std::cell::OnceCell::from),
+        }))
+    }
+
+    pub(super) fn team_account_name(&self) -> Result<&str> {
+        let session = self.session()?;
+        Ok(session.display_name.get_or_init(|| {
+            #[cfg(debug_assertions)]
+            if let Some(name) =
+                crate::identity::fixture_display_name(&self.connection.record, &session.token)
+            {
+                return name;
+            }
+            "Unnamed team member".into()
+        }))
     }
 
     fn url(&self, path: &str) -> Result<String> {
@@ -71,7 +90,7 @@ impl Team<'_> {
         Ok(format!("{}/v1/{path}", url.trim_end_matches('/')))
     }
     pub(super) fn api(&self, path: &str, body: Option<&Value>) -> Result<(u16, Value)> {
-        let Session { token, client } = self.session()?;
+        let Session { token, client, .. } = self.session()?;
         let url = self.url(path)?;
         let req = if let Some(v) = body {
             client.post(url).json(v)

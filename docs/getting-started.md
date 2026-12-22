@@ -154,7 +154,7 @@ th status
 
 Team `th status` and `th diff` report changes within the shared resource paths (`scope` is `shared_paths`). Use `git status` to check other local files as well. The client uses the adopted team commit as the base. It folds any remaining committed personal changes into one local commit and preserves the staging and working layers separately when they can be reconciled. Inspect conflicts before trying again. An incomplete Git transfer cannot advance the adopted version.
 
-The local commit created during team alignment uses your configured Git author and records the active team account in its `Team-Account` message trailer.
+The local commit created during team alignment uses your configured Git author. Its `Team-Account` message trailer records the active team member's display name, and `Team-Account-ID` records the account ID.
 
 ## Share a tested change
 
@@ -166,7 +166,7 @@ Older workspaces may ignore `/docs/`. Check a missing file with `git check-ignor
 
 For one file, try `th publish repositories.yaml`. Check the team, Git author, selected changes and what stays local. Confirm with `y`, press `e` to edit the message or press Enter to cancel. If nothing changed, the command says so and exits successfully.
 
-Configure `user.name` and `user.email` in Git before publishing. The review records the author from this checkout and the service writes it to the published commit. The service also records the authenticated team account in a `Team-Account` trailer.
+Configure `user.name` and `user.email` in Git before publishing. The review records the author from this checkout and the service writes it to the published commit. The commit message includes the member's display name in `Team-Account` and the authenticated account ID in `Team-Account-ID`.
 
 On builds offering `--apply`, an authorized job can publish directly with `th publish repositories.yaml --apply --json`. A successful unchanged result includes `"changed": false` and creates no commit. The file is shared in full, including any other edits in it. Use `th publish repositories.yaml --dry-run` to see the change without saving a review.
 

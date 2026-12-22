@@ -9,7 +9,10 @@ use history::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use th_resources::{GitAuthor, valid_legacy_message, valid_message};
+use th_resources::{
+    GitAuthor, team_account_trailers, valid_author_message, valid_legacy_message, valid_message,
+    valid_team_account_name,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +22,7 @@ struct Publication {
     expected_tree: String,
     message: String,
     author: Option<GitAuthor>,
+    team_account_name: Option<String>,
     continuation: Option<String>,
     files: Option<Vec<tree::Change>>,
     scope: Option<Vec<String>>,
@@ -46,10 +50,10 @@ enum Evidence {
 
 impl Publication {
     fn validate(&self, read_only: bool) -> Result<()> {
-        let check_message = if read_only && self.author.is_none() {
-            valid_legacy_message
-        } else {
-            valid_message
+        let check_message = match (read_only, &self.team_account_name, &self.author) {
+            (true, None, None) => valid_legacy_message,
+            (true, None, Some(_)) => valid_author_message,
+            _ => valid_message,
         };
         if self.request_id.is_empty()
             || self.request_id.len() > 128
@@ -61,6 +65,10 @@ impl Publication {
             || !oid(&self.expected_tree)
             || !check_message(&self.message)
             || self.author.as_ref().is_some_and(|author| !author.valid())
+            || self
+                .team_account_name
+                .as_ref()
+                .is_some_and(|name| self.author.is_none() || !valid_team_account_name(name))
         {
             return Err(INPUT);
         }
@@ -68,13 +76,13 @@ impl Publication {
     }
 
     fn text(&self, member: &str) -> String {
-        let account = if self.author.is_some() {
-            "Team-Account"
-        } else {
-            "Team-Harness-Actor"
+        let account = match (&self.team_account_name, &self.author) {
+            (Some(name), _) => team_account_trailers(name, member),
+            (None, Some(_)) => format!("Team-Account: {member}"),
+            (None, None) => format!("Team-Harness-Actor: {member}"),
         };
         format!(
-            "{}\n\nTeam-Harness-Request: {}\n{account}: {member}",
+            "{}\n\nTeam-Harness-Request: {}\n{account}",
             self.message, self.request_id
         )
     }
@@ -120,7 +128,7 @@ impl Publication {
     }
 
     async fn inspect<T: Transport>(&self, repo: &Repository<T>) -> Result<Evidence> {
-        let purpose = if let Some(author) = &self.author {
+        let mut purpose = if let Some(author) = &self.author {
             format!(
                 "receipt-author:{}",
                 json!([
@@ -138,6 +146,10 @@ impl Publication {
                 self.request_id, self.base, self.expected_tree, self.message
             )
         };
+        if let Some(name) = &self.team_account_name {
+            purpose.push(':');
+            purpose.push_str(&json!(name).to_string());
+        }
         let page = match repo.page(&purpose, self.continuation.as_deref(), 16).await {
             Ok(page) => page,
             Err(CHAIN) => {

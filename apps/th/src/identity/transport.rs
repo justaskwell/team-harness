@@ -343,11 +343,6 @@ impl Api {
         }
     }
 
-    pub fn account(&self, token: &str) -> Result<String> {
-        let data = self.profile(token)?;
-        Ok(field(&data["account"], "id")?.to_owned())
-    }
-
     pub fn profile(&self, token: &str) -> Result<Value> {
         let data = self.call("account", &json!({}), Some(token))?;
         let account = field(&data["account"], "id")?;

@@ -551,10 +551,13 @@
           },
           "message": {
             "type": "string",
-            "description": "Original reviewed message, normalized, 1 to 8192 UTF-8 bytes. Team-Harness-* trailers are reserved. Team-Account is also reserved when the original request includes an author."
+            "description": "Original reviewed message, normalized, 1 to 8192 UTF-8 bytes. Use the trailer reservations of the original request."
           },
           "author": {
             "$ref": "#/components/schemas/PublishAuthor"
+          },
+          "team_account_name": {
+            "$ref": "#/components/schemas/TeamAccountName"
           },
           "continuation": {
             "type": [
@@ -588,10 +591,13 @@
           },
           "message": {
             "type": "string",
-            "description": "Reviewed message, normalized, 1 to 8192 UTF-8 bytes. Team-Harness-* and Team-Account trailers are reserved."
+            "description": "Reviewed message, normalized, 1 to 8192 UTF-8 bytes. Team-Harness-*, Team-Account and Team-Account-ID trailers are reserved."
           },
           "author": {
             "$ref": "#/components/schemas/PublishAuthor"
+          },
+          "team_account_name": {
+            "$ref": "#/components/schemas/TeamAccountName"
           },
           "scope": {
             "type": "array",
@@ -618,7 +624,7 @@
         "additionalProperties": false
       },
       "PublishAuthor": {
-        "description": "Author resolved from the publisher's local Git identity and frozen with the reviewed request. Supply the same author for receipt lookups. Older requests omit this field. The service supplies Team-Account from the authenticated session.",
+        "description": "Author resolved from the publisher's local Git identity and frozen with the reviewed request. Supply the same author for receipt lookups. Older requests omit this field.",
         "type": "object",
         "properties": {
           "name": {
@@ -635,6 +641,11 @@
           "email"
         ],
         "additionalProperties": false
+      },
+      "TeamAccountName": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Single-line display name obtained by the client from the authenticated account profile. A request with this field includes a Git author. Supply the original value for receipt lookups. The service writes the display name as Team-Account and derives Team-Account-ID from the authenticated session."
       },
       "Change": {
         "description": "Specify exactly one payload. Null sha deletes the path. A non-null sha changes only the mode of the same base file.",

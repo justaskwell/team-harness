@@ -24,11 +24,33 @@ impl GitAuthor {
 
 #[must_use]
 pub fn valid_message(message: &str) -> bool {
-    valid_legacy_message(message)
-        && !message.lines().any(|line| {
-            line.split_once(':')
-                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("team-account"))
-        })
+    valid_author_message(message) && !has_trailer(message, "Team-Account-ID")
+}
+
+#[must_use]
+pub fn valid_author_message(message: &str) -> bool {
+    valid_legacy_message(message) && !has_trailer(message, "Team-Account")
+}
+
+fn has_trailer(message: &str, name: &str) -> bool {
+    message.lines().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+    })
+}
+
+#[must_use]
+pub fn valid_team_account_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && !name
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+}
+
+#[must_use]
+pub fn team_account_trailers(display_name: &str, account_id: &str) -> String {
+    format!("Team-Account: {display_name}\nTeam-Account-ID: {account_id}")
 }
 
 #[must_use]

@@ -98,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
                 st.drop_account -= 1
                 self.close_connection = True
                 return
-            return self.reply(200, dict(account=dict(id=user),
+            return self.reply(200, dict(account=dict(id=user, display_name="same"),
                                         session=dict(account_id=user, identity_id=user, application_id="app"),
                                         identities=[dict(id=user,provider="google",email=user+"@example.org",verified_at="today")]))
         if action == "revoke":

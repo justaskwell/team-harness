@@ -66,6 +66,9 @@ pub(super) struct Submission {
     // A review from an older client first records its author at confirmation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     author: Option<GitAuthor>,
+    // Keep the original profile label on retry, even after the member is renamed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    team_account_name: Option<String>,
 }
 impl Submission {
     pub fn pending(&self) -> bool {
@@ -73,6 +76,17 @@ impl Submission {
     }
     fn save(&self, t: &Team) -> Result<()> {
         t.save(&format!("req-{}.json", self.preview_id), self)
+    }
+    fn payload(&self, preview: &Preview, lookup: bool) -> Value {
+        let mut data = preview.payload(
+            &self.request_id,
+            lookup,
+            preview.author.as_ref().or(self.author.as_ref()),
+        );
+        if let Some(name) = &self.team_account_name {
+            data["team_account_name"] = json!(name);
+        }
+        data
     }
     pub fn summary(&self) -> Value {
         json!({"preview_id":self.preview_id,"request_id":self.request_id,"status":self.status,"base":self.base,"commit":self.commit,"tree":self.tree,"reason":self.reason})
@@ -629,8 +643,7 @@ impl Team<'_> {
         let start = Instant::now();
         let mut restarted = false;
         for _ in 0..16 {
-            let mut payload =
-                p.payload(&r.request_id, true, p.author.as_ref().or(r.author.as_ref()));
+            let mut payload = r.payload(&p, true);
             if let Some(cursor) = &r.continuation {
                 payload["continuation"] = json!(cursor);
             }
@@ -679,6 +692,7 @@ impl Team<'_> {
             if let Some(old) = self.requests()?.into_iter().find(Submission::pending) {
                 return Err(old.unresolved());
             }
+            validate_message(&p.message)?;
             Submission {
                 format: 1,
                 binding: self.binding()?,
@@ -691,11 +705,11 @@ impl Team<'_> {
                 continuation: None,
                 reason: None,
                 author: if p.author.is_none() {
-                    validate_message(&p.message)?;
                     Some(crate::runtime::git_author(self.root)?)
                 } else {
                     None
                 },
+                team_account_name: Some(self.team_account_name()?.to_owned()),
             }
         };
         Ok((r, first_attempt))
@@ -704,6 +718,10 @@ impl Team<'_> {
     fn confirm(&self, id: &str) -> Result<Value> {
         crate::review::check(&self.state, true)?;
         let p = self.frozen(id)?;
+        let preview_bytes = p.encoded_bytes()?;
+        if preview_bytes > MAX_PUBLICATION_BYTES {
+            return Err(too_large(Some(id), preview_bytes));
+        }
         let (mut r, first_attempt) = self.prepare_submission(id, &p)?;
         if r.pending() {
             if self.state.join("adoption.json").try_exists()? || self.unaligned()?.is_some() {
@@ -712,11 +730,7 @@ impl Team<'_> {
                     "Finish local alignment with th sync first",
                 ));
             }
-            let payload = p.payload(
-                &r.request_id,
-                false,
-                p.author.as_ref().or(r.author.as_ref()),
-            );
+            let payload = r.payload(&p, false);
             let bytes = serde_json::to_vec(&payload)?.len();
             if bytes > MAX_PUBLICATION_BYTES {
                 return Err(too_large(Some(id), bytes));

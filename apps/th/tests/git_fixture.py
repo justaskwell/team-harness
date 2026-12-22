@@ -99,8 +99,9 @@ class GitFixture:
             return reply(404, {})
         rid = req["request_id"]
         author = req.get("author")
+        name = req.get("team_account_name")
         key = (member, rid, req["base"], req["message"], req["expected_tree"],
-               json.dumps(author, sort_keys=True))
+               json.dumps(author, sort_keys=True), name)
         if path == "publishes":
             self.sends += 1
         if req.get("continuation") == "expired":
@@ -127,7 +128,9 @@ class GitFixture:
         self.git("add", "-A")
         assert self.git("write-tree") == req["expected_tree"]
         message = req["message"]
-        if author is not None:
+        if name is not None:
+            message += f"\n\nTeam-Harness-Request: {rid}\nTeam-Account: {name}\nTeam-Account-ID: {member}"
+        elif author is not None:
             message += f"\n\nTeam-Harness-Request: {rid}\nTeam-Account: {member}"
         commit = self.commit(message, author)
         result = dict(commit=commit, tree=req["expected_tree"], request_id=rid)

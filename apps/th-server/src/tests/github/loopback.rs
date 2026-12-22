@@ -17,6 +17,7 @@ use std::{
 #[derive(Default)]
 struct State {
     revoked: AtomicBool,
+    renamed: AtomicBool,
     drop_receipt: AtomicBool,
     stop: AtomicBool,
     checkpoints: AtomicUsize,
@@ -71,7 +72,7 @@ fn respond(repo: &Fixture, mut conn: TcpStream, state: &State) {
         _ => None,
     };
     let response = if let Some(resource) = path.strip_prefix("/applications/demo/auth/") {
-        mock_auth(resource, account)
+        mock_auth(resource, account, state.renamed.load(Ordering::Acquire))
     } else {
         if let Some((user, role)) = account
             && headers.get("x-cell-workspace") == Some("team")
@@ -118,13 +119,18 @@ fn respond(repo: &Fixture, mut conn: TcpStream, state: &State) {
     }
 }
 
-fn mock_auth(resource: &str, account: Option<(&str, &str)>) -> Response {
+fn mock_auth(resource: &str, account: Option<(&str, &str)>, renamed: bool) -> Response {
     let data = match (resource, account) {
         ("applications", _) => {
             json!({"binding_id":"binding","items":[{"entry":"web","provider":"google","id":"app"}]})
         }
         ("account", Some((who, _))) => {
-            json!({"account":{"id":who},"session":{"application_id":"app","account_id":who}})
+            let name = match (who, renamed) {
+                ("alex", false) => "Alex Team",
+                ("alex", true) => "Alex Renamed",
+                _ => "Blair Team",
+            };
+            json!({"account":{"id":who,"display_name":name},"session":{"application_id":"app","account_id":who}})
         }
         ("workspace", Some((_, role))) => {
             json!({"status":"active","role":role,"workspace_id":"team","version":1})
@@ -305,7 +311,7 @@ fn check_publication_author(colleague: &Profile, commit: &str) {
         .args([
             "show",
             "-s",
-            "--format=%an%n%ae%n%(trailers:key=Team-Account,valueonly)",
+            "--format=%an%n%ae%n%(trailers:key=Team-Account,valueonly)%(trailers:key=Team-Account-ID,valueonly)",
             commit,
         ])
         .output()
@@ -313,7 +319,7 @@ fn check_publication_author(colleague: &Profile, commit: &str) {
     assert!(attribution.status.success());
     assert_eq!(
         std::str::from_utf8(&attribution.stdout).unwrap().trim(),
-        "alex Local\nalex.git@example.invalid\nalex"
+        "alex Local\nalex.git@example.invalid\nAlex Team\nalex"
     );
 }
 
@@ -367,6 +373,7 @@ fn cli_to_service() {
     .unwrap();
     state.drop_receipt.store(true, Ordering::Release);
     let pending = alex.run(5, &confirm);
+    state.renamed.store(true, Ordering::Release);
     let result = alex.run(
         0,
         &[
