@@ -5,6 +5,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read},
     net::{TcpListener, TcpStream},
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{
         Arc,
@@ -305,6 +306,33 @@ fn share_documents(alex: &Profile, blair: &Profile) {
     assert!(!blair.root.join(name).exists());
 }
 
+fn share_workspace_script(alex: &Profile, blair: &Profile) {
+    let path = "scripts/checks/verify.sh";
+    let script = alex.root.join(path);
+    let content = "#!/bin/sh\ntouch .git/workspace-script-ran\n";
+    fs::create_dir_all(script.parent().unwrap()).unwrap();
+    fs::write(&script, content).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(alex.root.join("scripts/draft.sh"), "# Separate draft\n").unwrap();
+    assert_eq!(alex.run(0, &["diff", "scripts/checks"])["total_items"], 1);
+    let all = alex.run(0, &["publish", "--all", "--dry-run"]);
+    assert!(all["paths"].as_array().unwrap().contains(&json!(path)));
+    let plan = alex.run(0, &["publish", "scripts/checks", "--dry-run"]);
+    assert_eq!(plan["paths"], json!([path]));
+    alex.run(0, &["publish", "scripts/checks", "--apply"]);
+    blair.run(0, &["sync"]);
+    let received = blair.root.join(path);
+    assert_eq!(fs::read_to_string(&received).unwrap(), content);
+    assert_ne!(
+        fs::metadata(received).unwrap().permissions().mode() & 0o111,
+        0
+    );
+    assert!(!blair.root.join("scripts/draft.sh").exists());
+    for who in [alex, blair] {
+        assert!(!who.root.join(".git/workspace-script-ran").exists());
+    }
+}
+
 fn check_publication_author(colleague: &Profile, commit: &str) {
     let attribution = Command::new("git")
         .current_dir(&colleague.root)
@@ -413,10 +441,11 @@ fn cli_to_service() {
         assert!(!who.root.join(".git/task-ran").exists());
     }
     share_documents(&alex, &blair);
+    share_workspace_script(&alex, &blair);
     state.revoked.store(true, Ordering::Release);
     blair.run(3, &["sync"]);
     assert!(blair.root.join(".agents/skills/task/SKILL.md").exists());
     state.stop.store(true, Ordering::Release);
     drop(TcpStream::connect(addr).unwrap());
-    assert_eq!(worker.join().unwrap(), 4);
+    assert_eq!(worker.join().unwrap(), 5);
 }

@@ -27,7 +27,7 @@ pub(super) fn paths(m: &ArgMatches) -> Result<Vec<String>> {
             if !scope(p) {
                 return Err(Error::input(
                     "PATH_NOT_SHARED",
-                    "Select only root instructions, catalog, README, .gitignore, docs/ or skill files",
+                    "Select only root instructions, catalog, README, .gitignore, docs/, scripts/ or skill files",
                 )
                 .data(json!({"path":v})));
             }

@@ -92,7 +92,7 @@ pub fn allowed(path: &str) -> bool {
     matches!(
         path,
         "AGENTS.md" | "README.md" | ".gitignore" | "repositories.yaml"
-    ) || (path.starts_with("docs/") && safe(path))
+    ) || ((path.starts_with("docs/") || path.starts_with("scripts/")) && safe(path))
         || path
             .strip_prefix(".agents/skills/")
             .is_some_and(|rest| rest.contains('/') && safe(path))
@@ -306,6 +306,31 @@ mod tests {
             assert!(!allowed(path), "{path}");
         }
         assert!(layout([("docs/link", "120000")].into_iter()).is_err());
+    }
+
+    #[test]
+    fn workspace_scripts_use_the_portable_tree_rules() {
+        let helper = ("scripts/skill_check.py", "100644");
+        let executable = ("scripts/check/run.sh", "100755");
+        assert!(layout([helper, executable].into_iter()).is_ok());
+        for path in [
+            "scripts",
+            "scripts/",
+            "scripts//file",
+            "scripts/../file",
+            "scripts/.git/config",
+            "scripts-old/file",
+            ".local/scripts/file",
+            "repositories/project/scripts/file",
+        ] {
+            assert!(!allowed(path), "{path}");
+        }
+        for mode in ["120000", "160000"] {
+            assert_eq!(
+                layout([("scripts/link", mode)].into_iter()),
+                Err(Violation::Structure("scripts/link"))
+            );
+        }
     }
 
     #[test]

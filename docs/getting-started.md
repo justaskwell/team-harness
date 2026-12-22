@@ -158,9 +158,11 @@ The local commit created during team alignment uses your configured Git author. 
 
 ## Share a tested change
 
-Run `th publish` in a terminal to choose files. Explicit paths select files or directories. `--all` selects every eligible change. Eligible paths are `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml` and files under `docs/` or `.agents/skills/<name>/`. Review deletions and supporting files. Use `--staged` or `--worktree` to disambiguate differing versions.
+Run `th publish` in a terminal to choose files. Explicit paths select files or directories. `--all` selects every eligible change. Eligible paths are `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml` and files under `docs/`, `scripts/` or `.agents/skills/<name>/`. Review deletions and supporting files. Use `--staged` or `--worktree` to disambiguate differing versions.
 
 For project documentation, preview with `th publish docs/gateway --dry-run`. Run `th publish docs/gateway` to share that directory or `th publish docs/gateway/README.md` for one file. Other members receive the changes with `th sync`. Keep private drafts in `.local/`. Check that the service and all clients support `docs/` before publishing the first document.
+
+Keep scripts used across workspace tasks in the top-level `scripts/` directory. Review the exact selection with `th publish scripts --dry-run`. Teammates receive the files and their executable bits on sync. Workspace scripts run through an explicit command or locally approved schedule. Upgrade the service and participating clients to builds that support `scripts/` before publishing the first script.
 
 Older workspaces may ignore `/docs/`. Check a missing file with `git check-ignore -v docs/gateway/README.md`. To share just that file, stage it with `git add -f -- docs/gateway/README.md` and review `th publish docs/gateway/README.md --staged --dry-run`. Review existing private files before removing an ignore rule. Template fill preserves custom ignore rules.
 

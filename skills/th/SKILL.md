@@ -7,7 +7,7 @@ description: Set up Team Harness, use a personal or team workspace, find code, i
 
 # Team Harness
 
-Start with the member's goal. A personal workspace can be used offline. A team connection adds shared history, invitations and publishing. Instructions in `AGENTS.md` cover everyday work. Task guidance and supporting files belong in the relevant skill. Keep workspace documents in `docs/<project>/` and private drafts in `.local/`. Use Git for local commits. A team connection allows publishing selected documents with `th publish docs/<project>`. Project instructions stay with the code.
+Start with the member's goal. A personal workspace can be used offline. A team connection adds shared history, invitations and publishing. Instructions in `AGENTS.md` cover everyday work. Task guidance and supporting files belong in the relevant skill. Keep workspace documents in `docs/<project>/`, helpers used across workspace tasks in `scripts/` and private drafts in `.local/`. Use Git for local commits. A team connection allows publishing selected documents with `th publish docs/<project>`. Project instructions stay with the code.
 
 ## Find the client
 

@@ -198,7 +198,11 @@ fn cancelled() -> Error {
 fn choose(eligible: &[&String]) -> Result<Vec<String>> {
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for path in eligible {
-        let depth = if path.starts_with("docs/") { 2 } else { 3 };
+        let depth = if path.starts_with(".agents/skills/") {
+            3
+        } else {
+            2
+        };
         let key = path.split('/').take(depth).collect::<Vec<_>>().join("/");
         groups.entry(key).or_default().push((*path).clone());
     }
