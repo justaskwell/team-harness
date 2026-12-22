@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 use transport::{Api, Target};
 use uuid::Uuid;
 
+pub fn cache_identity(c: &Value) -> Result<(String, bool)> {
+    Ok((credentials::key(c)?, Target::pinned(c)?.local))
+}
+
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key]
         .as_str()
@@ -100,14 +104,29 @@ impl Account {
     fn load(c: &Value) -> Result<Self> {
         let token = credentials::read(c)?;
         let api = Api::verify(c)?;
-        let display_name = account_display_name(c, &api.profile(&token)?)?;
-        let workspace = serde_json::from_value(api.membership(&token)?)?;
+        let profile = api.profile(&token);
+        observe(c, &profile)?;
+        let display_name = account_display_name(c, &profile?)?;
+        let membership = api.membership(&token);
+        observe(c, &membership)?;
+        let workspace = serde_json::from_value(membership?)?;
         Ok(Self {
             api,
             token,
             workspace,
             display_name,
         })
+    }
+}
+
+// A verified loss of access applies to every checkout even when the calling
+// operation (for example a Git transfer) subsequently fails.
+fn observe(c: &Value, reply: &Result<Value>) -> Result<()> {
+    match reply {
+        Ok(data) if data["role"] == "viewer" => crate::secrets::disable(c, "viewer"),
+        Err(e) if e.code == "ACCESS_DENIED" => crate::secrets::disable(c, "denied"),
+        Err(e) if e.code == "LOGIN_REQUIRED" => crate::secrets::disable(c, "suspended"),
+        _ => Ok(()),
     }
 }
 
@@ -143,6 +162,7 @@ pub fn run(
 }
 
 fn logout(c: &Value) -> Result<Value> {
+    crate::secrets::disable(c, "signed_out")?;
     let token = match credentials::read(c) {
         Err(e) if e.code == "LOGIN_REQUIRED" => {
             return Ok(json!({"signed_out":true,"remote_confirmed":null}));
@@ -210,7 +230,12 @@ fn login(m: &ArgMatches, interactive: bool) -> Result<Value> {
                 "Choose an account with th whoami --team.",
             ));
         }
-        return verified(&crate::connection(Some(alias))?.record);
+        let connection = crate::connection(Some(alias))?;
+        let account = Account::load(&connection.record)?;
+        let mut result = summary(&connection.record, &json!(account.workspace));
+        result["secrets"] =
+            crate::secrets::refresh(&connection.record, true, || Ok(&account.token));
+        return Ok(result);
     }
     login::confirm(&format!(
         "Sign in to {} (Space {}, Workspace {}, application {})?",
@@ -223,10 +248,18 @@ fn login(m: &ArgMatches, interactive: bool) -> Result<Value> {
     };
     let profile = api.profile(&token).map_err(stage("Account verification"))?;
     let account = field(&profile["account"], "id")?;
-    let workspace = match api
-        .membership(&token)
-        .map_err(stage("Membership verification"))
-    {
+    let membership = api.membership(&token);
+    if membership.is_err() || membership.as_ref().is_ok_and(|m| m["role"] == "viewer") {
+        for (_, known) in crate::config()?["teams"].as_object().into_iter().flatten() {
+            if known["server"] == target.server
+                && api.matches(known)
+                && known["account_id"] == account
+            {
+                observe(known, &membership)?;
+            }
+        }
+    }
+    let workspace = match membership.map_err(stage("Membership verification")) {
         Ok(existing) => existing,
         Err(e) if e.code == "ACCESS_DENIED" && target.invitation.is_some() => accept(
             &api,
@@ -340,5 +373,13 @@ fn register(
         teams.insert(alias, connection);
         Ok(())
     })?;
+    let c = crate::connection(Some(field(&result, "team")?))?;
+    if workspace["role"] == "viewer" {
+        crate::secrets::disable(&c.record, "viewer")?;
+    }
+    if c.server != target.server || c.account_id != account || !api.matches(&c.record) {
+        return Err(invalid());
+    }
+    result["secrets"] = crate::secrets::refresh(&c.record, true, || Ok(token));
     Ok(result)
 }

@@ -211,13 +211,21 @@ fn reviewed(op: &str, m: &ArgMatches, c: &Value, a: &Account, interactive: bool)
         return Err(conflict());
     }
     let pending = store.submit(op, &id)?;
-    let result = change(
+    let mut result = change(
         &current,
         op.trim_start_matches("member."),
         subject,
         None,
         &review.operation_id,
     );
+    if let Ok(data) = &mut result {
+        if op == "member.leave" {
+            crate::secrets::disable(c, "denied")?;
+        }
+        if op == "member.remove" && review.data["subject"]["role"] == "editor" {
+            crate::secrets::rotation(c, data);
+        }
+    }
     if !matches!(&result, Err(e) if matches!(e.exit,1|5)) {
         std::fs::remove_file(pending)?;
     }
@@ -267,7 +275,11 @@ pub(super) fn run(
             if member["role"] == role {
                 return Ok(json!({"target":id,"role":role,"changed":false}));
             }
-            change(a, "change", id, Some(role), &Uuid::new_v4().to_string())
+            let mut result = change(a, "change", id, Some(role), &Uuid::new_v4().to_string())?;
+            if role == "viewer" {
+                crate::secrets::rotation(c, &mut result);
+            }
+            Ok(result)
         }
         _ => Err(invalid()),
     }

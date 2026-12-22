@@ -114,10 +114,10 @@ fn safe_summary(text: &str) -> bool {
             })
 }
 
-fn findings(mut pipe: ChildStdout) -> Receiver<Option<Report>> {
+fn findings(mut pipe: ChildStdout, allow_summary: bool) -> Receiver<Option<Report>> {
     let (send, recv) = mpsc::sync_channel(1);
     thread::spawn(move || {
-        let mut data = Vec::new();
+        let mut data = zeroize::Zeroizing::new(Vec::new());
         let prefix = pipe.by_ref().take(65536).read_to_end(&mut data);
         let excess = io::copy(&mut pipe, &mut io::sink());
         // Serde also accepts positional arrays for a derived struct. Only objects are reports.
@@ -125,7 +125,22 @@ fn findings(mut pipe: ChildStdout) -> Receiver<Option<Report>> {
             && matches!(excess, Ok(0))
             && data.trim_ascii_start().starts_with(b"{")
         {
-            serde_json::from_slice::<Report>(&data).ok()
+            if allow_summary {
+                serde_json::from_slice::<Report>(&data).ok()
+            } else {
+                // Skip arbitrary strings, even a valid summary. Only the
+                // findings count may leave this reader.
+                #[derive(serde::Deserialize)]
+                struct Count {
+                    findings: u64,
+                }
+                serde_json::from_slice::<Count>(&data)
+                    .ok()
+                    .map(|count| Report {
+                        findings: count.findings,
+                        summary: Value::Null,
+                    })
+            }
         } else {
             None
         };
@@ -146,27 +161,32 @@ fn gone(group: Pid) -> bool {
     test_kill_process_group(group) == Err(rustix::io::Errno::SRCH)
 }
 
-pub(super) fn run(
+pub(in crate::schedule) fn run(
     root: &Path,
     task: &Task,
     plan: &Value,
     stage: &Path,
     run_id: &str,
     guard: Option<(File, &super::super::Store<'_>)>,
+    secrets: Option<crate::secrets::Table>,
 ) -> Result<Value> {
     let start = Instant::now();
     #[cfg(target_os = "linux")]
     let _ = rustix::process::set_child_subreaper(Some(Pid::INIT));
-    let mut child = prepare(root, task, plan, stage, guard.is_some())?
-        .env("TH_RUN_ID", run_id)
-        .spawn()
-        .map_err(|_| {
-            Error::new(
-                1,
-                "SCHEDULE_RUN_FAILED",
-                "Could not launch the reviewed command",
-            )
-        })?;
+    let mut cmd = prepare(root, task, plan, stage, guard.is_some())?;
+    let allow_summary = secrets.is_none();
+    if let Some(table) = secrets {
+        crate::secret_commands::inject(&mut cmd, &table)?;
+    }
+    let mut child = cmd.env("TH_RUN_ID", run_id).spawn().map_err(|_| {
+        Error::new(
+            1,
+            "SCHEDULE_RUN_FAILED",
+            "Could not launch the reviewed command",
+        )
+    })?;
+    // Release the launcher's environment before supervising the command.
+    drop(cmd);
     // Serialize the start with disable/forget, then let a nested th acquire its own lock.
     if let Some((lock, store)) = guard {
         let mut channel = child.stdin.take().expect("launch gate");
@@ -182,7 +202,7 @@ pub(super) fn run(
         drop(lock);
     }
     let group = Pid::from_raw(child.id().cast_signed()).expect("child PID");
-    let stream = findings(child.stdout.take().expect("piped stdout"));
+    let stream = findings(child.stdout.take().expect("piped stdout"), allow_summary);
     let wait = child.wait_timeout(Duration::from_secs(task.timeout));
     let timed_out = matches!(wait, Ok(None));
     let mut status = wait.ok().flatten();

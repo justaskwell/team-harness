@@ -2,6 +2,7 @@
 mod inputs;
 mod process;
 pub use process::launch;
+pub(super) use process::run;
 #[cfg(test)]
 mod tests;
 
@@ -229,13 +230,7 @@ pub fn inspect(root: &Path, task: &Task) -> Result<Value> {
     inputs::plan(root, task, None)
 }
 
-pub fn execute(
-    root: &Path,
-    task: &Task,
-    reviewed: &Value,
-    run_id: &str,
-    guard: Option<(File, &super::Store<'_>)>,
-) -> Result<Value> {
+pub(super) fn stage(root: &Path, task: &Task, reviewed: &Value) -> Result<tempfile::TempDir> {
     validate(task)?;
     let stage = tempfile::Builder::new()
         .prefix("th-schedule-")
@@ -251,5 +246,5 @@ pub fn execute(
             "Execution inputs changed. Review the new plan.",
         ));
     }
-    process::run(root, task, &plan, stage.path(), run_id, guard)
+    Ok(stage)
 }

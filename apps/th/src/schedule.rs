@@ -1,4 +1,5 @@
 //! A template is data. A recurring authorization is local to one registration.
+mod access;
 mod engine;
 mod native;
 pub(super) mod renew;
@@ -6,6 +7,8 @@ mod runs;
 pub(crate) mod store;
 
 use crate::{Error, Result, Workspace, page, resources::links::valid_name, review, workspace};
+use access::{Inspection, Scope, Snapshot};
+pub use access::{affected, secrets_status};
 use clap::ArgMatches;
 use engine::Task;
 use serde_json::{Value, json};
@@ -35,7 +38,7 @@ fn changed() -> Error {
     Error::new(
         4,
         "SCHEDULE_REVIEW_REQUIRED",
-        "The task, input files or workspace changed. Save a new review.",
+        "The task, input files, workspace or approved Secrets changed. Save a new review.",
     )
     .data(json!({"requires_user":true,"next_action":"schedule.show"}))
 }
@@ -45,7 +48,7 @@ fn unknown() -> Error {
         "Check th schedule list and any recipe errors",
     )
 }
-fn fingerprint(w: &Workspace, t: &Task, inputs: &Value) -> Result<String> {
+fn fingerprint(w: &Workspace, t: &Task, inputs: &Value, scope: Option<&Scope>) -> Result<String> {
     let owner = if w.binding.mode == "team" {
         let c = w.team()?;
         json!([
@@ -58,7 +61,17 @@ fn fingerprint(w: &Workspace, t: &Task, inputs: &Value) -> Result<String> {
     } else {
         Value::Null
     };
-    digest(&(&w.binding, owner, t, inputs))
+    let code = digest(&(&w.binding, owner, t, inputs))?;
+    match scope {
+        Some(s) => s.bind(&code),
+        None => Ok(code),
+    }
+}
+fn snapshot(w: &Workspace, s: &Settings) -> Result<(Task, String)> {
+    validate_name(&s.name)?;
+    let t = effective(defined(w, &s.name, s)?.ok_or_else(unknown)?, s);
+    let fp = fingerprint(w, &t, &check_inputs(w, &t)?, s.scope())?;
+    Ok((t, fp))
 }
 fn defined(w: &Workspace, name: &str, s: &Settings) -> Result<Option<Task>> {
     if !name.contains('/') {
@@ -127,6 +140,7 @@ fn details(
     original: Option<Task>,
     s: &Settings,
     verbose: bool,
+    inspected: &Inspection,
 ) -> Result<Value> {
     let mut blockers = Vec::new();
     let mut timer = if s.timer_pending {
@@ -170,7 +184,7 @@ fn details(
         match check_inputs(w, &task) {
             Ok(input) => {
                 if let Some(g) = &s.grant
-                    && g.fingerprint == fingerprint(w, &task, &input)?
+                    && g.fingerprint == fingerprint(w, &task, &input, s.scope())?
                 {
                     approval = "current";
                 } else if s.grant.is_some() {
@@ -185,17 +199,26 @@ fn details(
     } else {
         blockers.push(json!({"code":"TASK_SOURCE_MISSING","requires_user":true}));
     }
+    if let Some(scope) = s.scope() {
+        match inspected.get_or_init(|| Snapshot::load(w)) {
+            Ok(table) => {
+                row["secrets"] = scope.report(table);
+                if approval == "current" && !scope.covers(&table.scope) {
+                    approval = "stale";
+                    can_renew = true;
+                }
+            }
+            Err(e) => {
+                approval = "blocked";
+                row["secrets"] = json!({"code":e.code});
+                blockers.push(json!({"code":e.code,"requires_user":true}));
+            }
+        }
+    }
     if approval == "stale" {
         let mut reason = json!({"code":"SCHEDULE_REVIEW_REQUIRED","requires_user":true});
         if can_renew {
-            reason["next_command"] = json!([
-                "th",
-                "--workspace",
-                w.root,
-                "schedule",
-                "enable",
-                store.name
-            ]);
+            reason["next_command"] = access::reapprove(w, store.name, s.scope().is_some());
         }
         blockers.push(reason);
     }
@@ -240,6 +263,7 @@ fn inspect(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
     for s in store::all(id)? {
         defs.entry(s.name).or_insert(s.personal);
     }
+    let inspected = Inspection::new();
     let mut rows = Vec::new();
     for (key, t) in defs {
         if name.is_some_and(|n| key != n) || filter.is_some_and(|f| f != source(&key)) {
@@ -252,6 +276,7 @@ fn inspect(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
             t,
             &store.settings()?,
             op == "schedule.show",
+            &inspected,
         )?);
     }
     if name.is_some() {
@@ -270,6 +295,8 @@ struct Request {
     name: String,
     cron: Option<String>,
     timeout: Option<u64>,
+    #[serde(default)]
+    with_secrets: bool,
 }
 
 impl Request {
@@ -287,6 +314,7 @@ impl Request {
             name,
             cron: flag("cron").cloned(),
             timeout,
+            with_secrets: m.try_get_one::<bool>("with-secrets").ok().flatten() == Some(&true),
         })
     }
 
@@ -303,6 +331,7 @@ struct Plan {
     body: Value,
     task: Option<Task>,
     state: Settings,
+    scope: Option<Scope>,
 }
 fn plan(op: &str, request: &Request, w: &Workspace, program: Vec<String>) -> Result<Plan> {
     let store = request.store(w.binding.local_id.as_str());
@@ -311,6 +340,7 @@ fn plan(op: &str, request: &Request, w: &Workspace, program: Vec<String>) -> Res
     let mut body = json!({"operation":op,"local_id":store.id,"task":name,"source":source(name),
         "backend":native::backend(),"blockers":[],"workspace":w.root});
     let mut task = None;
+    let mut scope = None;
     let mut facts = json!({"state":state,"binding":w.binding,"root":w.root,
         "backend":native::backend(),"uid":rustix::process::geteuid().as_raw()});
     body["user_id"] = facts["uid"].clone();
@@ -355,7 +385,16 @@ fn plan(op: &str, request: &Request, w: &Workspace, program: Vec<String>) -> Res
             chosen.timeout = timeout;
         }
         let input = check_inputs(w, &chosen)?;
-        let approved = fingerprint(w, &chosen, &input)?;
+        let preview = if request.with_secrets {
+            // Noninteractive key-store preflight. Drop all values before the
+            // user prompt, review persistence or timer installation.
+            let (grant, summary) = Snapshot::load(w)?.review();
+            scope = Some(grant);
+            Some(summary)
+        } else {
+            None
+        };
+        let approved = fingerprint(w, &chosen, &input, scope.as_ref())?;
         if op == "schedule.enable" {
             native::available()?;
             facts["timer_state"] = json!(if let Some(g) = &state.grant {
@@ -377,6 +416,9 @@ fn plan(op: &str, request: &Request, w: &Workspace, program: Vec<String>) -> Res
         body["plan"] = json!({"inputs":input,"cron":chosen.cron,"timeout":chosen.timeout,"description":chosen.description,
             "execution":match op{"schedule.run"=>"once","schedule.enable"=>"recurring",_=>"disabled"},
             "previously_approved":state.grant.as_ref().map(|g|&g.fingerprint),"fingerprint":approved});
+        if let Some(preview) = preview {
+            body["plan"]["secrets"] = preview;
+        }
         if op == "schedule.enable" {
             body["plan"]["overrides"] = json!({"cron":state.cron,"timeout":state.timeout});
             body["next_run_at"] = json!(native::next(&chosen.cron)?);
@@ -390,10 +432,17 @@ fn plan(op: &str, request: &Request, w: &Workspace, program: Vec<String>) -> Res
         body,
         task,
         state,
+        scope,
     })
 }
 
-fn enable(store: &Store, state: &mut Settings, task: &Task, fp: &str) -> Result<()> {
+fn enable(
+    store: &Store,
+    state: &mut Settings,
+    task: &Task,
+    fp: &str,
+    scope: Option<Scope>,
+) -> Result<()> {
     let _lease = store.claim()?;
     if let Some(g) = &state.grant
         && g.fingerprint == fp
@@ -418,6 +467,7 @@ fn enable(store: &Store, state: &mut Settings, task: &Task, fp: &str) -> Result<
         fingerprint: fp.into(),
         activated: stamp(),
         cron: task.cron.clone(),
+        secrets: scope,
     });
     state.timer_pending = false;
     store.save(state)
@@ -541,6 +591,7 @@ fn execute(
         task,
         mut state,
         digest,
+        scope,
     } = plan(op, request, w, vec![])?;
     let task = task.ok_or_else(unknown)?;
     if let Some((token, expected)) = review {
@@ -558,8 +609,8 @@ fn execute(
             &task,
             &body["plan"]["inputs"],
             guard,
-            None,
-            review.map(|(token, _)| token),
+            runs::Trigger::Manual(review.map(|(token, _)| token)),
+            scope.as_ref(),
         );
     }
     enable(
@@ -567,9 +618,13 @@ fn execute(
         &mut state,
         &task,
         body["plan"]["fingerprint"].as_str().ok_or_else(changed)?,
+        scope,
     )?;
     let mut result = outcome(&store, &state, op)?;
     result["next_run_at"] = body["next_run_at"].clone();
+    if let Some(metadata) = body["plan"].get("secrets") {
+        result["secrets"] = metadata.clone();
+    }
     Ok(result)
 }
 
@@ -611,6 +666,7 @@ pub fn skill_diagnostics(w: Option<&Workspace>, name: &str) -> Value {
     if let Err(e) = available {
         report["error"] = json!({"code":e.code,"message":e.message});
     }
+    let inspected = Inspection::new();
     let mut rows = Vec::new();
     for task in tasks {
         let key = task.name.clone();
@@ -620,7 +676,7 @@ pub fn skill_diagnostics(w: Option<&Workspace>, name: &str) -> Value {
         };
         let row = store
             .settings()
-            .and_then(|s| details(w, &store, Some(task), &s, false));
+            .and_then(|s| details(w, &store, Some(task), &s, false, &inspected));
         match row {
             Ok(mut v) => {
                 v.as_object_mut().unwrap().remove("description");
@@ -635,6 +691,7 @@ pub fn skill_diagnostics(w: Option<&Workspace>, name: &str) -> Value {
 
 pub fn diagnostics(w: Option<&Workspace>) -> Result<Value> {
     let dir = workspace::home()?.join(".th/schedules");
+    let inspected = Inspection::new();
     let mut findings = Vec::new();
     let rows = workspace::registrations(&workspace::config()?)?;
     let mut timers = match native::managed_labels() {
@@ -671,7 +728,9 @@ pub fn diagnostics(w: Option<&Workspace>) -> Result<Value> {
                 report("SCHEDULE_CLEANUP_INCOMPLETE");
             } else if let Some(grant) = &s.grant {
                 if let Some(ws) = local {
-                    match defined(ws, &s.name, &s).and_then(|t| details(ws, &store, t, &s, false)) {
+                    match defined(ws, &s.name, &s)
+                        .and_then(|t| details(ws, &store, t, &s, false, &inspected))
+                    {
                         Ok(row) => {
                             for blocker in row["blockers"].as_array().unwrap() {
                                 report(blocker["code"].as_str().unwrap());

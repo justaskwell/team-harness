@@ -61,6 +61,10 @@ impl Team<'_> {
         }))
     }
 
+    pub(super) fn session_token(&self) -> Result<&str> {
+        Ok(&self.session()?.token)
+    }
+
     pub(super) fn team_account_name(&self) -> Result<&str> {
         let session = self.session()?;
         Ok(session.display_name.get_or_init(|| {
@@ -124,6 +128,11 @@ impl Team<'_> {
             .and_then(|h| h.to_str().ok())
             .and_then(|v| v.parse::<u64>().ok());
         if matches!(status, 401 | 403) {
+            if status == 401 {
+                crate::secrets::disable(&self.connection.record, "suspended")?;
+            } else if path == "head" {
+                crate::secrets::disable(&self.connection.record, "denied")?;
+            }
             return Err(Error::new(
                 3,
                 "TEAM_ACCESS_REQUIRED",
@@ -237,22 +246,7 @@ impl Team<'_> {
             result => result?,
         };
         if !output.status.success() {
-            let message = String::from_utf8_lossy(&output.stderr);
-            if message.contains("error: 401") || message.contains("error: 403") {
-                return Err(Error::new(
-                    3,
-                    "TEAM_ACCESS_REQUIRED",
-                    "Verify membership and current session",
-                ));
-            }
-            if message.contains("error: 429") {
-                return Err(Error::new(
-                    1,
-                    "TEAM_RATE_LIMITED",
-                    "Fetch throttled. Check team limits before retrying.",
-                ));
-            }
-            return Ok(false);
+            return self.transfer_failure(&output.stderr);
         }
         if self.reference(&temp)?.as_deref() != Some(&target.head) {
             return Err(failed());
@@ -260,6 +254,32 @@ impl Team<'_> {
         self.verify(target, previous)?;
         self.transaction(&format!("delete {temp} {}\n", target.head))?;
         Ok(true)
+    }
+    fn transfer_failure(&self, stderr: &[u8]) -> Result<bool> {
+        let message = String::from_utf8_lossy(stderr);
+        if message.contains("error: 401") || message.contains("error: 403") {
+            crate::secrets::disable(
+                &self.connection.record,
+                if message.contains("error: 401") {
+                    "suspended"
+                } else {
+                    "denied"
+                },
+            )?;
+            return Err(Error::new(
+                3,
+                "TEAM_ACCESS_REQUIRED",
+                "Verify membership and current session",
+            ));
+        }
+        if message.contains("error: 429") {
+            return Err(Error::new(
+                1,
+                "TEAM_RATE_LIMITED",
+                "Fetch throttled. Check team limits before retrying.",
+            ));
+        }
+        Ok(false)
     }
     pub(super) fn verify(&self, target: &Target, previous: Option<&str>) -> Result<()> {
         target.validate()?;

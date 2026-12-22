@@ -166,6 +166,33 @@ fn resources() -> [Command; 2] {
 fn dry() -> Arg {
     flag("dry-run", "Inspect without writing or saving a review")
 }
+fn secret() -> Command {
+    let name = || arg("name", "Team environment variable name");
+    let authorize = || flag("apply", "Authorize this team-wide change without prompting");
+    command("secret", "Manage the current team's encrypted environment")
+        .subcommand_required(true)
+        .subcommands([
+            command("list", "List team names or inspect declared gaps as a Viewer"),
+            command("get", "Reveal one value in a private terminal after confirmation")
+                .arg(name())
+                .after_help("Avoid recording the terminal. JSON and redirected output cannot reveal a value."),
+            command("set", "Create or replace a team variable using hidden terminal input")
+                .arg(name())
+                .arg(flag("stdin", "Read the exact UTF-8 value from a pipe or file, including trailing newlines. Requires --apply").requires("apply"))
+                .arg(authorize().requires("stdin"))
+                .after_help("Never pass a value in arguments. For trusted automation, use --stdin --apply. Empty input stores an empty value."),
+            command("delete", "Remove a team variable after reviewing its impact")
+                .arg(name())
+                .arg(authorize()),
+        ])
+}
+fn run() -> Command {
+    command("run", "Run a program with team variables, keeping existing environment values")
+        .arg(flag("dry-run", "Show the local revision, names and team variables skipped because an environment value already exists"))
+        .arg(arg("program", "After -- pass a program and its literal arguments, including any child options")
+            .num_args(1..).last(true).value_parser(clap::value_parser!(std::ffi::OsString)))
+        .after_help("Example: th run -- python3 tools/check.py --json\nExisting environment values win, even when empty. The program and its descendants can read all other team entries. Only run trusted code.\nUse --json before -- for one result with the child exit status and no child output.")
+}
 fn schedule() -> Command {
     let name = || arg("task", "Personal name or exact skill/task");
     let cron = || {
@@ -185,6 +212,7 @@ fn schedule() -> Command {
         c.arg(apply())
             .arg(review())
             .arg(confirm())
+            .arg(flag("with-secrets", "Add team variables to the restricted task environment. Existing task values win. Discard raw output").conflicts_with("confirm"))
             .arg(subject(name()))
             .before_help(format!("Try th schedule {verb} health with an existing task. See th schedule list for names."))
             .after_help("Confirm in the terminal or pass --apply for an authorized action. To decide later, use --review and then --confirm <review-id>.\nEach start passes the run ID to the child as TH_RUN_ID.")
@@ -348,6 +376,8 @@ pub fn cli() -> Command {
         .arg(flag("non-interactive", "Never prompt or open a browser").global(true));
     main.subcommands([
         discover,
+        secret(),
+        run(),
         schedule(),
         command(
             "cleanup",
@@ -390,10 +420,10 @@ pub fn leaf(mut m: &ArgMatches) -> (String, &ArgMatches) {
 pub fn authority(op: &str) -> &'static str {
     match op {
         "operator.bootstrap" => "operator",
-        "publish" => "editor",
+        "publish" | "secret.set" | "secret.get" | "secret.delete" | "run" => "editor",
         "member.invite" | "member.invitations" | "member.revoke" | "member.remove"
         | "member.role" => "owner",
-        "sync" | "member.list" | "member.leave" => "member",
+        "sync" | "member.list" | "member.leave" | "secret.list" => "member",
         "repo.add" | "repo.ensure" | "repo.sync" => "project",
         "whoami" | "logout" => "connection",
         _ => "local",
@@ -405,6 +435,10 @@ fn effect(op: &str) -> &'static str {
         "workspace.fill" => "add missing template files locally",
         "operator.bootstrap" => "verify or create a Workspace and print deployment instructions",
         "cleanup" => "inspect or remove expired client-owned files",
+        "secret.get" => "reveal one value in a private terminal",
+        "secret.set" => "create or replace a variable for the whole team",
+        "secret.delete" => "remove a variable for the whole team",
+        "run" => "execute a program with the team table filling gaps in the current environment",
         "schedule.add" => "save a disabled local task",
         "schedule.enable" => "authorize a recurring command and install a user timer",
         "schedule.disable" => "revoke recurring approval and disable the timer",
@@ -428,6 +462,29 @@ fn effect(op: &str) -> &'static str {
         _ => "inspect",
     }
 }
+// Never echo an unexpected value, NAME=value or program argument in parser
+// diagnostics. Only inspect global options up to the top-level command.
+pub fn private_input_error(args: &[std::ffi::OsString]) -> Option<Error> {
+    let mut words = args.iter().skip(1);
+    while let Some(word) = words.next() {
+        let message = match word.to_str()? {
+            "--workspace" => {
+                words.next()?;
+                continue;
+            }
+            "--non-interactive" | "--json" => continue,
+            opt if opt.starts_with("--workspace=") => continue,
+            "secret" => "Use th secret --help. Enter values privately or use --stdin --apply.",
+            "run" => "Use th run [--dry-run] -- PROGRAM [ARGS...]. Place th options before --.",
+            _ => return None,
+        };
+        return Some(Error::input("INVALID_ARGUMENT", message).data(json!({
+            "stage":"input","started":false,"next_action":message
+        })));
+    }
+    None
+}
+
 // Report only declared flags. Rendered parser errors can contain private user input.
 pub fn argument_conflict(error: &clap::Error) -> Error {
     use clap::error::ContextKind::{InvalidArg, PriorArg};
@@ -494,13 +551,42 @@ fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
                 json!("one explicit name and its exact previous link target, never with --all");
         }
     }
+    if id.starts_with("secret.") || id == "run" {
+        v["workspace_required"] = json!(true);
+        v["team_required"] = json!(true);
+        match id {
+            "secret.set" => {
+                v["unattended_forms"] =
+                    json!([{"required":["name","stdin","apply"],"effect":effect(id)}]);
+            }
+            "secret.delete" => {
+                v["unattended_forms"] = json!([{"required":["name","apply"],"effect":effect(id)}]);
+            }
+            "secret.get" => v["unattended_forms"] = json!([]),
+            "run" => {
+                v["separator"] = json!(
+                    "Place all th options before --, followed by the program and its arguments"
+                );
+                v["unattended_forms"] =
+                    json!([{"required":["program"],"preview":"dry-run","effect":effect(id)}]);
+                v["exit_status"] = json!(
+                    "Returns the child's exit status after launch. With --json before --, only launch metadata is printed."
+                );
+            }
+            _ => {}
+        }
+    }
     if id.starts_with("schedule.") {
         v["workspace_required"] = json!(true);
         if matches!(id, "schedule.run" | "schedule.enable") {
             v["child_environment"] = json!({
                 "TH_RUN_ID":"The run_id recorded before this start",
-                "TH_WORKSPACE_ROOT":"Absolute path of the registered checkout"
+                "TH_WORKSPACE_ROOT":"Absolute path of the registered checkout",
+                "TH_SECRETS_CONTEXT":"Team and account marker when --with-secrets is authorized"
             });
+            v["with_secrets"] = json!(
+                "Requires team Owner or Editor. Existing task environment values win. Review all team names again after additions, deletions or replacements."
+            );
         } else if id == "schedule.add" {
             v["separator"] =
                 json!("Place all options before --, followed by the program and its arguments");
@@ -519,6 +605,9 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     "login"=>"browser authorization may be required",
     "skill.install"=>"optional terminal selection, explicit names or --all for automation",
     "init"=>"may prompt to replace a stale registration in a terminal",
+    "secret.set"=>"hidden terminal input and confirmation, or --stdin --apply for trusted automation",
+    "secret.delete"=>"confirm in a terminal or authorize with --apply",
+    "secret.get"=>"private terminal and confirmation required",
     "schedule.run"|"schedule.enable"|"publish" => "confirm in a terminal, execute with --apply or save and confirm a review",
     "operator.bootstrap"|"member.invite"=>"personal terminal required",
     "member.leave"|"member.remove"|"member.revoke"=>"explicit confirmation",
@@ -529,6 +618,10 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
         v["arguments"] = arguments(c, id);
         forms(c, id, reviewed, &mut v);
         v["recovery"] = json!(match id {
+            "secret.set" | "secret.delete" =>
+                "Check the current team and revision with th sync and th secret list before retrying a write.",
+            "run" | "secret.get" | "secret.list" =>
+                "Check the registered team and th sync. If a program already started, verify its effects before retrying.",
             id if id.starts_with("schedule.") =>
                 "Inspect schedule status and logs before retrying. Check changed inputs before authorizing the task again.",
             "skill.install" =>
@@ -553,6 +646,12 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             _ => "Check the target, inputs and reported blockers before retrying.",
         });
         v["output"] = json!(match id {
+            "run" =>
+                "team, revision, last access check, names, collisions and launch status. Existing environment values win for collisions, even when empty. No child output in JSON mode.",
+            "secret.set" | "secret.delete" =>
+                "team, name, action, revision, local refresh status and affected local tasks",
+            "secret.list" => "team, role and revision with names or a Viewer declaration report",
+            "secret.get" => "private terminal only. No successful JSON form.",
             "operator.seed" | "workspace.fill" =>
                 "path, template, dry_run, created, would_create and preserved paths",
             "cleanup" => "dry_run, candidates, removed, protected items and warnings",

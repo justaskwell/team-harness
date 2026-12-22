@@ -111,7 +111,21 @@ pub fn run(
         ctx.use_scratch_objects()?;
     }
     match op {
-        "init" | "sync" => ctx.sync(m, op == "init"),
+        "init" | "sync" => {
+            let updating = op == "init" || (!m.get_flag("dry-run") && !m.get_flag("fetch-only"));
+            let secrets = updating.then(|| {
+                crate::secrets::refresh(&connection.record, false, || ctx.session_token())
+            });
+            let mut result = ctx.sync(m, op == "init");
+            if let Some(report) = secrets {
+                match &mut result {
+                    Ok(v) => v["secrets"] = report,
+                    Err(e) if e.data.is_null() || e.data.is_object() => e.data["secrets"] = report,
+                    Err(_) => {}
+                }
+            }
+            result
+        }
         "status" => ctx.status(m),
         "diff" => ctx.diff(m),
         "publish" => ctx.publish(m, interactive),

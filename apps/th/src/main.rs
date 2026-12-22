@@ -7,6 +7,8 @@ mod resources;
 mod review;
 mod runtime;
 mod schedule;
+mod secret_commands;
+mod secrets;
 mod team;
 mod update;
 mod workspace;
@@ -55,6 +57,9 @@ fn execute(m: &ArgMatches) -> Result<Value> {
         let mut data = resources::inspect(op, m, found.as_ref())?;
         if let Some(name) = m.get_one::<String>("skill") {
             data["schedule"] = schedule::skill_diagnostics(found.as_ref(), name);
+            if let Some(w) = found.as_ref().filter(|w| w.binding.mode == "team") {
+                data["secret_requirements"] = secrets::requirements(w, name);
+            }
             return Ok(data);
         }
         data["storage"] = workspace::diagnostics()?;
@@ -67,7 +72,13 @@ fn execute(m: &ArgMatches) -> Result<Value> {
     if op == "status"
         && let Some(id) = m.get_one::<String>("for")
     {
-        return readiness(id, found.as_ref());
+        let mut report = readiness(id, found.as_ref())?;
+        if secret_commands::handles(id)
+            && let Some(info) = found.as_ref().and_then(secrets::status)
+        {
+            report["secrets"] = info;
+        }
+        return Ok(report);
     }
     if op.starts_with("member.") || matches!(op, "logout" | "whoami") {
         let selector = m.get_one::<String>("team").map(String::as_str);
@@ -115,6 +126,9 @@ fn workspace_op(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> R
     if op.starts_with("schedule.") {
         return schedule::run(op, m, w, interactive);
     }
+    if secret_commands::handles(op) {
+        return secret_commands::execute(op, m, w, interactive);
+    }
     let inspect = matches!(
         op,
         "diff" | "repo.show" | "repo.list" | "repo.search" | "repo.status"
@@ -136,6 +150,15 @@ fn workspace_op(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> R
     } else {
         team::run(op, m, &w.root, &w.team()?, interactive)?
     };
+    if op == "status"
+        && result["requests"].is_array()
+        && let Some(info) = secrets::status(w)
+    {
+        result["secrets"] = info;
+    }
+    if adopting && result["secrets"].is_object() {
+        result["secrets"]["schedules"] = schedule::secrets_status(w);
+    }
     if adopting && result["changed"] == true {
         schedule::renew::after_sync(w, guard, prior.as_ref(), &mut result);
     }
@@ -166,6 +189,56 @@ impl Readiness {
             self.action = next.map(str::to_owned);
         }
     }
+
+    fn authority(&mut self, id: &str, auth: &str, w: Option<&Workspace>) {
+        let mut denied = false;
+        if needs_root(id) && w.is_none() {
+            self.add("WORKSPACE_REQUIRED", false, Some("workspace.list"), true);
+        } else if secret_commands::handles(id)
+            && let Some(w) = w
+            && let Err(e) = secret_commands::check(id, w)
+        {
+            let next = match e.code.as_str() {
+                "TEAM_REQUIRED" => "workspace.list",
+                "LOGIN_REQUIRED" => "login",
+                _ => "sync",
+            };
+            self.add(&e.code, e.exit == 3, Some(next), true);
+        } else if matches!(id, "secret.get" | "secret.list" | "run") {
+            // Cached access is deliberately usable when the team service is offline.
+            if id == "secret.get" {
+                self.add("PRIVATE_TERMINAL_REQUIRED", true, None, true);
+            }
+        } else if matches!(auth, "member" | "owner" | "editor" | "connection") {
+            let bound = match w {
+                Some(w) => w.team(),
+                None => connection(None),
+            };
+            match bound.and_then(|t| identity::verified(&t.record)) {
+                Ok(v) => {
+                    let role = v["role"].as_str().unwrap_or_default().to_ascii_lowercase();
+                    if v["verified"] != true || role.is_empty() {
+                        self.add("UNVERIFIED", false, None, false);
+                    } else {
+                        denied = (auth == "owner" && role != "owner")
+                            || (auth == "editor" && !matches!(role.as_str(), "editor" | "owner"))
+                            || (id == "member.leave" && role == "owner");
+                    }
+                }
+                Err(e) => {
+                    let next = match e.code.as_str() {
+                        "LOGIN_REQUIRED" => Some("login"),
+                        "TEAM_REQUIRED" => Some("workspace.list"),
+                        _ => None,
+                    };
+                    self.add(&e.code, e.exit == 3, next, matches!(e.exit, 2..=4));
+                }
+            }
+        }
+        if denied {
+            self.add("ROLE_REQUIRED", true, None, true);
+        }
+    }
 }
 fn needs_root(id: &str) -> bool {
     matches!(
@@ -179,6 +252,7 @@ fn needs_root(id: &str) -> bool {
             | "skill.uninstall"
     ) || id.starts_with("repo.")
         || id.starts_with("schedule.")
+        || secret_commands::handles(id)
 }
 fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
     if !cli::known(id) {
@@ -192,35 +266,7 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
     if auth == "operator" {
         report.add("PRIVATE_TERMINAL_REQUIRED", true, None, true);
     }
-    let mut denied = false;
-    if needs_root(id) && w.is_none() {
-        report.add("WORKSPACE_REQUIRED", false, Some("workspace.list"), true);
-    } else if matches!(auth, "member" | "owner" | "editor" | "connection") {
-        let bound = match w {
-            Some(w) => w.team(),
-            None => connection(None),
-        };
-        match bound.and_then(|t| identity::verified(&t.record)) {
-            Ok(v) => {
-                let role = v["role"].as_str().unwrap_or_default().to_ascii_lowercase();
-                if v["verified"] != true || role.is_empty() {
-                    report.add("UNVERIFIED", false, None, false);
-                } else {
-                    denied = (auth == "owner" && role != "owner")
-                        || (auth == "editor" && !matches!(role.as_str(), "editor" | "owner"))
-                        || (id == "member.leave" && role == "owner");
-                }
-            }
-            Err(e) => {
-                let next = match e.code.as_str() {
-                    "LOGIN_REQUIRED" => Some("login"),
-                    "TEAM_REQUIRED" => Some("workspace.list"),
-                    _ => None,
-                };
-                report.add(&e.code, e.exit == 3, next, matches!(e.exit, 2..=4));
-            }
-        }
-    }
+    report.authority(id, auth, w);
     if id == "publish"
         && let Some(w) = w
         && w.binding.mode == "team"
@@ -247,9 +293,6 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
             Err(e) if e.code == "LOGIN_REQUIRED" => {}
             Err(e) => report.add(&e.code, false, Some("doctor"), e.exit != 1),
         }
-    }
-    if denied {
-        report.add("ROLE_REQUIRED", true, None, true);
     }
     if matches!(id, "schedule.run" | "schedule.enable")
         && let Some(w) = w
@@ -310,10 +353,10 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let mut operation = String::new();
-    let result = match cli::cli().try_get_matches_from(args) {
+    let result = match cli::cli().try_get_matches_from(&args) {
         Ok(m) => {
             operation = cli::leaf(&m).0;
-            if !inspect {
+            if !inspect && !secret_commands::handles(&operation) {
                 update::schedule(&operation);
             }
             execute(&m).map(|mut data| {
@@ -322,6 +365,12 @@ fn main() -> ExitCode {
                 }
                 data
             })
+        }
+        Err(e)
+            if e.exit_code() != 0
+                && let Some(err) = cli::private_input_error(&args) =>
+        {
+            Err(err)
         }
         Err(e) if !machine || e.exit_code() == 0 => {
             let _ = e.print();
@@ -350,15 +399,16 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
+            let exit = secret_commands::exit_code(&e);
             if machine {
-                println!("{}", e.response());
+                println!("{}", secret_commands::diagnose(&operation, e).response());
             } else {
                 eprintln!("{}: {}", e.code, e.message);
                 if !e.data.is_null() {
                     eprint!("{}", output::error_details(&e.code, e.data));
                 }
             }
-            ExitCode::from(e.exit)
+            ExitCode::from(exit)
         }
     }
 }

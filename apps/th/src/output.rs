@@ -94,6 +94,7 @@ fn command_line(args: &[Value]) -> String {
 
 pub fn error_details(code: &str, data: Value) -> String {
     match code {
+        "INVALID_ARGUMENT" if data["stage"] == "input" => String::new(),
         "RECEIPT_PENDING" => String::new(),
         "ALIGNMENT_PENDING" => format!(
             "Local update blocked by {}.\n",
@@ -156,6 +157,7 @@ fn login(data: &Value) -> String {
         cell(&data["account_id"]),
         cell(&data["role"])
     );
+    secrets_status(&mut out, &data["secrets"]);
     let Ok(rows) = crate::config().and_then(|c| crate::workspace::registrations(&c)) else {
         out.push_str("Run th workspace list to find your workspace.\n");
         return out;
@@ -272,6 +274,7 @@ fn team_status(data: &Value) -> String {
             );
         }
     }
+    secrets_status(&mut out, &data["secrets"]);
     local_changes(&mut out, data, &root);
     out
 }
@@ -321,7 +324,7 @@ pub fn task_prompt(data: &Value) -> String {
             cell(&data["next_run_at"])
         )
     };
-    format!(
+    let mut out = format!(
         "{}  {timing}\nWorkspace  {}\nDirectory  {}\nCommand  {}\nProgram  {}    Timeout  {}s\n",
         cell(&data["task"]),
         cell(&data["workspace"]),
@@ -329,7 +332,19 @@ pub fn task_prompt(data: &Value) -> String {
         command_line(inputs["argv"].as_array().unwrap()),
         cell(&inputs["program"]),
         plan["timeout"]
-    )
+    );
+    let secrets = &plan["secrets"];
+    if secrets.is_object() {
+        let _ = writeln!(
+            out,
+            "Team  {}    Revision  {}\nAll team variables  {}\n{}",
+            cell(&secrets["team"]),
+            cell(&secrets["revision"]),
+            names(&secrets["names"]),
+            cell(&secrets["warning"])
+        );
+    }
+    out
 }
 
 fn schedule_guidance(out: &mut String, row: &Value) {
@@ -372,7 +387,154 @@ pub fn renew_prompt(rows: &[Value]) -> String {
     out
 }
 
+fn names(list: &Value) -> String {
+    let items = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(cell)
+        .collect::<Vec<_>>();
+    if items.is_empty() {
+        "(none)".into()
+    } else {
+        items.join(", ")
+    }
+}
+
+fn secrets_status(out: &mut String, data: &Value) {
+    match data["status"].as_str() {
+        Some("cached") => {
+            let _ = writeln!(
+                out,
+                "Team Secrets  revision {}    Access last checked {}    Remote freshness unknown",
+                cell(&data["revision"]),
+                cell(&data["checked_at"])
+            );
+        }
+        Some("ready") => {
+            let _ = writeln!(
+                out,
+                "Team Secrets ready. Revision  {}",
+                cell(&data["revision"])
+            );
+        }
+        Some("viewer") => out.push_str("Team Secrets  Viewer access to declared gaps only.\n"),
+        Some("unavailable") => {
+            let _ = writeln!(
+                out,
+                "Could not refresh team Secrets ({}). Check access and run th sync.",
+                cell(&data["code"])
+            );
+        }
+        Some("denied" | "signed_out" | "suspended") => {
+            out.push_str("Team Secrets access disabled.\n");
+        }
+        _ => {}
+    }
+    if data["rotation_recommended"] == true {
+        out.push_str("Rotate previously accessible credentials at their issuers. Offline copies may still work.\n");
+    }
+    for task in data["schedules"].as_array().into_iter().flatten() {
+        if task["status"] == "current" {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "{}  {} ({})",
+            cell(&task["task"]),
+            cell(&task["status"]),
+            cell(&task["code"])
+        );
+        for key in ["added", "removed", "recreated"] {
+            let changed = &task["secrets"][key];
+            if changed.as_array().is_some_and(|v| !v.is_empty()) {
+                let _ = writeln!(out, "  {key}  {}", names(changed));
+            }
+        }
+        if let Some(args) = task["next_command"].as_array() {
+            let _ = writeln!(out, "Review with {}", command_line(args));
+        }
+    }
+}
+
+fn secret_output(op: &str, data: &Value) -> Option<String> {
+    let mut out = String::new();
+    match op {
+        "secret.get" => {} // Already displayed once on the controlling terminal.
+        "secret.list" if !data["names"].is_array() => {
+            let _ = writeln!(
+                out,
+                "Team  {}    Viewer access\nDeclared  {}",
+                cell(&data["team"]),
+                names(&data["declarations"])
+            );
+            if data["missing"].is_array() {
+                let _ = writeln!(out, "Missing  {}", names(&data["missing"]));
+            } else {
+                out.push_str("Missing declarations unknown. A current report is required.\n");
+            }
+            out.push_str("Only Owners and Editors can read, change or use team Secrets.\n");
+        }
+        "run" | "secret.list" => {
+            let _ = writeln!(
+                out,
+                "Team  {}    Revision  {}\nAccess last checked  {}    Remote freshness unknown\nAll team variables  {}",
+                cell(&data["team"]),
+                cell(&data["revision"]),
+                cell(&data["checked_at"]),
+                names(&data["names"])
+            );
+            if op == "run" {
+                let _ = writeln!(
+                    out,
+                    "Existing environment values kept instead of team values  {}\nPreview only. The program and its descendants can read every injected value.",
+                    names(&data["collisions"])
+                );
+            }
+        }
+        "secret.set" | "secret.delete" => {
+            let _ = writeln!(
+                out,
+                "{}  {}    Team  {}    Revision  {}\nOther devices see this change after sync.",
+                if op == "secret.delete" {
+                    "Deleted"
+                } else {
+                    "Saved"
+                },
+                cell(&data["name"]),
+                cell(&data["team"]),
+                cell(&data["revision"])
+            );
+            if data["local_updated"] == false {
+                out.push_str("Saved remotely. Run th sync to refresh this device before use.\n");
+            }
+            if data["affected_tasks"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+            {
+                let _ = writeln!(
+                    out,
+                    "Affected local tasks  {}",
+                    names(&data["affected_tasks"])
+                );
+            }
+            if data["shell_collision"] == true {
+                out.push_str("Direct launches keep the existing environment value, including an empty string.\n");
+            }
+        }
+        "member.role" | "member.remove" if data["rotation_recommended"] == true => {
+            out.push_str(&human(data.clone()));
+            secrets_status(&mut out, data);
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
 pub fn list(op: &str, data: Value) -> String {
+    if let Some(out) = secret_output(op, &data) {
+        return out;
+    }
     match op {
         "login" if data["verified"] == true => return login(&data),
         "status" if data["requests"].is_array() => return team_status(&data),
@@ -382,6 +544,7 @@ pub fn list(op: &str, data: Value) -> String {
             } else {
                 String::from("No workspace changes.\n")
             };
+            secrets_status(&mut out, &data["secrets"]);
             for path in data["updated_paths"].as_array().into_iter().flatten() {
                 let _ = writeln!(out, "  {}", cell(path));
             }

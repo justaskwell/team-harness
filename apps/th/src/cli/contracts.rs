@@ -8,14 +8,13 @@ const PERSONAL: &str = "mode:string head:string?";
 const REVIEW: &str = "mode:string review_id:string confirm_command:array";
 const SNAPSHOT: &str = "message:string author:object? team:string connection_id:string workspace_id:string account_id:string base:string head:string has_personal_commits:boolean expected_tree:string paths:array files:integer raw_bytes:integer encoded_bytes:integer exceeds_size_limit:boolean capacity_verified:boolean selection:array remaining_files:integer remaining:array patch:string warnings:array";
 const RECEIPT: &str = "preview_id:string request_id:string status:string base:string commit:string? tree:string? reason:string? alignment?:object alignment_pending?:boolean";
-const MEMBER: &str =
-    "operation_id:string workspace_id:string target:string role:string? verified:boolean";
+const MEMBER: &str = "operation_id:string workspace_id:string target:string role:string? verified:boolean rotation_recommended?:boolean potentially_exposed?:array";
 const DOCTOR: &str = "cli_version:string executable:string managed:boolean git:string? guidance:object agent_entries:array instructions:array workspace:string? mode:string? connections:integer official_skill:array skill_summary:object skills:array warnings:array storage:object schedules:array repository?:object";
-const SKILL_DIAGNOSTICS: &str =
-    "name:string workspace:string? skills:array warnings:array schedule:object";
-const TASK: &str = "task:string source:string local_id:string enabled:boolean timer_state:string backend:string next_run_at:string? catch_up:string overrides?:object recommended_cron?:string recommended_timeout?:integer description?:string cron?:string timeout?:integer inputs?:object active_run?:object last_run:object? active_run_id:string? approval:string blockers:array";
+const SKILL_DIAGNOSTICS: &str = "name:string workspace:string? skills:array warnings:array schedule:object secret_requirements?:object";
+const TASK: &str = "task:string source:string local_id:string enabled:boolean timer_state:string backend:string next_run_at:string? catch_up:string overrides?:object recommended_cron?:string recommended_timeout?:integer description?:string cron?:string timeout?:integer inputs?:object active_run?:object last_run:object? active_run_id:string? approval:string blockers:array secrets?:object";
 const PLAN: &str = "operation:string local_id:string task:string source:string backend:string blockers:array workspace:string user_id:integer plan:object timer_state?:string next_run_at?:string";
-const RUN: &str = "local_id:string task:string run_id:string started_at:string scheduled_at:string? trigger:string outcome:string revision:string digest:string confirmation:string? process_group?:integer? finished_at:string duration_ms:integer exit_code:integer? signal:integer? findings:integer? summary?:string cleanup_incomplete:boolean log_warning?:string";
+const RUN: &str = "local_id:string task:string run_id:string started_at:string scheduled_at:string? trigger:string outcome:string revision:string digest:string confirmation:string? process_group?:integer? finished_at:string duration_ms:integer exit_code:integer? signal:integer? findings:integer? summary?:string cleanup_incomplete:boolean log_warning?:string secrets?:object";
+const LAUNCH: &str = "team:string revision:string checked_at:string freshness:string names:array collisions:array stage:string started:boolean";
 
 fn variant(form: &str, parts: &[&str]) -> Value {
     let mut fields = json!({});
@@ -40,9 +39,11 @@ pub(super) fn output_schema(id: &str) -> Value {
         "workspace.forget" => one(
             "path:string forgotten:boolean local_id?:string mode?:string team?:string? connection_id?:string?",
         ),
-        "init" => one("path:string local_id:string mode:string created:boolean team?:object"),
+        "init" => one(
+            "path:string local_id:string mode:string created:boolean team?:object secrets?:object",
+        ),
         "login" | "whoami" => one(
-            "team:string connection_id:string workspace_id:string account_id:string role:string verified:boolean version:integer",
+            "team:string connection_id:string workspace_id:string account_id:string role:string verified:boolean version:integer secrets?:object",
         ),
         "logout" => one(
             "signed_out:boolean remote_confirmed:boolean? operation_id?:string connection_id?:string",
@@ -82,6 +83,7 @@ pub(super) fn output_schema(id: &str) -> Value {
             one("mode?:string items:array dry_run:boolean changed:integer")
         }
         "publish" | "status" | "diff" | "sync" => checkout_variants(id),
+        id if crate::secret_commands::handles(id) => secret_variants(id),
         "schedule.show" => one(TASK),
         "schedule.list" | "schedule.status" => {
             let mut forms = vec![variant("page", &[PAGE, "warnings:array local_id:string"])];
@@ -106,7 +108,7 @@ pub(super) fn output_schema(id: &str) -> Value {
                 &[if id == "schedule.run" {
                     RUN
                 } else {
-                    "local_id:string task:string enabled:boolean removed:boolean active_run:object? revision:string operation:string next_run_at?:string"
+                    "local_id:string task:string enabled:boolean removed:boolean active_run:object? revision:string operation:string next_run_at?:string secrets?:object"
                 }],
             ),
         ],
@@ -126,6 +128,38 @@ pub(super) fn output_schema(id: &str) -> Value {
     json!({"variants":variants})
 }
 
+fn secret_variants(id: &str) -> Vec<Value> {
+    match id {
+        "run" => vec![
+            variant("dry-run", &[LAUNCH, "mode:string"]),
+            variant("result", &[LAUNCH, "exit_code:integer? signal:integer?"]),
+        ],
+        "secret.list" => vec![
+            variant(
+                "names",
+                &[
+                    "team:string role:string revision:string checked_at:string freshness:string names:array",
+                ],
+            ),
+            variant(
+                "viewer",
+                &[
+                    "team:string role:string revision:string? checked_at:string declarations:array missing:array? status:string",
+                ],
+            ),
+        ],
+        "secret.set" | "secret.delete" => vec![variant(
+            "result",
+            &[
+                "team:string revision:string name:string action:string local_updated:boolean affected_tasks:array shell_collision:boolean",
+            ],
+        )],
+        // A revealed value is never a machine-readable response.
+        "secret.get" => vec![variant("private-terminal", &[])],
+        _ => unreachable!("Missing secret contract for {id}"),
+    }
+}
+
 fn checkout_variants(id: &str) -> Vec<Value> {
     match id {
         "publish" => vec![
@@ -138,7 +172,7 @@ fn checkout_variants(id: &str) -> Vec<Value> {
             variant(
                 "for",
                 &[
-                    "operation:string prerequisites_met:boolean? blockers:array next_action:string? authority:string",
+                    "operation:string prerequisites_met:boolean? blockers:array next_action:string? authority:string secrets?:object",
                 ],
             ),
             variant("preview", &[CHECKOUT, REVIEW, SNAPSHOT]),
@@ -148,7 +182,7 @@ fn checkout_variants(id: &str) -> Vec<Value> {
                 "team",
                 &[
                     CHECKOUT,
-                    "base:string? published:string? downloaded:string? head:string? verified:string? last_verified:object? adoption_pending:boolean previews:array requests:array notices:array agent_entry:boolean skills:boolean latest?:string remote_error?:string alignment_pending?:string items?:array total_items?:integer next_cursor?:string? scope?:string",
+                    "base:string? published:string? downloaded:string? head:string? verified:string? last_verified:object? adoption_pending:boolean previews:array requests:array notices:array secrets?:object agent_entry:boolean skills:boolean latest?:string remote_error?:string alignment_pending?:string items?:array total_items?:integer next_cursor?:string? scope?:string",
                 ],
             ),
         ],
@@ -181,13 +215,16 @@ fn checkout_variants(id: &str) -> Vec<Value> {
             ),
             variant(
                 "fetch-only",
-                &[CHECKOUT, "target:string downloaded:string adopted:string?"],
+                &[
+                    CHECKOUT,
+                    "target:string downloaded:string adopted:string? secrets?:object",
+                ],
             ),
             variant(
                 "adopt",
                 &[
                     CHECKOUT,
-                    "target?:string downloaded:string? adopted:string changed:boolean updated_paths?:array schedules?:array head:string latest:string recovery_ref?:string? agents_md?:boolean skills_directory?:boolean",
+                    "target?:string downloaded:string? adopted:string changed:boolean updated_paths?:array schedules?:array head:string latest:string recovery_ref?:string? agents_md?:boolean skills_directory?:boolean secrets?:object",
                 ],
             ),
         ],

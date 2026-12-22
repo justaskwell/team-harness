@@ -1,15 +1,15 @@
 //! Persist the claim before starting the process. A crash never authorizes replay.
 use super::{
-    Store, Task, Workspace, changed, check_inputs, defined, effective, engine, fingerprint, native,
-    stamp, validate_name,
+    Scope, Store, Task, Workspace, changed, check_inputs, defined, effective, engine, fingerprint,
+    native, stamp, store::Runs, validate_name,
 };
-use crate::{Error, Result, workspace};
+use crate::{Error, Result, secrets, workspace};
 use serde_json::{Value, json};
 use std::fs::File;
 
 fn result(record: Value) -> Result<Value> {
     let (exit, code) = match record["outcome"].as_str() {
-        Some("success" | "findings") => return Ok(record),
+        Some("success" | "findings" | "skipped") => return Ok(record),
         Some("running" | "unknown") => (5, "SCHEDULE_OUTCOME_UNKNOWN"),
         Some("timeout") => (1, "SCHEDULE_TIMEOUT"),
         Some("blocked") => (4, "SCHEDULE_REVIEW_REQUIRED"),
@@ -32,36 +32,116 @@ fn pending(run: Value) -> Error {
     .data(run)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Trigger<'a> {
+    Manual(Option<&'a str>),
+    Timer(&'a str),
+}
+
+impl Trigger<'_> {
+    fn claim(self, claims: &mut Runs) -> Result<bool> {
+        if let Self::Timer(due) = self {
+            if let Some(last) = &claims.occurrence
+                && parse(last)? >= parse(due)?
+            {
+                return Ok(false);
+            }
+            claims.occurrence = Some(due.into());
+        }
+        Ok(true)
+    }
+
+    fn failure(self, e: &Error) -> &'static str {
+        if matches!(self, Self::Timer(_)) && e.code == "SECRETS_KEYSTORE_LOCKED" {
+            "skipped"
+        } else if e.exit == 1 {
+            "failed"
+        } else {
+            "blocked"
+        }
+    }
+}
+
+fn prepare(w: &Workspace, scope: &Scope, record: &mut Value) -> Result<secrets::Table> {
+    record["secrets"] = json!({"delivery":"not_delivered"});
+    let table = secrets::load(w)?;
+    if !scope.covers(&Scope::capture(&table)) {
+        return Err(changed());
+    }
+    record["secrets"] = json!({
+        "team":table.team,"revision":table.revision,"checked_at":table.checked_at,
+        "source":"local_snapshot","freshness":"unknown","delivery":"planned"
+    });
+    Ok(table)
+}
+
+fn delivery(launched: &Result<Value>, record: &Value) -> &'static str {
+    match launched {
+        Err(_) if record["process_group"].is_null() => "not_delivered",
+        // The gate helper uses 125/126 if it cannot hand off. An executable
+        // can return those same codes, so avoid claiming successful delivery.
+        Ok(data)
+            if data["cleanup_incomplete"] == false
+                && data["outcome"] != "timeout"
+                && data["exit_code"]
+                    .as_i64()
+                    .is_some_and(|n| !matches!(n, 125 | 126)) =>
+        {
+            "delivered"
+        }
+        _ => "uncertain",
+    }
+}
+
 pub(super) fn start(
     w: &Workspace,
     store: &Store,
     task: &Task,
     inputs: &Value,
     guard: File,
-    occurrence: Option<&str>,
-    token: Option<&str>,
+    trigger: Trigger<'_>,
+    scope: Option<&Scope>,
 ) -> Result<Value> {
+    let (occurrence, token) = match trigger {
+        Trigger::Manual(token) => (None, token),
+        Trigger::Timer(due) => (Some(due), None),
+    };
     let mut claims = store.runs()?;
     if let Some(active) = claims.active {
         return Err(pending(active));
     }
-    if let Some(due) = occurrence {
-        if let Some(last) = &claims.occurrence
-            && parse(last)? >= parse(due)?
-        {
-            return Ok(json!({"outcome":"skipped","reason":"already_claimed"}));
-        }
-        claims.occurrence = Some(due.into());
+    if !trigger.claim(&mut claims)? {
+        return Ok(json!({"outcome":"skipped","reason":"already_claimed"}));
     }
     let run_id = uuid::Uuid::new_v4().to_string();
     let mut record = json!({"local_id":store.id,"task":task.name,"run_id":run_id,
         "started_at":stamp(),"scheduled_at":occurrence,"trigger":if occurrence.is_some(){"timer"}else{"manual"},
         "outcome":"running","revision":store.settings()?.revision,"digest":inputs["digest"],"confirmation":token});
+    // Claim even an occurrence whose key store is locked. A repeated wake
+    // for this same minute must not cause a late delivery after unlock.
+    // Finish the potentially slow package copy before loading any plaintext.
+    let prepared = engine::stage(&w.root, task, inputs).and_then(|stage| {
+        let table = scope.map(|s| prepare(w, s, &mut record)).transpose()?;
+        Ok((stage, table))
+    });
     claims.active = Some(record.clone());
     store.save_runs(&claims)?;
-    let launched = engine::execute(&w.root, task, inputs, &run_id, Some((guard, store)));
+    let launched = prepared.and_then(|(stage, table)| {
+        engine::run(
+            &w.root,
+            task,
+            inputs,
+            stage.path(),
+            &run_id,
+            Some((guard, store)),
+            table,
+        )
+    });
     if let Some(active) = store.runs()?.active {
         record["process_group"] = active["process_group"].clone();
+    }
+    if scope.is_some() {
+        record["secrets"]["delivery"] = json!(delivery(&launched, &record));
     }
     match &launched {
         Ok(data) => record
@@ -69,7 +149,7 @@ pub(super) fn start(
             .unwrap()
             .extend(data.as_object().unwrap().clone()),
         Err(e) => {
-            record["outcome"] = json!(if e.exit == 1 { "failed" } else { "blocked" });
+            record["outcome"] = json!(trigger.failure(e));
             record["code"] = json!(e.code);
         }
     }
@@ -92,7 +172,9 @@ pub(super) fn start(
     if store.log(&record).is_err() {
         record["log_warning"] = json!("LOG_WRITE_FAILED");
     }
-    if let Err(e) = launched {
+    if let Err(e) = launched
+        && record["outcome"] != "skipped"
+    {
         return Err(e.data(record));
     }
     result(record)
@@ -125,7 +207,7 @@ fn trigger(store: &Store, revision: &str) -> Result<Value> {
         &settings,
     );
     let input = check_inputs(&w, &task)?;
-    if fingerprint(&w, &task, &input)? != grant.fingerprint {
+    if fingerprint(&w, &task, &input, grant.secrets.as_ref())? != grant.fingerprint {
         return Err(changed());
     }
     let due = native::occurrence(&grant.cron)?;
@@ -136,7 +218,15 @@ fn trigger(store: &Store, revision: &str) -> Result<Value> {
         return Ok(json!({"outcome":"skipped","reason":"before_enablement"}));
     }
     let _lease = store.claim()?;
-    start(&w, store, &task, &input, guard, Some(&due), None)
+    start(
+        &w,
+        store,
+        &task,
+        &input,
+        guard,
+        Trigger::Timer(&due),
+        grant.secrets.as_ref(),
+    )
 }
 
 pub fn worker(id: &str, name: &str, revision: &str) -> Result<()> {
@@ -157,7 +247,7 @@ pub fn worker(id: &str, name: &str, revision: &str) -> Result<()> {
         let _ = check.join();
     }
     match result {
-        Ok(v) if v["outcome"] == "skipped" => {
+        Ok(v) if v["outcome"] == "skipped" && v.get("run_id").is_none() => {
             note(&store, "skipped", &v["reason"]);
             Ok(())
         }
@@ -186,4 +276,45 @@ fn note(store: &Store, outcome: &str, reason: &Value) {
         &json!({"local_id":store.id,"task":store.name,"run_id":uuid::Uuid::new_v4().to_string(),
         "trigger":"timer","outcome":outcome,"reason":reason,"finished_at":stamp()}),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locked_timer_claim_prevents_replay_after_unlock() {
+        let mut claims = Runs::default();
+        let wake = Trigger::Timer("2026-01-01T09:00:00Z");
+        assert!(wake.claim(&mut claims).unwrap());
+        let error = Error::new(3, "SECRETS_KEYSTORE_LOCKED", "locked");
+        assert_eq!(wake.failure(&error), "skipped");
+        assert_eq!(Trigger::Manual(None).failure(&error), "blocked");
+        assert_eq!(wake.failure(&changed()), "blocked");
+        let mut saved: Runs = serde_json::from_value(json!(claims)).unwrap();
+        assert!(!wake.claim(&mut saved).unwrap());
+        let next = Trigger::Timer("2026-01-02T09:00:00Z");
+        assert!(next.claim(&mut saved).unwrap());
+        assert!(!next.claim(&mut saved).unwrap());
+    }
+
+    #[test]
+    fn uncertain_delivery_is_distinct_from_a_failed_check() {
+        assert_eq!(delivery(&Err(changed()), &json!({})), "not_delivered");
+        assert_eq!(
+            delivery(&Err(changed()), &json!({"process_group":1000})),
+            "uncertain"
+        );
+        for (exit, state) in [
+            (0, "delivered"),
+            (3, "delivered"),
+            (125, "uncertain"),
+            (126, "uncertain"),
+        ] {
+            let result = Ok(json!({"exit_code":exit, "cleanup_incomplete": false}));
+            assert_eq!(delivery(&result, &Value::Null), state);
+        }
+        let timeout = Ok(json!({"outcome":"timeout","exit_code":0,"cleanup_incomplete":false}));
+        assert_eq!(delivery(&timeout, &Value::Null), "uncertain");
+    }
 }

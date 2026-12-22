@@ -1,6 +1,6 @@
 //! Private state per checkout. Timer configuration, execution claims and disposable
 //! history have different lifetimes. Keep a claim through loss of the run log.
-use super::{Task, native};
+use super::{Task, access::Scope, native};
 use crate::{Error, Result, workspace};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -75,6 +75,8 @@ pub struct Grant {
     pub fingerprint: String,
     pub activated: String,
     pub cron: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<Scope>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Settings {
@@ -136,6 +138,11 @@ impl Store<'_> {
         let mut claims = self.runs()?;
         let active = claims.active.as_mut().ok_or_else(unsafe_path)?;
         active["process_group"] = json!(group);
+        if active["secrets"].is_object() {
+            // The gate may open immediately after this write. Never infer a safe retry
+            // from a missing completion record.
+            active["secrets"]["delivery"] = json!("uncertain");
+        }
         self.save_runs(&claims)
     }
     pub fn running(&self, record: &Value) -> Result<bool> {

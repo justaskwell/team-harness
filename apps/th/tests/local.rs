@@ -20,7 +20,28 @@ fn discovery_is_offline_and_covers_the_parser() {
     let home = dir.path();
     let doc = check(home, &["schema"], 0);
     let entries = doc["data"]["operations"].as_array().unwrap();
-    assert_eq!(entries.len(), 46);
+    assert_eq!(entries.len(), 51);
+    for id in [
+        "run",
+        "secret.list",
+        "secret.get",
+        "secret.set",
+        "secret.delete",
+    ] {
+        let item = entries.iter().find(|v| v["id"] == id).unwrap();
+        assert_eq!(
+            item["authority"],
+            if id == "secret.list" {
+                "member"
+            } else {
+                "editor"
+            }
+        );
+        assert_eq!(item["team_required"], true);
+        assert_eq!(item["workspace_required"], true);
+        let status = check(home, &["status", "--for", id], 0);
+        assert_eq!(status["data"]["blockers"][0]["code"], "WORKSPACE_REQUIRED");
+    }
     for id in ["skill.install", "skill.uninstall"] {
         let item = entries.iter().find(|v| v["id"] == id).unwrap();
         assert_eq!(item["authority"], "local");
@@ -187,7 +208,20 @@ fn old_and_new_unattended_forms_match_the_parser() {
         assert_eq!(has("review"), reviewed);
         assert_eq!(has("confirm"), reviewed);
         let applies = matches!(id, "publish" | "schedule.run" | "schedule.enable");
-        assert_eq!(has("apply"), applies);
+        assert_eq!(
+            has("apply"),
+            applies || matches!(id, "secret.set" | "secret.delete")
+        );
+        assert_eq!(
+            has("with-secrets"),
+            matches!(id, "schedule.run" | "schedule.enable")
+        );
+        if id == "secret.set" {
+            assert_eq!(
+                op["unattended_forms"][0]["required"],
+                serde_json::json!(["name", "stdin", "apply"])
+            );
+        }
         if applies {
             assert_eq!(op["unattended_forms"][2]["required"][0], "apply");
             for flags in [
@@ -214,6 +248,11 @@ fn old_and_new_unattended_forms_match_the_parser() {
         &["publish", "--all", "--dry-run", "--apply"][..],
         &["publish", "--all", "--dry-run", "--review"],
         &["member", "leave", "--apply"],
+        &["secret", "set", "NAME", "--stdin"],
+        &["secret", "set", "NAME", "--apply"],
+        &["secret", "get", "NAME", "--apply"],
+        &["schedule", "run", "--with-secrets", "--confirm", "old"],
+        &["schedule", "enable", "--with-secrets", "--confirm", "old"],
         &["schedule", "run", "job", "--confirm", "old"],
         &[
             "schedule",

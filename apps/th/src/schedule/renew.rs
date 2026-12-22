@@ -1,19 +1,19 @@
 //! Offer one local decision after adoption. A completed sync stays successful
 //! even when a timer cannot be renewed.
 use super::{
-    Plan, Request, Settings, Task, changed, check_inputs, defined, effective, enable, fingerprint,
-    plan, store, unknown, validate_name,
+    Grant, Plan, Request, Settings, Task, changed, enable, plan, snapshot, store, unknown,
 };
 use crate::{Result, Workspace};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::File;
 
-fn snapshot(w: &Workspace, s: &Settings) -> Result<(Task, String)> {
-    validate_name(&s.name)?;
-    let t = effective(defined(w, &s.name, s)?.ok_or_else(unknown)?, s);
-    let fp = fingerprint(w, &t, &check_inputs(w, &t)?)?;
-    Ok((t, fp))
+// A Secrets grant must never become an ordinary batch renewal, including
+// between offering a batch to the user and applying the decision.
+fn candidate(s: &Settings) -> Option<&Grant> {
+    s.grant
+        .as_ref()
+        .filter(|g| s.name.contains('/') && !s.timer_pending && g.secrets.is_none())
 }
 
 // Only include approvals that were current before this sync. A previous
@@ -23,10 +23,7 @@ pub(crate) fn current(w: &Workspace) -> BTreeMap<String, Task> {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|s| {
-            let grant = s.grant.as_ref()?;
-            if !s.name.contains('/') || s.timer_pending {
-                return None;
-            }
+            let grant = candidate(&s)?;
             let (task, fp) = snapshot(w, &s).ok()?;
             (grant.fingerprint == fp).then_some((s.name, task))
         })
@@ -57,7 +54,7 @@ pub(crate) fn after_sync(
     };
     settings.sort_by(|a, b| a.name.cmp(&b.name));
     for s in settings {
-        let (Some(grant), Some((skill, _))) = (&s.grant, s.name.split_once('/')) else {
+        let (Some(grant), Some((skill, _))) = (candidate(&s), s.name.split_once('/')) else {
             continue;
         };
         let prefix = format!(".agents/skills/{skill}/");
@@ -125,6 +122,7 @@ fn renew(w: &Workspace, name: String, revision: &str, fp: &str) -> Result<Value>
         name,
         cron: None,
         timeout: None,
+        with_secrets: false,
     };
     let Plan {
         mut state,
@@ -133,8 +131,7 @@ fn renew(w: &Workspace, name: String, revision: &str, fp: &str) -> Result<Value>
         ..
     } = plan("schedule.enable", &request, w, vec![])?;
     if state.revision != revision
-        || state.grant.is_none()
-        || state.timer_pending
+        || candidate(&state).is_none()
         || body["plan"]["fingerprint"] != fp
     {
         return Err(changed());
@@ -144,6 +141,26 @@ fn renew(w: &Workspace, name: String, revision: &str, fp: &str) -> Result<Value>
         &mut state,
         &task.ok_or_else(unknown)?,
         fp,
+        None,
     )?;
     Ok(body["next_run_at"].clone())
+}
+
+#[test]
+fn batch_renewal_only_accepts_ordinary_skill_grants() {
+    let legacy = json!({"fingerprint":"old","activated":"2026-01-01T00:00:00Z","cron":"0 9 * * *"});
+    let mut s = Settings {
+        name: "check/daily".into(),
+        grant: Some(serde_json::from_value(legacy.clone()).unwrap()),
+        ..Settings::default()
+    };
+    assert_eq!(json!(candidate(&s).unwrap()), legacy);
+    s.grant.as_mut().unwrap().secrets = Some(
+        serde_json::from_value(json!({
+            "binding":"account-team","revision":"v1","entries":{}
+        }))
+        .unwrap(),
+    );
+    // Even access to an empty table is an explicit approval.
+    assert!(candidate(&s).is_none());
 }

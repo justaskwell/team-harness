@@ -427,7 +427,11 @@ pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
     let mut result = json!({"path":root,"local_id":b.local_id,"mode":b.mode,"created":fresh});
     if b.mode == "team" {
         let t = w.team()?;
-        result["team"] = team::run("init", m, &root, &t, interactive)?;
+        let mut team = team::run("init", m, &root, &t, interactive)?;
+        if let Some(report) = team.as_object_mut().and_then(|t| t.remove("secrets")) {
+            result["secrets"] = report;
+        }
+        result["team"] = team;
     }
     Ok(result)
 }

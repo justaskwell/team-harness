@@ -79,6 +79,9 @@ class GitFixture:
             handler.wfile.write(wire)
             return True
 
+        if path == "secrets":
+            # Older deployments may not have a Secrets endpoint.
+            return reply(404, {})
         if path.startswith("git/workspace/"):
             if self.block_fetch:
                 return reply(403, {})

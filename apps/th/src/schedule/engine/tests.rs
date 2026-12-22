@@ -6,7 +6,8 @@ use std::{
 };
 
 fn execute(root: &Path, task: &Task, plan: &Value) -> Result<Value> {
-    super::execute(root, task, plan, "test-run", None)
+    let copy = stage(root, task, plan)?;
+    process::run(root, task, plan, copy.path(), "test-run", None, None)
 }
 
 const SAMPLE: &str = r#"version: 1
@@ -119,7 +120,7 @@ fn source_edits_between_staging_and_launch_cannot_change_executed_bytes() {
     let scripts = root.join(SKILLS).join("race/scripts");
     fs::write(scripts.join("check now.sh"), "exit 5\n").unwrap();
     fs::write(scripts.join("result.json"), r#"{"findings": 9}"#).unwrap();
-    let result = process::run(root, &task, &staged, copy.path(), "test-run", None).unwrap();
+    let result = process::run(root, &task, &staged, copy.path(), "test-run", None, None).unwrap();
     assert_eq!(result["findings"], 2, "{result}");
     assert_eq!(execute(root, &task, &reviewed).unwrap_err().exit, 4);
 }

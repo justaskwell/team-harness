@@ -24,7 +24,7 @@ impl Drop for SessionLock {
     }
 }
 
-fn key(c: &Value) -> Result<String> {
+pub(super) fn key(c: &Value) -> Result<String> {
     let mut hash = Sha256::new();
     for name in [
         "connection_id",
