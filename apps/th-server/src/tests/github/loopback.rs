@@ -306,28 +306,77 @@ fn share_documents(alex: &Profile, blair: &Profile) {
     assert!(!blair.root.join(name).exists());
 }
 
-fn share_workspace_script(alex: &Profile, blair: &Profile) {
-    let path = "scripts/checks/verify.sh";
+fn share_custom_paths(alex: &Profile, blair: &Profile) {
+    let path = "tools/checks/verify.sh";
     let script = alex.root.join(path);
     let content = "#!/bin/sh\ntouch .git/workspace-script-ran\n";
     fs::create_dir_all(script.parent().unwrap()).unwrap();
     fs::write(&script, content).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(alex.root.join("scripts/draft.sh"), "# Separate draft\n").unwrap();
-    assert_eq!(alex.run(0, &["diff", "scripts/checks"])["total_items"], 1);
-    let all = alex.run(0, &["publish", "--all", "--dry-run"]);
-    assert!(all["paths"].as_array().unwrap().contains(&json!(path)));
-    let plan = alex.run(0, &["publish", "scripts/checks", "--dry-run"]);
-    assert_eq!(plan["paths"], json!([path]));
-    alex.run(0, &["publish", "scripts/checks", "--apply"]);
+    fs::write(
+        alex.root.join("Makefile"),
+        "check:\n\ttools/checks/verify.sh\n",
+    )
+    .unwrap();
+    fs::write(alex.root.join("tools/draft.sh"), "# Separate draft\n").unwrap();
+    fs::create_dir_all(alex.root.join("scripts")).unwrap();
+    fs::write(alex.root.join("scripts/local.py"), "# Local only\n").unwrap();
+    assert_eq!(alex.run(0, &["status"])["total_items"], 0);
+    assert_eq!(alex.run(0, &["diff", "tools/checks"])["total_items"], 1);
+    assert_eq!(
+        alex.run(0, &["publish", "--all", "--dry-run"])["changed"],
+        false
+    );
+    let plan = alex.run(
+        0,
+        &["publish", "tools/checks", path, "Makefile", "--dry-run"],
+    );
+    assert_eq!(plan["paths"], json!(["Makefile", path]));
+    alex.run(0, &["publish", "tools/checks", "Makefile", "--apply"]);
+
+    let makefile = blair.root.join("Makefile");
+    fs::write(&makefile, "Personal").unwrap();
+    let fetched = blair.run(0, &["sync", "--fetch-only"]);
+    let incoming = blair.run(0, &["diff", "--incoming", "Makefile"]);
+    assert_eq!(incoming["items"][0]["local_overlap"], true);
+    assert_eq!(
+        blair.run(0, &["sync", "--dry-run"])["local_overlap"],
+        json!(["Makefile"])
+    );
+    blair.run(4, &["sync"]);
+    assert_eq!(fs::read_to_string(&makefile).unwrap(), "Personal");
+    fs::remove_file(&makefile).unwrap();
+    blair.run(4, &["sync", "--to", fetched["target"].as_str().unwrap()]);
+    let nested = blair.root.join("tools/.git");
+    fs::create_dir_all(&nested).unwrap();
+    blair.run(4, &["sync"]);
+    assert!(!blair.root.join(path).exists());
+    fs::remove_dir(nested).unwrap();
     blair.run(0, &["sync"]);
+    assert!(makefile.is_file());
     let received = blair.root.join(path);
     assert_eq!(fs::read_to_string(&received).unwrap(), content);
     assert_ne!(
-        fs::metadata(received).unwrap().permissions().mode() & 0o111,
+        fs::metadata(&received).unwrap().permissions().mode() & 0o111,
         0
     );
-    assert!(!blair.root.join("scripts/draft.sh").exists());
+    assert!(!blair.root.join("tools/draft.sh").exists());
+
+    fs::write(&script, "# Edited\n").unwrap();
+    fs::remove_file(alex.root.join("Makefile")).unwrap();
+    fs::write(alex.root.join("tools/checks/new.sh"), "# Local only\n").unwrap();
+    let all = alex.run(0, &["publish", "--all", "--dry-run"]);
+    assert_eq!(all["paths"], json!(["Makefile", path]));
+    alex.run(0, &["publish", "--all", "--apply"]);
+    blair.run(0, &["sync"]);
+    assert_eq!(fs::read_to_string(&received).unwrap(), "# Edited\n");
+    assert!(!makefile.exists());
+    assert!(!blair.root.join("tools/checks/new.sh").exists());
+    fs::write(alex.root.join("Makefile"), "Recreated").unwrap();
+    assert_eq!(
+        alex.run(0, &["publish", "--all", "--dry-run"])["changed"],
+        false
+    );
     for who in [alex, blair] {
         assert!(!who.root.join(".git/workspace-script-ran").exists());
     }
@@ -378,6 +427,7 @@ fn cli_to_service() {
         assert_eq!(account["account_id"], who.user);
     }
     reject_invalid_resources(&alex);
+    share_custom_paths(&alex, &blair);
     prepare_draft(&alex);
     let preview = alex.run(
         0,
@@ -441,11 +491,10 @@ fn cli_to_service() {
         assert!(!who.root.join(".git/task-ran").exists());
     }
     share_documents(&alex, &blair);
-    share_workspace_script(&alex, &blair);
     state.revoked.store(true, Ordering::Release);
     blair.run(3, &["sync"]);
     assert!(blair.root.join(".agents/skills/task/SKILL.md").exists());
     state.stop.store(true, Ordering::Release);
     drop(TcpStream::connect(addr).unwrap());
-    assert_eq!(worker.join().unwrap(), 5);
+    assert_eq!(worker.join().unwrap(), 6);
 }

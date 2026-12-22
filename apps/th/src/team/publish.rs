@@ -339,15 +339,15 @@ impl Team<'_> {
     }
     fn preview(&self, m: &ArgMatches, interactive: bool) -> Result<Option<Preview>> {
         let branch = self.managed()?;
-        let v = self.view()?;
-        let eligible = v.paths();
         let mut filters = view::paths(m)?;
+        let v = self.view(&filters, None)?;
+        let eligible = v.paths(&filters);
         let apply = m.get_flag("apply");
         if filters.is_empty() && !m.get_flag("all") {
             if !interactive || apply {
                 return Err(Error::input(
                     "SELECTION_REQUIRED",
-                    "Choose files or use --all to include all eligible changes.",
+                    "Name files or directories to share new paths. Use --all for default and previously shared files.",
                 )
                 .data(json!({"candidates":eligible})));
             }

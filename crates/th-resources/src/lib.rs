@@ -87,15 +87,47 @@ pub fn safe(path: &str) -> bool {
         && path.split('/').count() <= 128
 }
 
+const ROOT_FILES: [&str; 4] = ["AGENTS.md", "README.md", ".gitignore", "repositories.yaml"];
+
+pub fn default_paths() -> impl Iterator<Item = &'static str> {
+    ROOT_FILES.into_iter().chain(["docs", ".agents/skills"])
+}
+
+/// A selector can also name a directory that has a fixed role in the template.
+#[must_use]
+pub fn selectable(path: &str) -> bool {
+    allowed(path)
+        || matches!(path, "docs" | ".agents" | ".agents/skills")
+        || (path.starts_with(".agents/skills/") && safe(path))
+}
+
+/// Shared trees can contain ordinary workspace files. Keep the local roots
+/// and typed resources unambiguous on case-insensitive filesystems.
 #[must_use]
 pub fn allowed(path: &str) -> bool {
-    matches!(
-        path,
-        "AGENTS.md" | "README.md" | ".gitignore" | "repositories.yaml"
-    ) || ((path.starts_with("docs/") || path.starts_with("scripts/")) && safe(path))
-        || path
-            .strip_prefix(".agents/skills/")
-            .is_some_and(|rest| rest.contains('/') && safe(path))
+    if !safe(path) {
+        return false;
+    }
+    let mut parts = path.split('/');
+    let root = parts.next().unwrap_or_default();
+    if ROOT_FILES
+        .iter()
+        .any(|file| root.eq_ignore_ascii_case(file))
+    {
+        return ROOT_FILES.contains(&path);
+    }
+    match root.to_ascii_lowercase().as_str() {
+        ".local" | "repositories" => false,
+        "docs" => path.starts_with("docs/"),
+        ".agents" => {
+            let Some(dir) = parts.next() else {
+                return false;
+            };
+            root == ".agents"
+                && (!dir.eq_ignore_ascii_case("skills") || (dir == "skills" && parts.count() >= 2))
+        }
+        _ => true,
+    }
 }
 
 #[must_use]
@@ -300,7 +332,6 @@ mod tests {
             "docs//file",
             "docs/../file",
             "docs/.git/config",
-            "docs-old/file",
             ".local/docs/file",
         ] {
             assert!(!allowed(path), "{path}");
@@ -309,21 +340,41 @@ mod tests {
     }
 
     #[test]
-    fn workspace_scripts_use_the_portable_tree_rules() {
-        let helper = ("scripts/skill_check.py", "100644");
-        let executable = ("scripts/check/run.sh", "100755");
-        assert!(layout([helper, executable].into_iter()).is_ok());
+    fn custom_paths_preserve_local_and_typed_resources() {
+        let files = [
+            ("Makefile", "100644"),
+            ("scripts/skill_check.py", "100644"),
+            ("tools/check/run.sh", "100755"),
+            (".agents/tools/check.py", "100644"),
+            ("docs-old/file", "100644"),
+            ("repositories-old/file", "100644"),
+            ("examples/repositories/test", "100644"),
+        ];
+        assert!(layout(files.into_iter()).is_ok());
         for path in [
-            "scripts",
             "scripts/",
             "scripts//file",
             "scripts/../file",
             "scripts/.git/config",
-            "scripts-old/file",
+            ".local",
             ".local/scripts/file",
+            ".LOCAL/note",
+            "repositories",
             "repositories/project/scripts/file",
+            "Repositories/repo",
+            ".agents",
+            ".agents/skills",
+            ".agents/skills/run.py",
+            ".Agents/skills/tool/SKILL.md",
+            ".agents/Skills/tool/script",
+            "repositories.yaml/file",
+            "REPOSITORIES.YAML",
         ] {
-            assert!(!allowed(path), "{path}");
+            assert_eq!(
+                layout([(path, "100644")].into_iter()),
+                Err(Violation::Scope(path)),
+                "{path}"
+            );
         }
         for mode in ["120000", "160000"] {
             assert_eq!(

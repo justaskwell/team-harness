@@ -1,6 +1,6 @@
 use super::{
     ArgMatches, Error, Result, Team, Value,
-    git::{self, BASE, Entry, PUBLISHED, Tree, VERIFIED, entry_path, oid, scope, shared},
+    git::{self, BASE, Entry, PUBLISHED, Tree, VERIFIED, entry_path, oid, shared},
     invalid,
 };
 use serde_json::json;
@@ -24,10 +24,10 @@ pub(super) fn paths(m: &ArgMatches) -> Result<Vec<String>> {
         .flatten()
         .map(|v| {
             let p = v.strip_prefix("./").unwrap_or(v).trim_end_matches('/');
-            if !scope(p) {
+            if !th_resources::selectable(p) {
                 return Err(Error::input(
                     "PATH_NOT_SHARED",
-                    "Select only root instructions, catalog, README, .gitignore, docs/, scripts/ or skill files",
+                    "Choose a workspace-relative path outside .local/, repositories/ and Git metadata.",
                 )
                 .data(json!({"path":v})));
             }
@@ -52,20 +52,34 @@ pub(super) fn kind(old: Option<&Entry>, new: Option<&Entry>) -> &'static str {
     }
 }
 impl View {
-    pub fn paths(&self) -> Vec<&String> {
+    pub(super) fn changed(&self, path: &str) -> bool {
+        [&self.committed, &self.index, &self.work]
+            .iter()
+            .any(|tree| tree.get(path) != self.team.get(path))
+    }
+    pub(super) fn incoming<'a>(&'a self, target: &'a Tree) -> impl Iterator<Item = &'a String> {
+        target
+            .keys()
+            .chain(self.team.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|p| target.get(*p) != self.team.get(*p))
+    }
+    pub fn paths(&self, filters: &[String]) -> Vec<&String> {
         self.team
             .keys()
             .chain(self.committed.keys())
             .chain(self.index.keys())
             .chain(self.work.keys())
-            .filter(|p| {
-                shared(p)
-                    && [&self.committed, &self.index, &self.work]
-                        .iter()
-                        .any(|t| t.get(*p) != self.team.get(*p))
-            })
             .collect::<BTreeSet<_>>()
             .into_iter()
+            .filter(|p| {
+                shared(p)
+                    && (self.team.contains_key(*p)
+                        || th_resources::default_paths().any(|root| within(p, root))
+                        || filters.iter().any(|root| within(p, root)))
+                    && self.changed(p)
+            })
             .collect()
     }
     pub fn item(&self, p: &str) -> Value {
@@ -76,7 +90,7 @@ impl View {
     }
 }
 impl Team<'_> {
-    pub(super) fn view(&self) -> Result<View> {
+    pub(super) fn view(&self, filters: &[String], incoming: Option<&Tree>) -> Result<View> {
         let base = self
             .reference(BASE)?
             .ok_or_else(|| invalid("Complete initialization with th sync"))?;
@@ -86,7 +100,8 @@ impl Team<'_> {
         let team = self.entries(Some(&base))?;
         let committed = self.entries(Some(&head))?;
         let index = self.entries(None)?;
-        let work = self.work(&index, &team)?;
+        let known = team.keys().chain(incoming.into_iter().flat_map(Tree::keys));
+        let work = self.work(filters, known)?;
         Ok(View {
             base,
             head,
@@ -137,11 +152,14 @@ impl Team<'_> {
         if data["base"].is_null() {
             return Ok(data);
         }
-        let mut view = self.view()?;
+        let mut view = self.view(&[], None)?;
         if let Some(id) = self.apply_receipt(&mut view)? {
             data["alignment_pending"] = json!(id);
         }
-        let page = crate::page(m, view.paths().into_iter().map(|p| view.item(p)).collect())?;
+        let page = crate::page(
+            m,
+            view.paths(&[]).into_iter().map(|p| view.item(p)).collect(),
+        )?;
         for (key, v) in page.as_object().into_iter().flatten() {
             data[key] = v.clone();
         }
@@ -164,6 +182,10 @@ impl Team<'_> {
                     };
                     view.frozen.insert(e.oid.clone(), text);
                 }
+                if !view.team.contains_key(&item.path) {
+                    let work = git::work_entry(self.root, &item.path)?;
+                    git::set(&mut view.work, &item.path, work.as_ref());
+                }
                 git::set(&mut view.team, &item.path, item.selected.as_ref());
                 if view.committed.get(&item.path) == item.committed.as_ref() {
                     git::set(&mut view.committed, &item.path, item.selected.as_ref());
@@ -178,7 +200,6 @@ impl Team<'_> {
         Ok(None)
     }
     pub(super) fn diff(&self, m: &ArgMatches) -> Result<Value> {
-        let mut view = self.view()?;
         let filters = paths(m)?;
         let matching = |p: &str| filters.is_empty() || filters.iter().any(|f| within(p, f));
         if m.get_flag("incoming") {
@@ -186,19 +207,14 @@ impl Team<'_> {
                 .reference(PUBLISHED)?
                 .ok_or_else(|| invalid("Fetch with th sync --fetch-only"))?;
             let tree = self.entries(Some(&target))?;
+            let view = self.view(&[], Some(&tree))?;
             let mut rows = Vec::new();
-            for p in tree.keys().chain(view.team.keys()).collect::<BTreeSet<_>>() {
-                if matching(p) && tree.get(p) != view.team.get(p) {
-                    let mut row = view.item(p);
-                    row["incoming"] = json!(tree.get(p));
-                    row["change"] = json!(kind(view.team.get(p), tree.get(p)));
-                    row["local_overlap"] = json!(
-                        [&view.committed, &view.index, &view.work]
-                            .iter()
-                            .any(|t| t.get(p) != view.team.get(p))
-                    );
-                    rows.push(row);
-                }
+            for p in view.incoming(&tree).filter(|p| matching(p)) {
+                let mut row = view.item(p);
+                row["incoming"] = json!(tree.get(p));
+                row["change"] = json!(kind(view.team.get(p), tree.get(p)));
+                row["local_overlap"] = json!(view.changed(p));
+                rows.push(row);
             }
             let mut result = crate::page(m, rows)?;
             result["target"] = json!(target);
@@ -206,10 +222,11 @@ impl Team<'_> {
             result["patch"] = json!(self.filtered_patch(&view.base, &target, &result)?);
             return Ok(result);
         }
+        let mut view = self.view(&filters, None)?;
         let pending = self.apply_receipt(&mut view)?;
         let mut result = crate::page(
             m,
-            view.paths()
+            view.paths(&filters)
                 .into_iter()
                 .filter(|p| matching(p))
                 .map(|p| view.item(p))

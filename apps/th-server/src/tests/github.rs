@@ -435,9 +435,16 @@ fn candidate_must_be_complete_and_portable() {
     body = original.clone();
     body["files"][1]["mode"] = json!("120000");
     assert_eq!(query(Offline, member("editor"), SEND, Some(&body)).0, 422);
-    body = original.clone();
-    body["files"][1]["path"] = json!(".local/config");
-    assert_eq!(query(Offline, member("editor"), SEND, Some(&body)).0, 403);
+    for path in [
+        ".local/config",
+        "Repositories/org/source",
+        "tools/.git/config",
+    ] {
+        body = original.clone();
+        body["scope"][1] = json!(path);
+        body["files"][1]["path"] = json!(path);
+        assert_eq!(query(Offline, member("editor"), SEND, Some(&body)).0, 403);
+    }
     body = original.clone();
     for trailer in ["Team-Harness-Actor", "team-account", " Team-Account-ID "] {
         body["message"] = json!(format!("Example\n{trailer}: someone"));

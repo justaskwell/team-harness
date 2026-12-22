@@ -211,11 +211,11 @@ fn publish() -> Command {
     let confirmation =
         confirm().conflicts_with_all(["paths", "all", "staged", "worktree", "message"]);
     command("publish", "Share selected changes with your team")
-        .before_help("Choose files: th publish\nShare project docs: th publish docs/gateway\nCheck the changes and confirm once.")
+        .before_help("Choose files: th publish\nShare a new file or directory: th publish Makefile tools/checks\nCheck the changes and confirm once.")
         .arg(apply())
         .arg(dry().conflicts_with_all(["review","confirm","apply"]))
         .arg(paths())
-        .arg(flag("all", "Select all eligible changes").conflicts_with("paths"))
+        .arg(flag("all", "Select changes to default paths and files in the adopted team version").conflicts_with("paths"))
         .arg(flag("staged", "Use the index").conflicts_with("worktree"))
         .arg(flag("worktree", "Use working files"))
         .arg(opt("message", "Publication message").short('m'))

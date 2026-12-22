@@ -22,7 +22,7 @@ For a terminal-first setup, see [install the native client](docs/getting-started
 - **One workspace template.** Run `th init ~/my-harness` for personal use or `th operator seed ~/team-seed` to prepare a new team. In an existing workspace, [preview missing files](docs/getting-started.md#fill-missing-template-files) with `th workspace fill --dry-run`.
 - **Across projects.** Run `th skill install` to [choose trusted workspace Skills](docs/getting-started.md#use-a-skill-across-projects) for your user account. The links follow your local checkout.
 - **Team access.** An operator [sets up one Cell service](docs/team-setup.md) and a private GitHub branch. Members sign in through Cell. Access to business code stays with each member's own GitHub account.
-- **Share a change.** Run `th publish` to choose files or `th publish docs/gateway` to share one project’s documents. Confirm the changes once. Teammates can pick them up with `th sync`.
+- **Share a change.** Run `th publish` to choose files. To [share a new file or directory](docs/getting-started.md#share-a-tested-change), name it explicitly, for example `th publish Makefile tools/checks`. Review and confirm the selection. Teammates can pick it up with `th sync`.
 - **Local checks.** [Schedule a personal command or a Skill task](docs/schedules.md) on macOS or Linux. Review the code and choose a time for each checkout. Sync leaves execution disabled until you approve it.
 - **Automation.** An authorized job can run `th publish repositories.yaml --apply --json`. Use `--review` when you want to decide later. Check `th publish --help` for the options supported by your installed version.
 

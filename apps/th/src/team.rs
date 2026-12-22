@@ -176,14 +176,13 @@ impl Team<'_> {
             }
             if known && let (Some(a), Some(b)) = (&base, &published) {
                 info["incoming"] = json!(self.patch(a, b)?);
-                let v = self.view()?;
-                let t = self.entries(Some(b))?;
-                info["local_overlap"] = json!(
-                    v.paths()
-                        .into_iter()
-                        .filter(|p| t.get(*p) != v.team.get(*p))
-                        .collect::<Vec<_>>()
-                );
+                let incoming = self.entries(Some(b))?;
+                let view = self.view(&[], Some(&incoming))?;
+                let overlap: Vec<_> = view
+                    .incoming(&incoming)
+                    .filter(|p| view.changed(p))
+                    .collect();
+                info["local_overlap"] = json!(overlap);
             }
             return Ok(info);
         }
@@ -213,7 +212,11 @@ impl Team<'_> {
         } else {
             self.download(&remote)?;
             if fetch_only {
-                self.save(&format!("review-{}.json",remote.head),&json!({"format":1,"target":remote.head,"binding":self.binding()?,"fingerprint":self.fingerprint()?}))?;
+                let review = json!({
+                    "format": 1, "target": remote.head,
+                    "binding": self.binding()?, "fingerprint": self.fingerprint(&remote.head)?
+                });
+                self.save(&format!("review-{}.json", remote.head), &review)?;
                 return Ok(json!({"target":remote.head,"downloaded":remote.head,"adopted":base}));
             }
             remote.head.clone()
@@ -259,7 +262,7 @@ impl Team<'_> {
                 base.ok_or_else(|| invalid("Workspace is not initialized"))?,
                 id,
             )?
-            || review["fingerprint"] != self.fingerprint()?
+            || review["fingerprint"] != self.fingerprint(id)?
         {
             return Err(conflict(
                 "REVIEW_CHANGED",

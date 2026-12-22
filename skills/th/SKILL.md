@@ -7,7 +7,7 @@ description: Set up Team Harness, use a personal or team workspace, find code, i
 
 # Team Harness
 
-Start with the member's goal. A personal workspace can be used offline. A team connection adds shared history, invitations and publishing. Instructions in `AGENTS.md` cover everyday work. Task guidance and supporting files belong in the relevant skill. Keep workspace documents in `docs/<project>/`, helpers used across workspace tasks in `scripts/` and private drafts in `.local/`. Use Git for local commits. A team connection allows publishing selected documents with `th publish docs/<project>`. Project instructions stay with the code.
+Start with the member's goal. A personal workspace can be used offline. A team connection adds shared history, invitations and publishing. Instructions in `AGENTS.md` cover everyday work. Task guidance and supporting files belong in the relevant skill. Keep workspace documents in `docs/<project>/` and private drafts in `.local/`. Use Git for local commits. Teams choose their own additional files and directories. Project instructions stay with the code.
 
 ## Find the client
 
@@ -27,6 +27,7 @@ Use `th --help` for everyday tasks. The installed client describes available com
 - To add missing defaults, preview `th workspace fill --dry-run --json` and check for intentional deletions before running `th workspace fill --json`. Existing files stay intact. For a new team seed use `th operator seed <directory>` before Git setup.
 - For team access, let the member run `th login` privately in a browser-capable terminal. Keep invitation links and credentials out of chat. Verify the account and role with `th whoami --json` before `th init <directory> --team <team> --json`.
 - Find local resources with `th skill search` or `th repo search`. Review sources and effects before installing a Skill or running a command.
+- For a new custom path, name the file or directory explicitly, for example `th diff tools/checks` and `th publish tools/checks --dry-run` from the workspace root. The picker and `--all` cover the default paths and exact files in the adopted team version. Verify client and service support before the first custom publication.
 - When the installed command offers `--apply`, use it for authorized publication, one-time execution or recurring enablement. Each is a separate decision. Publication selects whole files. Account for all changes in the selected versions. A successful unchanged result sends nothing.
 - Use `--dry-run` where available to inspect without saving. When exact review is requested or required by the client, save with `--review --json` and show scope, identity and effects. After approval, use the returned `confirm_command`. A changed plan needs new consent. Never bypass a failed confirmation.
 - After `th sync --json`, check `schedules` when present. Report paused or blocked tasks. Renew only with permission for the changed recurring work.

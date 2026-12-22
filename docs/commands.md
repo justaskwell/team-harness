@@ -233,7 +233,7 @@ Share selected changes with your team.
 - `--apply` — Proceed without prompting or a separate review
 - `--dry-run` — Inspect without writing or saving a review
 - `<paths>` — Files or directories relative to the workspace
-- `--all` — Select all eligible changes
+- `--all` — Select changes to default paths and files in the adopted team version
 - `--staged` — Use the index
 - `--worktree` — Use working files
 - `--message, -m` — Publication message

@@ -393,7 +393,13 @@ def flows(base, server, fixture):
     assert not a.git("status", "--porcelain")
     assert a.git("rev-parse","HEAD") == fixture.git("rev-parse","HEAD")
     check = a.home / "template-check"
-    a.th("init", check, "--team", "team")
+    # Retry a first download while HEAD and the adopted base are still absent.
+    fixture.block_fetch = True
+    a.th("init", check, "--team", "team", exit_code=3)
+    fixture.block_fetch = False
+    fetched = a.th("sync", "--fetch-only", cwd=check)
+    assert fetched["adopted"] is None
+    assert a.th("sync", cwd=check)["adopted"] == fetched["target"]
     skill = check / ".agents/skills/check-release-notes"
     assert not skill.exists()
     skill.mkdir(parents=True, exist_ok=True)
@@ -517,11 +523,14 @@ def flows(base, server, fixture):
     assert a.git("diff","--cached","--name-only") == ""
     assert a.confirm(staged,exit_code=4)["commit"] == recovered["commit"]
     assert fixture.sends == 3
-    # Out-of-scope content, binary mode and exact reviewed version.
+    # Staging a custom path does not opt it into a bulk publication.
     private = a.root / "rules/legacy.md"
     private.parent.mkdir()
     private.write_text("Private\n")
     a.git("add","rules/legacy.md")
+    assert a.th("publish", "rules", "--dry-run")["paths"] == ["rules/legacy.md"]
+    for reserved in (".", ".LOCAL/draft", "repositories/source", "rules/.git/config"):
+        a.th("publish", "rules", reserved, "--dry-run", exit_code=2)
     skill = a.root / ".agents/skills/demo"
     skill.mkdir(parents=True)
     (skill/"SKILL.md").write_text("---\nname: demo\ndescription: Exercise the demo\n---\n")

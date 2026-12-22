@@ -447,9 +447,17 @@ impl Team<'_> {
             "skills_directory":self.root.join(".agents/skills").is_dir()
         }))
     }
-    pub(super) fn fingerprint(&self) -> Result<String> {
+    pub(super) fn fingerprint(&self, target: &str) -> Result<String> {
+        // A first download can be reviewed before either local ref exists.
+        let base = self.reference(BASE)?;
+        let adopted = base
+            .as_deref()
+            .map(|id| self.entries(Some(id)))
+            .transpose()?;
+        let incoming = self.entries(Some(target))?;
+        let known = incoming.keys().chain(adopted.iter().flat_map(Tree::keys));
+        let work = self.work(&[], known)?;
         let index = self.entries(None)?;
-        let work = self.work(&index, &Tree::new())?;
         Ok(format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&(self.reference("HEAD")?, index, work))?)

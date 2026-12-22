@@ -64,12 +64,8 @@ pub(super) fn set(tree: &mut Tree, path: &str, value: Option<&Entry>) {
         tree.remove(path);
     }
 }
-pub(super) use th_resources::{allowed as shared, safe};
-pub(super) fn scope(p: &str) -> bool {
-    shared(p)
-        || matches!(p, "docs" | "scripts")
-        || ((p == ".agents/skills" || p.starts_with(".agents/skills/")) && safe(p))
-}
+pub(super) use th_resources::allowed as shared;
+
 pub(super) fn entry_path(root: &Path, p: &str) -> Result<PathBuf> {
     if !shared(p) {
         return Err(invalid("Path outside the publication boundary"));
@@ -78,6 +74,11 @@ pub(super) fn entry_path(root: &Path, p: &str) -> Result<PathBuf> {
     for dir in path.ancestors().skip(1).take_while(|x| *x != root) {
         if dir.is_symlink() {
             return Err(collision(p));
+        }
+        // A nested checkout can use a .git directory or a worktree pointer.
+        match dir.join(".git").symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(collision(p)),
         }
     }
     if path.is_symlink() {
@@ -190,28 +191,29 @@ impl Team<'_> {
     pub(super) fn entries(&self, tree: Option<&str>) -> Result<Tree> {
         self.repository().entries(tree)
     }
-    pub(super) fn work(&self, index: &Tree, base: &Tree) -> Result<Tree> {
-        let extra = self.git(&[
+    pub(super) fn work<'a>(
+        &self,
+        filters: &[String],
+        known: impl Iterator<Item = &'a String>,
+    ) -> Result<Tree> {
+        // Only expand user-specified directories and the original defaults.
+        // Team paths stay exact even if they are now ignored or absent from the index.
+        let mut command = self.command(&[
             "ls-files",
             "-z",
+            "--cached",
             "--others",
             "--exclude-standard",
             "--",
-            "AGENTS.md",
-            "README.md",
-            ".gitignore",
-            "repositories.yaml",
-            "docs",
-            "scripts",
-            ".agents/skills",
-        ])?;
+        ]);
+        command.args(th_resources::default_paths()).args(filters);
+        let local = text(checked(&mut command)?)?;
+        let mut paths = BTreeSet::from_iter(local.split_terminator('\0'));
+        for path in known {
+            paths.insert(path);
+        }
         let mut result = Tree::new();
-        for p in extra
-            .split_terminator('\0')
-            .chain(base.keys().chain(index.keys()).map(String::as_str))
-            .filter(|p| shared(p))
-            .collect::<BTreeSet<_>>()
-        {
+        for p in paths.into_iter().filter(|p| shared(p)) {
             set(&mut result, p, work_entry(self.root, p)?.as_ref());
         }
         Ok(result)

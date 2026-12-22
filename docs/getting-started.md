@@ -152,19 +152,28 @@ th sync --to "$COMMIT"
 th status
 ```
 
-Team `th status` and `th diff` report changes within the shared resource paths (`scope` is `shared_paths`). Use `git status` to check other local files as well. The client uses the adopted team commit as the base. It folds any remaining committed personal changes into one local commit and preserves the staging and working layers separately when they can be reconciled. Inspect conflicts before trying again. An incomplete Git transfer cannot advance the adopted version.
+Team `th status` and `th diff` report changes to [default paths and files in the adopted team version](#share-a-tested-change) (`scope` is `shared_paths`). Use `git status` to find other local files and `th diff tools` to inspect a new directory. The client uses the adopted team commit as the base. It folds any remaining committed personal changes into one local commit and preserves the staging and working layers separately when they can be reconciled. Inspect conflicts before trying again. An incomplete Git transfer cannot advance the adopted version.
 
 The local commit created during team alignment uses your configured Git author. Its `Team-Account` message trailer records the active team member's display name, and `Team-Account-ID` records the account ID.
 
 ## Share a tested change
 
-Run `th publish` in a terminal to choose files. Explicit paths select files or directories. `--all` selects every eligible change. Eligible paths are `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml` and files under `docs/`, `scripts/` or `.agents/skills/<name>/`. Review deletions and supporting files. Use `--staged` or `--worktree` to disambiguate differing versions.
+Run `th publish` in a terminal to choose files. The picker and `--all` include changes to `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml`, files under `docs/` and `.agents/skills/<name>/`, and any file in the adopted team version. Review deletions and supporting files. Use `--staged` or `--worktree` to disambiguate differing versions.
 
 For project documentation, preview with `th publish docs/gateway --dry-run`. Run `th publish docs/gateway` to share that directory or `th publish docs/gateway/README.md` for one file. Other members receive the changes with `th sync`. Keep private drafts in `.local/`. Check that the service and all clients support `docs/` before publishing the first document.
 
-Keep scripts used across workspace tasks in the top-level `scripts/` directory. Review the exact selection with `th publish scripts --dry-run`. Teammates receive the files and their executable bits on sync. Workspace scripts run through an explicit command or locally approved schedule. Upgrade the service and participating clients to builds that support `scripts/` before publishing the first script.
+Teams can choose their own files and directories. Upgrade the service and participating clients before sharing the first custom path. Clients through v0.5.1 can reject a team version containing one. From the workspace root, name the new files or a directory to include its contents recursively.
 
-Older workspaces may ignore `/docs/`. Check a missing file with `git check-ignore -v docs/gateway/README.md`. To share just that file, stage it with `git add -f -- docs/gateway/README.md` and review `th publish docs/gateway/README.md --staged --dry-run`. Review existing private files before removing an ignore rule. Template fill preserves custom ignore rules.
+```sh
+th publish Makefile tools/checks --dry-run
+th publish Makefile tools/checks
+```
+
+Teammates receive those files and their executable bits with `th sync`. After adoption, `--all` includes edits and deletions of those exact files. A new sibling, a renamed destination or a file recreated after a shared deletion needs an explicit selection. Staging or committing locally keeps that choice local.
+
+Reserve `.local/` for drafts and `repositories/` for independent checkouts. Both roots and Git metadata stay local even if staged. Share regular files. Links, submodules and files inside nested checkouts are outside the workspace boundary.
+
+Directory selection respects Git ignore rules for untracked files. Older workspaces may ignore `/docs/`, and the template ignores `.agents/` entries outside `skills/`. From the workspace root, check a missing file with `git check-ignore -v docs/gateway/README.md`. To share just that file, stage it with `git add -f -- docs/gateway/README.md` and review `th publish docs/gateway/README.md --staged --dry-run`. Review existing private files before removing an ignore rule. Template fill preserves custom ignore rules.
 
 For one file, try `th publish repositories.yaml`. Check the team, Git author, selected changes and what stays local. Confirm with `y`, press `e` to edit the message or press Enter to cancel. If nothing changed, the command says so and exits successfully.
 
