@@ -32,6 +32,7 @@ fn distinguishes_unsupported_methods_from_unknown_paths() {
 }
 
 mod github;
+mod secrets;
 
 use cell_sdk::http::{OutboundRequest, OutboundResponse};
 use futures::executor::block_on;
@@ -52,6 +53,14 @@ fn setting(key: &str) -> Result<String> {
         "TH_REALM_ID" => Ok("realm".into()),
         "TH_GITHUB_REPOSITORY" => Ok("example/test".into()),
         "TH_GITHUB_BRANCH" => Ok("main".into()),
+        "TH_SECRETS_KEK" => {
+            static KEY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                th_secrets::seal("fixture", "0", &th_secrets::Entries::new())
+                    .unwrap()
+                    .1
+            });
+            Ok(KEY.clone())
+        }
         "TH_GITHUB_TOKEN" => Ok("synthetic".into()),
         _ => Err(CONFIG),
     }
@@ -127,6 +136,8 @@ fn all_protected_routes_require_active_membership_before_contacting_storage() {
     let empty = json!({});
     for (path, body) in [
         ("/v1/head", None),
+        ("/v1/secrets", None),
+        ("/v1/secrets", Some(&empty)),
         ("/v1/git/workspace/info/refs?service=git-upload-pack", None),
         ("/v1/git/workspace/git-upload-pack", Some(&empty)),
         ("/v1/checkpoints", Some(&empty)),
@@ -161,6 +172,8 @@ fn pack_and_schema_describe_the_handler() {
     assert_eq!(manifest["auth"], "public");
     assert_eq!(manifest["limits"]["max_stream_bytes"], 32 * 1024 * 1024);
     assert_eq!(spec["info"]["version"], env!("CARGO_PKG_VERSION"));
+    // Cell maps each supported OpenAPI operation to an agent-callable tool.
+    assert!(spec["paths"].get("/v1/secrets").is_none());
     for (path, resource) in spec["paths"].as_object().unwrap() {
         for (method, operation) in resource.as_object().unwrap() {
             let verb = match method.as_str() {

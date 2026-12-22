@@ -4,6 +4,8 @@ use cell_sdk::{Method, Request, Response};
 use history::{CONFIG, Cell, Error, INPUT, Repository, Result, Transport};
 use serde_json::json;
 
+mod secrets;
+
 const SIGN_IN: Error = Error::new(401, "login_required", "Sign in to this team.");
 const DENIED: Error = Error::new(403, "access_denied", "Verify the team membership and role.");
 
@@ -47,6 +49,18 @@ async fn route<T: Transport>(
     read: impl Fn(&str) -> Result<String>,
     transport: T,
 ) -> Result<Response> {
+    route_with_store(request, read, transport, &secrets::WorkspaceKv).await
+}
+
+async fn route_with_store<T: Transport>(
+    request: Request,
+    read: impl Fn(&str) -> Result<String>,
+    transport: T,
+    tables: &impl secrets::Store,
+) -> Result<Response> {
+    if request.path() == "/v1/secrets" {
+        return secrets::handle(request, &read, tables).await;
+    }
     let method = match request.path() {
         "/health" | "/v1/info" | "/v1/head" | "/v1/git/workspace/info/refs" => Method::Get,
         "/v1/git/workspace/git-upload-pack"

@@ -23,6 +23,13 @@ url = "2"
 th-resources.workspace = true
 wait-timeout = "0.2"
 rustix = { version = "1", features = ["termios","process","fs"] }
+th-secrets = { path = "../../crates/th-secrets" }
+zeroize = { version = "1", features = ["std"] }
+nix = { version = "0.31.3", features = ["signal", "process", "feature"] }
+signal-hook = "0.3.18"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
 
 [lints]
 workspace = true

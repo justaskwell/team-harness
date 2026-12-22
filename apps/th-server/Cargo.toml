@@ -10,6 +10,9 @@ crate-type = ["cdylib"]
 
 [dependencies]
 cell-sdk.workspace = true
+th-secrets = { path = "../../crates/th-secrets" }
+serde = { version = "1", features = ["derive"] }
+zeroize = "1"
 serde_json.workspace = true
 history = { path = "../../modules/history" }
 publish = { path = "../../modules/publish" }

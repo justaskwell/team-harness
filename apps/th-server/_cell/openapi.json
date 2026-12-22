@@ -3,7 +3,7 @@
   "info": {
     "title": "Team Harness",
     "version": "0.5.3",
-    "description": "Team discovery, verified Git history, selective publication and receipt lookup."
+    "description": "Team discovery, verified Git history, selective publication and receipt lookup. Use the native th CLI for team Secrets over authenticated HTTPS."
   },
   "servers": [
     {
