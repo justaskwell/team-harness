@@ -576,7 +576,8 @@ impl Poller {
                     && reg.authorized(r)
             });
             state.finish(route, waiting);
-            if stop.load(Ordering::Acquire) || capacity == 0 || !state.resume(route) {
+            // Reconcile local access even when all network slots are busy.
+            if stop.load(Ordering::Acquire) || !state.resume(route) || capacity == 0 {
                 continue;
             }
             if wake {

@@ -177,6 +177,45 @@ def late_denial(d, state):
     d.cli("agent", "reply", rid, "Already denied", denied="AGENT_ACCESS_REQUIRED")
 
 
+def revalidate_at_capacity(d, state):
+    d.enroll()
+    config = d.home / ".th/config.json"
+    teams = json.loads(config.read_text())["teams"]
+    others = ["extra-" + str(i) for i in range(8)]
+    for name in others:
+        teams[name] = dict(teams["demo"], connection_id=name)
+    config.write_text(json.dumps({"teams": teams}))
+    for name in others:
+        d.cli("agent", "register", "api", "--team", name)
+    state.denied = True
+    d.cli("agent", "find", "--team", "demo", denied="MAILBOX_ACCESS_DENIED")
+    state.denied = False
+    state.stall = True
+    try:
+        d.cli("daemon", "start")
+        end = time.monotonic() + 5
+        while len(state.reads) < len(others):
+            assert time.monotonic() < end
+            time.sleep(.05)
+        routes = {r["connection_id"]: r for r in d.cli("daemon", "status")["routes"]}
+        assert routes["connection"]["reason"] == "access_required"
+        # Revalidation must clear the warning even while all eight slots
+        # remain occupied. No ninth read may start to establish this.
+        d.cli("agent", "register", "api", "--team", "demo")
+        end = time.monotonic() + 3
+        while True:
+            routes = d.cli("daemon", "status")["routes"]
+            target = next(r for r in routes if r["connection_id"] == "connection")
+            if target["reason"] == "idle":
+                break
+            assert time.monotonic() < end, target
+            time.sleep(.05)
+        assert not target["blocker"] and not target["next_action"] and not target["in_flight"]
+        assert sum(r["in_flight"] for r in routes) == len(state.reads) == len(others)
+    finally:
+        state.release.set()
+
+
 def throttle(d, state):
     rid = identifier()
     state.items = [notice(d.enroll(), rid, "Retry preflight only")]
@@ -294,7 +333,8 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        for check in (late_denial, terminal_withdrawal, cleanup, rejected, stall, collision, access, throttle, pause, unsupported):
+        for check in (revalidate_at_capacity, late_denial, terminal_withdrawal, cleanup,
+                      rejected, stall, collision, access, throttle, pause, unsupported):
             server.reads, server.actions, server.items, server.profiles = [], [], [], []
             server.denied = server.throttle = server.reject_registration = server.stall = False
             server.late_denial = False
