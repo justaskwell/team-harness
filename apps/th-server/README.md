@@ -1,6 +1,6 @@
 # Team Harness service
 
-The [handler](src/lib.rs) runs as a single ephemeral Cell component built for `wasm32-wasip2`. It exposes team discovery, mediates Git reads and selective publication, and delivers encrypted team Secrets to eligible members. Cell verifies the application identity. A dedicated GitHub branch holds the team's resources and publication receipts.
+The [handler](src/lib.rs) runs as a single ephemeral Cell component built for `wasm32-wasip2`. It exposes team discovery, mediates Git reads and selective publication, delivers encrypted team Secrets to eligible members and stores point-to-point Agent exchanges. Cell verifies the application identity. A dedicated GitHub branch holds the team's resources and publication receipts.
 
 Start with the [operator walkthrough](../../docs/team-setup.md) to establish the first Workspace Owner, initialize the private branch and verify access.
 
@@ -31,12 +31,13 @@ The service discovers the Space from Cell and advertises the configured Workspac
 
 ## HTTP behavior
 
-Paths are relative to the service base URL. The [OpenAPI description](_cell/openapi.json) lists operations exposed for discovery. The native [Secrets protocol](#team-secrets) uses HTTPS directly. `GET /health` works without configuration. Other routes require the relevant settings.
+Paths are relative to the service base URL. The [OpenAPI description](_cell/openapi.json) lists operations exposed for discovery. The native [mailbox](#agent-mailbox) and [Secrets](#team-secrets) protocols use HTTPS directly. `GET /health` works without configuration. Other routes require the relevant settings.
 
 | Request | Access | Result |
 | --- | --- | --- |
 | `GET /health` | Public | Handler status and package version |
 | `GET /v1/info` | Public | Only the Space and business Workspace ID |
+| `POST /v1/mailbox` | Member | Manage personal team registrations and exchanges for the authenticated account |
 | `GET /v1/secrets` | Member | Current team table and key for an Owner or Editor. A Viewer receives approved declaration status only |
 | `POST /v1/secrets` | Owner or Editor | Apply one conditional table change and return the accepted revision |
 | `GET /v1/head` | Member | Official branch, head SHA, root tree and history proof |
@@ -49,6 +50,27 @@ Paths are relative to the service base URL. The [OpenAPI description](_cell/open
 Use the native client for sign-in and Git transfers. The service only forwards verified wants and common ancestors. Git packs stream through the gateway. An HTTP 200 alone cannot establish that Git received the entire pack.
 
 A new publication returns 201. Repeated confirmations and verified lookups return 200. A 202 result remains unresolved. Keep the original preview and request ID. Follow the returned continuation with the same identity and request details. If credential rotation invalidates a continuation, restart the read from the official head. A verified competing publication returns 409. Handle other errors using `name`, `message` and `data`. The service never returns upstream credentials or raw upstream errors.
+
+## Agent mailbox
+
+The [handler](src/mailbox.rs) uses the verified Workspace's standard KV partition under `team-harness/mail/v1/`. It requires the same Realm and Workspace settings as team discovery. Roles including Viewer may register their own endpoints and participate in their own exchanges. Only the addressed recipient can answer. Only the original sender can withdraw a request. Owners have the same restrictions.
+
+Use the native client over HTTPS. Keep this route outside public OpenAPI operations to prevent exposure through MCP. Disable body capture and restrict administrator access to the service and storage. An operator can read mailbox data. Keep credentials and private project data out of profiles and messages. Device IDs distinguish cooperating clients that share an account. Anyone with that account's credentials may impersonate one of its devices.
+
+A request carries `account_id`, `workspace_id` and one tagged `command` in a JSON body up to 96 KiB. The service checks both fields against Cell's authenticated identity. See the [shared wire types](../../crates/th-mailbox/src/lib.rs) and [client](../th/src/agent/mailbox.rs). Responses use `Cache-Control: no-store`.
+
+| Action | Behavior |
+| --- | --- |
+| `register`, `unregister` | Bind an opaque peer ID to its account, device and revision. Repeating an exact operation is safe. Withdrawals retain the account, device and retired revisions to prevent delayed reactivation. Use a fresh peer ID after 128 revisions. |
+| `find`, `verify_name` | Enumerate profiles in pages of up to 16. A profile carries a name, charter and project label of at most 128, 1,024 and 255 UTF-8 bytes respectively. A permanent digest records name reuse. Select an exact peer ID after reassignment. |
+| `check_pair`, `send` | Confirm the active pair before submitting text. An exchange binds both profiles, request ID, expiry and an `ask` or `tell` message. A separate digest binds the original sender and request ID to those exact inputs across retries. |
+| `read` | Check a device's inbound prefix and outstanding keys in a single pass. Supply up to 256 known keys and versions. Each page checks up to three inbound records and three outbound keys. A 200 response carries the changed exchanges and an optional `next_cursor`. Continue even when a page has no items. A complete check with no changes remaining returns 204 with an empty body. |
+| `update` | Check current grants, acknowledge local storage, withdraw a request or save one answer to an `ask`. Conditional updates preserve previous receipts, answers and the absolute expiry. A receipt proves storage only. |
+| `withdraw_pending` | Resolve an uncertain send by its original digest. Withdraw an existing exchange or conditionally reserve its slot with a marker that contains no message. A late send cannot overwrite that marker. |
+
+Each message and answer allows up to 8 KiB of UTF-8 text. The client sets one absolute expiry seven days after creation. The service tolerates up to one minute of positive clock skew. KV expires the exchange and routing receipt automatically. The CLI checks current membership of both accounts before sending or waking a peer. Directory checks, registration reads, storage updates and local dispatch are separate operations. A withdrawal can race an already submitted turn.
+
+On 401 or 403, verify membership and session before resuming. A 409 `mailbox_changed` means a competing write won. Reconcile using the original operation. Check other conflicts against the pinned profiles, request and answer. A 410 reports expiry and a 413 reports a size or count limit. On 429 or 503, honor any `Retry-After` and retry with backoff. On a lost response, keep the original ID and inputs.
 
 ## Team Secrets
 
@@ -96,6 +118,8 @@ cargo test --locked -p th-server cli_to_service -- --ignored --nocapture
 ### Local Cell acceptance
 
 From the repository root, run `make cell-check` and populate the pinned Cargo cache with the normal workspace build. Then run `python3 -B scripts/secrets_cell.py`. Set `CELL` to the Cell executable if needed. The [test](../../scripts/secrets_cell.py) builds offline in a temporary directory, generates its own key and identities, and restarts the same local Workspace with Owner, Editor and Viewer roles. It checks the size limits, ciphertext, private names, a concurrent write race and Viewer restrictions. Each role starts a new local session. Verify in-flight membership changes on an isolated deployment before rollout.
+
+For the mailbox, run `python3 -B apps/th-server/tests/mailbox_cell.py` from the repository root. The [Cell fixture](tests/mailbox_cell.py) checks Workspace isolation, expirations, conflicting updates, payload bounds and pagination in a disposable local session. The `cli_to_service_team_agents` loopback test uses separate client homes, local manager and Codex doubles, and alternating daemon availability. Qualify actual account permissions, service limits, devices and host delivery separately before rollout.
 
 ### Independent deployment
 

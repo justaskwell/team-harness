@@ -9,7 +9,9 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+th-mailbox = { path = "../../crates/th-mailbox" }
 cell-sdk.workspace = true
+sha2 = "0.10"
 th-secrets = { path = "../../crates/th-secrets" }
 serde = { version = "1", features = ["derive"] }
 zeroize = "1"

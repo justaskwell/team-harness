@@ -1479,6 +1479,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "th-mailbox"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "uuid",
+]
+
+[[package]]
 name = "th-resources"
 version = "0.1.0"
 dependencies = [
@@ -1511,7 +1519,9 @@ dependencies = [
  "publish",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
+ "th-mailbox",
  "th-secrets",
  "zeroize",
 ]

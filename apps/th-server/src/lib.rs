@@ -4,6 +4,7 @@ use cell_sdk::{Method, Request, Response};
 use history::{CONFIG, Cell, Error, INPUT, Repository, Result, Transport};
 use serde_json::json;
 
+mod mailbox;
 mod secrets;
 
 const SIGN_IN: Error = Error::new(401, "login_required", "Sign in to this team.");
@@ -58,6 +59,9 @@ async fn route_with_store<T: Transport>(
     transport: T,
     tables: &impl secrets::Store,
 ) -> Result<Response> {
+    if request.path() == "/v1/mailbox" {
+        return mailbox::handle(request, &read, &mailbox::store::WorkspaceKv).await;
+    }
     if request.path() == "/v1/secrets" {
         return secrets::handle(request, &read, tables).await;
     }

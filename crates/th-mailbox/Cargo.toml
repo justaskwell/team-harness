@@ -1,0 +1,13 @@
+[package]
+name = "th-mailbox"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+uuid = { version = "1", default-features = false }
+
+[lints]
+workspace = true

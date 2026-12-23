@@ -32,6 +32,7 @@ fn distinguishes_unsupported_methods_from_unknown_paths() {
 }
 
 mod github;
+mod mailbox;
 mod secrets;
 
 use cell_sdk::http::{OutboundRequest, OutboundResponse};
@@ -136,6 +137,7 @@ fn all_protected_routes_require_active_membership_before_contacting_storage() {
     let empty = json!({});
     for (path, body) in [
         ("/v1/head", None),
+        ("/v1/mailbox", Some(&empty)),
         ("/v1/secrets", None),
         ("/v1/secrets", Some(&empty)),
         ("/v1/git/workspace/info/refs?service=git-upload-pack", None),
@@ -174,6 +176,7 @@ fn pack_and_schema_describe_the_handler() {
     assert_eq!(spec["info"]["version"], env!("CARGO_PKG_VERSION"));
     // Cell maps each supported OpenAPI operation to an agent-callable tool.
     assert!(spec["paths"].get("/v1/secrets").is_none());
+    assert!(spec["paths"].get("/v1/mailbox").is_none());
     for (path, resource) in spec["paths"].as_object().unwrap() {
         for (method, operation) in resource.as_object().unwrap() {
             let verb = match method.as_str() {
