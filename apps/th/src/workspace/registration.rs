@@ -41,7 +41,15 @@ pub fn diagnostics() -> Result<Value> {
 
 /// A callback cannot infer a path from cwd or re-register a missing checkout.
 pub fn by_id(id: &str) -> Result<Workspace> {
-    let row = registrations(&config()?)?
+    by_id_using(id, config)
+}
+
+pub fn scheduled_by_id(id: &str) -> Result<Workspace> {
+    by_id_using(id, super::registry::schedule_config)
+}
+
+fn by_id_using(id: &str, read_registry: fn() -> Result<Value>) -> Result<Workspace> {
+    let row = registrations(&read_registry()?)?
         .into_iter()
         .find(|row| row.local_id == id)
         .ok_or_else(|| {
@@ -63,7 +71,11 @@ pub fn by_id(id: &str) -> Result<Workspace> {
     if !registry_matches(&row, &root, &binding) {
         return Err(conflict());
     }
-    Ok(Workspace { root, binding })
+    Ok(Workspace {
+        root,
+        binding,
+        read_registry,
+    })
 }
 
 // Missing directories still have a canonical registry key. Resolve their

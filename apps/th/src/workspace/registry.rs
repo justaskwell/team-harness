@@ -92,27 +92,40 @@ impl Registry {
                 .remove("workspaces");
         }
         let result = Self { settings, index };
-        result.join()?;
+        result.join(None)?;
         Ok(result)
     }
 
-    fn join(&self) -> Result<Value> {
+    fn join(&self, mut blockers: Option<&mut Vec<Value>>) -> Result<Value> {
         let mut c = self.settings.clone();
         if c.get("personal").is_some() {
             return Err(invalid());
         }
         c["personal"] = json!({});
         let mut aliases = std::collections::HashMap::new();
+        let mut excluded = std::collections::HashSet::new();
         for (alias, team) in c["teams"].as_object_mut().ok_or_else(invalid)? {
-            let connection = super::TeamConnection::decode(team.clone())?;
+            // The identity map must remain complete and unambiguous, even
+            // for a connection whose details cannot currently be decoded.
+            let connection = team["connection_id"]
+                .as_str()
+                .filter(|s| super::valid_id(s))
+                .ok_or_else(invalid)?;
             if alias.is_empty()
                 || alias.chars().any(char::is_control)
                 || aliases
-                    .insert(connection.connection_id, alias.clone())
+                    .insert(connection.to_owned(), alias.clone())
                     .is_some()
                 || team.get("workspaces").is_some()
             {
                 return Err(invalid());
+            }
+            if let Err(e) = super::TeamConnection::decode(team.clone()) {
+                let Some(issues) = blockers.as_deref_mut() else {
+                    return Err(e);
+                };
+                issues.push(json!({"code":e.code,"connection_id":connection}));
+                excluded.insert(alias.clone());
             }
             team["workspaces"] = json!({});
         }
@@ -142,6 +155,14 @@ impl Registry {
                 c["personal"][id] = json!(path);
             }
         }
+        // Remove blocked connections only after validating every index row,
+        // including duplicate paths across otherwise healthy teams.
+        for alias in excluded {
+            c["teams"]
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .remove(&alias);
+        }
         Ok(c)
     }
 
@@ -170,11 +191,23 @@ fn store(path: &Path, data: &Value) -> Result<()> {
     write(path, &serde_json::to_vec_pretty(data)?)
 }
 
-pub fn config() -> Result<Value> {
+fn snapshot() -> Result<Registry> {
     let dir = home()?.join(".th");
     directory(&dir, false)?;
     directory(&dir.join("workspaces"), false)?;
-    Registry::load(&dir, false)?.join()
+    Registry::load(&dir, false)
+}
+
+pub fn config() -> Result<Value> {
+    snapshot()?.join(None)
+}
+
+pub(super) fn schedule_config() -> Result<Value> {
+    snapshot()?.join(Some(&mut vec![]))
+}
+
+pub(crate) fn schedule_rows(blockers: &mut Vec<Value>) -> Result<Vec<super::Registration>> {
+    registrations(&snapshot()?.join(Some(blockers))?)
 }
 
 pub fn modify_config<T>(f: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
@@ -183,7 +216,7 @@ pub fn modify_config<T>(f: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
     let _guard = lock(&dir.join("registry.lock"))?;
     directory(&dir.join("workspaces"), true)?;
     let before = Registry::load(&dir, true)?;
-    let mut c = before.join()?;
+    let mut c = before.join(None)?;
     let result = f(&mut c)?;
     let after = Registry::split(c)?;
     if after.settings != before.settings && after.index != before.index {

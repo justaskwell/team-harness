@@ -23,10 +23,14 @@ struct Owner {
     messages: agent::Listener,
     stop: Arc<AtomicBool>,
     gap: Value,
+    installation: Option<std::path::PathBuf>,
     update_check: Option<thread::JoinHandle<Option<std::path::PathBuf>>>,
 }
 impl Owner {
     fn respond(&mut self, mut sock: UnixStream) -> Result<()> {
+        // macOS can inherit O_NONBLOCK from the listening socket. A worker
+        // may connect before writing its first byte.
+        sock.set_nonblocking(false)?;
         let timeout = Some(Duration::from_millis(100));
         sock.set_read_timeout(timeout)?;
         sock.set_write_timeout(timeout)?;
@@ -75,10 +79,10 @@ impl Owner {
         }
         if self.update_check.is_none() && Instant::now() >= *next {
             *next = Instant::now() + Duration::from_secs(5);
-            if update::installed() {
+            if let Some(root) = self.installation.clone() {
                 self.update_check = thread::Builder::new()
                     .name("th-version".into())
-                    .spawn(update::handoff)
+                    .spawn(move || update::handoff(&root))
                     .ok();
             }
         }
@@ -149,7 +153,8 @@ pub fn serve() -> Result<()> {
     let last = home.join("last-active");
     let now = || chrono::Utc::now().to_rfc3339();
     let gap = if private_file(&last)? {
-        json!({"last_activity":fs::read_to_string(&last)?,"resumed_at":now(),"replay_missed_schedules":false})
+        let previous: chrono::DateTime<chrono::Utc> = fs::metadata(&last)?.modified()?.into();
+        json!({"last_activity":previous.to_rfc3339(),"resumed_at":now(),"replay_missed_schedules":false})
     } else {
         Value::Null
     };
@@ -158,17 +163,28 @@ pub fn serve() -> Result<()> {
         messages: agent::Listener::new(stop.clone())?,
         stop: stop.clone(),
         gap,
+        // On macOS the executable path can follow a later change of the
+        // current symlink. Pin the verified installation at service startup.
+        installation: update::release_root(),
         update_check: None,
     };
-    let mut heartbeat = Instant::now();
+    workspace::write(&last, now().as_bytes())?;
+    let heartbeat_file = fs::File::open(&last)?;
+    let mut heartbeat = Instant::now() + Duration::from_secs(15);
     let mut next_check = Instant::now();
     let mut new_client = None;
     while !stop.load(Ordering::Acquire) {
         if Instant::now() >= heartbeat {
-            workspace::write(&last, now().as_bytes())?;
+            // A missed heartbeat is diagnostic only. Avoid two durable
+            // writes and a rename every 15 seconds on an otherwise idle user.
+            heartbeat_file.set_modified(std::time::SystemTime::now())?;
             heartbeat = Instant::now() + Duration::from_secs(15);
         }
-        if let Some(bin) = owner.check_version(&mut next_check) {
+        if owner.scheduler.active() == 0
+            && owner.messages.status()["active_workers"] == 0
+            && let Some(bin) = owner.check_version(&mut next_check)
+            && owner.messages.stop_if_idle(&stop)
+        {
             new_client = Some(bin);
             break;
         }

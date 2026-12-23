@@ -71,6 +71,41 @@ impl Report {
         }
         Ok(())
     }
+    fn messages(&mut self, root: &Path) -> Result<()> {
+        let dir = root.join("agents").join("requests");
+        if !owned(&dir, true) || !owned(&root.join("agents"), true) {
+            return Ok(());
+        }
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if !owned(&path, false) || !expired(&path) {
+                continue;
+            }
+            let Some(id) = path
+                .file_name()
+                .and_then(|p| p.to_str())
+                .and_then(|p| p.strip_suffix(".json"))
+                .filter(|p| th_mailbox::valid_id(p))
+            else {
+                continue;
+            };
+            match crate::agent::compact_message(id, true) {
+                Ok(true) => {
+                    self.candidate(
+                        &path,
+                        "resolved_message",
+                        || match crate::agent::compact_message(id, false) {
+                            Ok(true) => Ok(()),
+                            _ => Err(std::io::Error::other("message changed")),
+                        },
+                    );
+                }
+                Ok(false) => self.protect(&path, "message_recovery"),
+                Err(_) => self.protect(&path, "unverified_message"),
+            }
+        }
+        Ok(())
+    }
     fn connections(&mut self, root: &Path, config: &Value) -> Result<()> {
         let base = root.join("reviews");
         if !base.try_exists()? && !base.is_symlink() {
@@ -189,6 +224,11 @@ pub fn run(explicit: Option<&str>, dry_run: bool) -> Result<Value> {
     if owned(&root, true) {
         if only.is_none() {
             report.connections(&root, &config)?;
+            if let Err(e) = report.messages(&root) {
+                report
+                    .warnings
+                    .push(json!({"code":e.code,"scope":"messages"}));
+            }
         }
         if let Err(e) = report.logs(&root, only) {
             report.warnings.push(json!({"code":e.code,"scope":"logs"}));

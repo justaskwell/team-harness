@@ -240,6 +240,11 @@ impl Store<'_> {
     }
 }
 fn group_live(record: &Value) -> Result<bool> {
+    // Scheduled workers and their group leaders share the execution lease.
+    // After it is released, a reused PGID cannot prove a live attempt.
+    if record["trigger"] == "scheduled" {
+        return Ok(false);
+    }
     let Some(value) = record.get("process_group").filter(|p| !p.is_null()) else {
         return Ok(false);
     };

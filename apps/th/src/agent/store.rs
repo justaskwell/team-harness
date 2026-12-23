@@ -1,5 +1,5 @@
 //! Files are the source of truth. No daemon, checkout or login is needed for local storage.
-use crate::{Error, Result, daemon, workspace};
+use crate::{Error, Result, daemon, identity, workspace};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
@@ -74,7 +74,9 @@ fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     if meta.mode() & 0o077 != 0 || meta.len() > 8 * 1024 * 1024 {
         return Err(invalid());
     }
-    Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
+    Ok(Some(
+        serde_json::from_slice(&fs::read(path)?).map_err(|_| invalid())?,
+    ))
 }
 fn write<T: Serialize>(path: &Path, data: &T) -> Result<()> {
     daemon::private_file(path)?;
@@ -122,6 +124,52 @@ impl Route {
             application: c.application_id.clone(),
             space: c.space.clone(),
         }
+    }
+    fn access_path(&self, create: bool) -> Result<PathBuf> {
+        let key = Sha256::digest(serde_json::to_vec(self)?);
+        Ok(child("access", create)?.join(format!("{key:x}.json")))
+    }
+    // Do not turn an offline status check into a network request. A replacement
+    // credential or a successful, explicit re-registration permits a new check.
+    fn session(&self) -> Result<[u8; 32]> {
+        let (_, token) = identity::mailbox_session(&self.resolve()?.record)?;
+        Ok(Sha256::digest(token.as_bytes()).into())
+    }
+    pub fn access(&self) -> Result<()> {
+        let current = self.session()?;
+        if let Some((session, code)) = read::<([u8; 32], String)>(&self.access_path(false)?)?
+            && current == session
+        {
+            return Err(Error::new(
+                3,
+                &code,
+                "Check team access and sign in or register again.",
+            ));
+        }
+        Ok(())
+    }
+    pub fn suspend(&self, token: &str, code: &str, before: &Registry) -> Result<()> {
+        // Explicit revalidation changes the grant's verification ID even if
+        // the session stays the same. Never let an older reply undo it.
+        let _guard = lock("registry")?;
+        let fresh = Registry::load()?;
+        let session: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        let renewed = fresh.peers.iter().flat_map(|p| &p.teams).any(|grant| {
+            grant.published
+                && &grant.route == self
+                && !before.peers.iter().any(|p| p.teams.contains(grant))
+        });
+        if !renewed && fresh.device == self.device && self.session().ok() == Some(session) {
+            write(&self.access_path(true)?, &(session, code))?;
+        }
+        Ok(())
+    }
+    pub fn revalidated(&self) -> Result<()> {
+        let path = self.access_path(false)?;
+        if daemon::private_file(&path)? {
+            fs::remove_file(path)?;
+        }
+        Ok(())
     }
     fn retry_path(&self, create: bool) -> Result<PathBuf> {
         let key = Sha256::digest(serde_json::to_vec(self)?);
@@ -219,11 +267,11 @@ impl Registry {
     }
     pub fn authorized(&self, r: &Record) -> bool {
         let e = &r.exchange;
-        if r.expired() || r.withdrawn || e.cancelled {
+        if r.expired() || r.withdrawn || e.cancelled || e.retired {
             return false;
         }
         if let Some(route) = &r.route {
-            if route.device != self.device || route.resolve().is_err() {
+            if route.device != self.device || route.access().is_err() {
                 return false;
             }
             return [(&e.sender, &r.sender), (&e.recipient, &r.recipient)]
@@ -254,8 +302,20 @@ pub(super) struct Attempt {
     pub submitted: bool,
     pub updated: u64,
     pub owner: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_group: Option<u32>,
+    // Last distinct item snapshot from another owner's unfinished turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<([u8; 32], u64)>,
     pub error: Option<String>,
     pub retry: bool,
+}
+// A saved group ID can block admission, never authorize a signal.
+pub(super) fn group_live(group: u32) -> bool {
+    use nix::{errno::Errno, sys::signal::killpg, unistd::Pid};
+    group <= 1
+        || group > i32::MAX.cast_unsigned()
+        || killpg(Pid::from_raw(group.cast_signed()), None) != Err(Errno::ESRCH)
 }
 impl Attempt {
     pub fn new() -> Self {
@@ -267,15 +327,50 @@ impl Attempt {
             submitted: false,
             updated: now(),
             owner: None,
+            process_group: None,
+            observation: None,
             error: None,
             retry: false,
         }
+    }
+    pub fn stalled(&self) -> bool {
+        self.observation
+            .is_some_and(|(_, since)| now().saturating_sub(since) >= super::host::STALL.as_secs())
+    }
+    pub fn uncertain_shutdown(&self) -> bool {
+        self.error.as_deref() == Some("AGENT_SHUTDOWN_UNCERTAIN")
+    }
+    // A crashed daemon and worker may leave an owner with no error. An
+    // unrelated process can reuse the group number, but cannot keep the
+    // attempt lease. Inspect without creating a lock file during status.
+    fn abandoned(&self) -> bool {
+        if self.owner.is_none() || self.process_group.is_none() {
+            return false;
+        }
+        let path = child("locks", false)
+            .and_then(|dir| Ok(dir.join(format!("attempt-{}", parse(&self.id)?))));
+        path.is_ok_and(|path| match daemon::private_file(&path) {
+            Ok(true) => File::open(path).is_ok_and(|file| file.try_lock().is_ok()),
+            Ok(false) => true,
+            Err(_) => false,
+        })
+    }
+    pub fn in_use(&self) -> bool {
+        if let Some(group) = self.process_group
+            && group_live(group)
+        {
+            return true;
+        }
+        self.owner.is_some() && self.lease().is_err()
+    }
+    pub fn lease(&self) -> Result<File> {
+        workspace::lock(&child("locks", true)?.join(format!("attempt-{}", parse(&self.id)?)))
     }
     pub fn stopped(&self) -> bool {
         matches!(
             self.stage.as_str(),
             "pending_approval" | "stopped" | "completed"
-        ) || self.error.as_deref() == Some("AGENT_SHUTDOWN_UNCERTAIN")
+        ) || self.uncertain_shutdown()
     }
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +385,10 @@ pub(super) struct Previous {
 pub(super) struct Record {
     pub format: u8,
     pub issued: u64,
+    // The wire ID belongs to its original route. A collision with another
+    // route never changes that ID or overwrites an existing local receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_id: Option<String>,
     pub exchange: Exchange,
     pub sender: Option<Binding>,
     pub recipient: Option<Binding>,
@@ -306,7 +405,17 @@ pub(super) struct Record {
 }
 impl Record {
     pub fn id(&self) -> &str {
-        &self.exchange.request_id
+        self.local_id
+            .as_deref()
+            .unwrap_or(&self.exchange.request_id)
+    }
+    pub fn alias(route: &Route, entry: &Exchange) -> Result<String> {
+        let digest = Sha256::digest(serde_json::to_vec(&(route, entry.key()))?);
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        Ok(uuid::Builder::from_custom_bytes(bytes)
+            .into_uuid()
+            .to_string())
     }
     pub fn load(id: &str) -> Result<Option<Self>> {
         let path = child("requests", false)?.join(format!("{}.json", parse(id)?));
@@ -314,6 +423,8 @@ impl Record {
         if let Some(r) = &item
             && (r.id() != id
                 || r.format != 1
+                || (r.local_id.is_some()
+                    && Self::alias(r.route.as_ref().ok_or_else(invalid)?, &r.exchange)? != id)
                 || !r.exchange.valid()
                 || r.answer.as_ref().is_some_and(|a| !a.valid())
                 || r.sender.is_none() && r.recipient.is_none())
@@ -329,6 +440,49 @@ impl Record {
     pub fn save(&self) -> Result<()> {
         let p = child("requests", true)?.join(format!("{}.json", parse(self.id())?));
         write(&p, self)
+    }
+    pub fn compacted(id: &str) -> Result<bool> {
+        daemon::private_file(&child("resolved", false)?.join(parse(id)?))
+    }
+    // Retain failures, uncertain effects, open questions and all attended
+    // recovery evidence. Local duplicate protection outlives message content.
+    fn resolved(&self) -> bool {
+        if self.sending
+            || self.transfer_error.is_some()
+            || !self.prior_attempts.is_empty()
+            || [&self.question, &self.response]
+                .into_iter()
+                .flatten()
+                .any(|a| {
+                    a.stage != "completed"
+                        || a.owner.is_some()
+                        || a.error.is_some()
+                        || a.process_group.is_some()
+                })
+        {
+            return false;
+        }
+        let e = &self.exchange;
+        if self.route.is_some() && e.expires_at > now() {
+            return false;
+        }
+        if self.withdrawn || e.cancelled {
+            return self.route.is_none() || e.cancelled || e.version == 0;
+        }
+        if self.route.is_some() && (!e.received || e.kind == "ask" && !e.reply_received) {
+            return false;
+        }
+        if e.kind == "tell" {
+            self.recipient.is_none() || self.question.is_some()
+        } else {
+            self.answer.is_some() && (self.sender.is_none() || self.response.is_some())
+        }
+    }
+    fn compact(&self) -> Result<()> {
+        let id = parse(self.id())?;
+        write(&child("resolved", true)?.join(&id), &self.withdrawn)?;
+        fs::remove_file(child("requests", false)?.join(format!("{id}.json")))?;
+        Ok(())
     }
     pub fn expired(&self) -> bool {
         self.route.is_some() && self.exchange.expires_at <= now()
@@ -354,8 +508,14 @@ impl Record {
             self.recipient.as_ref()
         }
     }
+    pub fn shutdown(&self) -> Option<bool> {
+        [false, true].into_iter().find(|&side| {
+            self.attempt(side)
+                .is_some_and(|a| a.uncertain_shutdown() || a.abandoned())
+        })
+    }
     pub fn direction(&self) -> Option<bool> {
-        if self.expired() || self.withdrawn || self.exchange.cancelled {
+        if self.expired() || self.withdrawn || self.exchange.cancelled || self.exchange.retired {
             return None;
         }
         let reply = self.answer.is_some();
@@ -405,6 +565,34 @@ impl Record {
             instruction.replace(" ID ", &format!(" {id} "))
         )
     }
+}
+pub(crate) fn compact_message(id: &str, dry_run: bool) -> Result<bool> {
+    let _guards = if dry_run {
+        None
+    } else {
+        Some((lock("registry")?, lock(id)?))
+    };
+    let r = Record::get(id)?;
+    if !r.resolved()
+        || !crate::cleanup::expired(&child("requests", false)?.join(format!("{id}.json")))
+    {
+        return Ok(false);
+    }
+    if !dry_run {
+        r.compact()?;
+    }
+    Ok(true)
+}
+
+// Private writes atomically replace a file. A directory version lets the
+// listener skip idle rescans. Periodically recheck externally repaired files.
+pub(super) fn version() -> Result<Option<(u64, SystemTime)>> {
+    let path = child("requests", false)?;
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let meta = path.symlink_metadata()?;
+    Ok(Some((meta.ino(), meta.modified()?)))
 }
 pub(super) fn records() -> Result<Vec<Result<Record>>> {
     let path = child("requests", false)?;

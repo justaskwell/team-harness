@@ -3,16 +3,17 @@
 use super::{
     host::{self, Journal},
     mailbox, polling,
-    store::{Attempt, Record, Registry, denied, lock, now, parse, records, stale},
+    store::{Attempt, Record, Registry, denied, group_live, lock, now, parse, stale},
 };
 use crate::{Error, Result, daemon};
 use nix::{
-    sys::signal::{Signal, kill},
+    sys::signal::{Signal, kill, killpg},
     unistd::Pid,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
+    os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -69,23 +70,49 @@ impl Journal for Job {
         self.live()?;
         Ok(())
     }
+    fn heartbeat(&self) -> Result<()> {
+        self.with_claim(false, |a| {
+            if a.owner != Some(std::process::id()) {
+                return Err(stale());
+            }
+            Ok(())
+        })
+    }
     fn eligible(&self, attempt: &str, body: &str) -> bool {
         let Ok(reg) = Registry::load() else {
             return false;
         };
-        let Ok(rows) = records() else { return false };
-        rows.into_iter().flatten().any(|r| {
+        // The body carries a local receipt ID. It is only a lookup hint:
+        // verify the full input and attempt against fresh durable state.
+        let Some(id) = body.split_whitespace().nth(3) else {
+            return false;
+        };
+        Record::get(id).is_ok_and(|r| {
             let Some(reply) = r.direction() else {
                 return false;
             };
             r.endpoint(reply).is_some_and(|b| b.thread == self.thread)
                 && r.attempt(reply)
-                    .is_some_and(|a| a.id == attempt && a.submitted && !a.stopped())
+                    .is_some_and(|a| a.id == attempt && a.submitted && !a.stopped() && !a.stalled())
                 && reg.authorized(&r)
                 && r.body(reply) == body
         })
     }
     fn record(&self, stage: &str, native: Option<&str>, turn: Option<&str>) -> Result<()> {
+        self.progress(stage, native, turn, None)
+    }
+    fn snapshot(&self, turn: &str, digest: [u8; 32]) -> Result<()> {
+        self.progress("running", None, Some(turn), Some(digest))
+    }
+}
+impl Job {
+    fn progress(
+        &self,
+        stage: &str,
+        native: Option<&str>,
+        turn: Option<&str>,
+        snapshot: Option<[u8; 32]>,
+    ) -> Result<()> {
         self.with_claim(stage == "submitting", |a| {
             if a.owner != Some(std::process::id()) {
                 return Err(stale());
@@ -93,6 +120,15 @@ impl Journal for Job {
             if native.zip(a.native_id.as_deref()).is_some_and(|(new,old)|new!=old)
                 || turn.zip(a.turn_id.as_deref()).is_some_and(|(new,old)|new!=old) {
                 return Err(Error::new(5, "AGENT_OUTCOME_UNCERTAIN", "The host reported a different item for this attempt. Inspect the original conversation."));
+            }
+            match snapshot {
+                Some(digest) if a.observation.is_some_and(|(old, _)| old == digest) => {
+                    if a.stalled() {
+                        return Err(Error::new(5, "AGENT_OUTCOME_UNCERTAIN",
+                            "The original turn stopped showing progress. Inspect the host before recovery."));
+                    }
+                }
+                next => a.observation = next.map(|digest| (digest, now())),
             }
             a.stage = stage.into();
             a.submitted = true;
@@ -130,6 +166,9 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
     let id = parse(id)?;
     let attempt = parse(attempt)?;
     let parent = daemon::worker_parent()?.as_raw_pid();
+    if nix::unistd::getpgrp() != Pid::this() {
+        return Err(denied());
+    }
     let _lease = lock(&format!("attempt-{attempt}"))?;
     let r = Record::get(&id)?;
     let reply = r.direction().ok_or_else(stale)?;
@@ -145,6 +184,7 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
             return Err(stale());
         }
         a.owner = Some(std::process::id());
+        a.process_group = a.owner;
         Ok(())
     })?;
     let result = run_job(&job);
@@ -158,6 +198,9 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
                     e.code.clone()
                 }
             });
+            if !a.uncertain_shutdown() {
+                a.process_group = None;
+            }
             if a.error.is_some() && a.stage == "claimed" {
                 a.stage = "blocked".into();
             }
@@ -170,7 +213,28 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
 struct Running {
     job: Job,
     child: Child,
-    started: Instant,
+    activity: Instant,
+    stopping: Option<Instant>,
+}
+impl Running {
+    fn exited(&mut self) -> bool {
+        use rustix::process::{WaitId, WaitIdOptions as Flags, waitid};
+        let pid = rustix::process::Pid::from_raw(self.child.id().cast_signed()).expect("child PID");
+        // Keep the leader waitable while cleaning up same-group descendants
+        // of the temporary server. An old persisted PGID is never signalled.
+        match waitid(
+            WaitId::Pid(pid),
+            Flags::EXITED | Flags::NOHANG | Flags::NOWAIT,
+        ) {
+            Ok(Some(_)) => {
+                let _ = killpg(Pid::from_raw(pid.as_raw_pid()), Signal::SIGKILL);
+                matches!(self.child.try_wait(), Ok(Some(_)))
+            }
+            Err(rustix::io::Errno::CHILD) => true,
+            Err(_) => matches!(self.child.try_wait(), Ok(Some(_))),
+            Ok(None) => false,
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct Workers {
@@ -185,7 +249,7 @@ impl Workers {
     }
     pub fn reap(&mut self, stop: bool) -> usize {
         self.running.retain(|_, w| {
-            if matches!(w.child.try_wait(), Ok(Some(_))) {
+            if w.exited() {
                 // A killed worker may have handed off before it could persist a receipt.
                 let _ = w.job.with_claim(false, |a| {
                     if !a
@@ -196,9 +260,14 @@ impl Workers {
                     }
                     a.owner = None;
                     a.error = Some(
-                        if a.submitted {
+                        if group_live(w.child.id()) {
+                            a.process_group = Some(w.child.id());
+                            "AGENT_SHUTDOWN_UNCERTAIN"
+                        } else if a.submitted {
+                            a.process_group = None;
                             "AGENT_OUTCOME_UNCERTAIN"
                         } else {
+                            a.process_group = None;
                             "AGENT_WORKER_FAILED"
                         }
                         .into(),
@@ -207,11 +276,29 @@ impl Workers {
                 });
                 return false;
             }
-            let age = w.started.elapsed();
-            if age > Duration::from_secs(130) {
-                let _ = w.child.kill();
-            } else if stop || age > Duration::from_secs(125) {
-                let _ = kill(Pid::from_raw(w.child.id().cast_signed()), Signal::SIGTERM);
+            // Only signal a group while we still own its unreaped leader. Native
+            // RPCs update the lease for a verified running turn, never on silence.
+            let group = Pid::from_raw(w.child.id().cast_signed());
+            if let Some(sent) = w.stopping {
+                if sent.elapsed() >= Duration::from_secs(if stop { 3 } else { 5 }) {
+                    let _ = killpg(group, Signal::SIGKILL);
+                }
+            } else if stop || w.activity.elapsed() >= Duration::from_secs(125) {
+                let progress = !stop
+                    && Record::get(&w.job.id).is_ok_and(|r| {
+                        r.attempt(w.job.reply).is_some_and(|a| {
+                            a.id == w.job.attempt
+                                && a.owner == Some(w.child.id())
+                                && a.stage == "running"
+                                && now().saturating_sub(a.updated) < 45
+                        })
+                    });
+                if progress {
+                    w.activity = Instant::now();
+                } else {
+                    let _ = kill(group, Signal::SIGTERM);
+                    w.stopping = Some(Instant::now());
+                }
             }
             true
         });
@@ -232,13 +319,16 @@ impl Workers {
             if a.stopped() {
                 return Ok(());
             }
-            if let Some(pid) = a.owner {
-                if kill(Pid::from_raw(pid.cast_signed()), None).is_ok() {
-                    return Ok(());
-                }
-            } else if !a.retry {
+            if a.in_use() {
+                return Ok(());
+            }
+            if a.owner.is_none() && !a.retry {
                 let startup = !self.checked.contains(&a.id)
-                    && (a.submitted || a.error.as_deref() == Some("AGENT_WORKER_FAILED"));
+                    && (a.submitted
+                        || matches!(
+                            a.error.as_deref(),
+                            Some("AGENT_WORKER_FAILED" | "AGENT_HOST_PAUSED")
+                        ));
                 let observing = a.error.is_none()
                     && matches!(a.stage.as_str(), "queued" | "running")
                     && now().saturating_sub(a.updated) >= 30;
@@ -252,12 +342,9 @@ impl Workers {
                 other
                     .endpoint(side)
                     .is_some_and(|p| p.thread == target.thread)
-                    && other.attempt(side).is_some_and(|a| {
-                        a.error.as_deref() == Some("AGENT_SHUTDOWN_UNCERTAIN")
-                            || a.owner.is_some_and(|pid| {
-                                kill(Pid::from_raw(pid.cast_signed()), None).is_ok()
-                            })
-                    })
+                    && other
+                        .attempt(side)
+                        .is_some_and(|a| a.uncertain_shutdown() || a.in_use())
             })
         }) {
             return Ok(());
@@ -288,6 +375,7 @@ impl Workers {
         };
         let spawned = Command::new(std::env::current_exe()?)
             .args(["__agent-worker", r.id(), &id])
+            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -299,7 +387,8 @@ impl Workers {
                     Running {
                         job,
                         child,
-                        started: Instant::now(),
+                        activity: Instant::now(),
+                        stopping: None,
                     },
                 );
             }

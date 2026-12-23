@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
+import time
 import sys
 import tempfile
 import uuid
@@ -74,7 +76,8 @@ class Host:
         p = read_profile(tid)
         mode = p.get("mode", "cold")
         with (ROOT / (tid + ".events.jsonl")).open("a") as log:
-            print(json.dumps({"method": method, "params": params, "pid": os.getpid()}), file=log)
+            print(json.dumps({"method": method, "params": params, "pid": os.getpid(),
+                              "parent": os.getppid(), "group": os.getpgrp()}), file=log)
         if method == "thread/list":
             assert params.get("includedThreadIds") == [tid] and params["currentAccountOnly"]
             visible = p and (params["archived"] == (mode == "archived") or mode == "conflict")
@@ -89,8 +92,11 @@ class Host:
             turns.append({"id": "prior", "itemsView": "full", "items": [], "status": "interrupted", "completedAt": None})
         if mode == "backlog" and not queue:
             queue.append(unrelated())
-        if self.owned == tid and mode == "lag" and method == "thread/read":
+        if self.owned == tid and mode in ("lag", "slow") and method == "thread/read":
             self.dormant += 1
+            if self.dormant == 3 and mode == "slow":
+                turns[-1].update(status="completed", completedAt=1)
+                save_profile(tid, p)
             if self.dormant >= 3 and self.pending is not None:
                 turns.append(turn_for(self.pending, "completed"))
                 self.pending = None
@@ -107,6 +113,11 @@ class Host:
         if method.startswith("thread/queue/") and not self.experimental:
             return failure("experimentalApi required")
         if method == "thread/queue/list":
+            if mode == "dequeue" and queue:
+                turn = turn_for(queue.pop(0), "interrupted")
+                turn["completedAt"] = None
+                turns.append(turn)
+                save_profile(tid, p)
             return listing(queue, params, p)
         if method == "thread/queue/add":
             item = {"clientUserMessageId": params["clientUserMessageId"],
@@ -134,12 +145,19 @@ class Host:
                 name = tid if mode == "writer" else "other"
                 return failure("thread " + name + " already has an active writer")
             self.owned = tid
+            if mode == "lingering":
+                helper = ("import pathlib, sys, time; p = pathlib.Path(sys.argv[1]); "
+                          "p.with_suffix('.helper-started').touch(); time.sleep(2); "
+                          "p.with_suffix('.helper-late').touch()")
+                subprocess.Popen([sys.executable, "-c", helper, str(ROOT / tid)],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
             while queue:
                 item = queue.pop(0)
                 if mode == "lag":
                     self.pending = item
                     break
-                running = mode in ("approval", "running")
+                running = mode in ("approval", "running", "slow")
                 turn = turn_for(item, "inProgress" if running else "completed")
                 if mode == "interrupted":
                     turn.update(status="interrupted", completedAt=1)
@@ -182,3 +200,5 @@ for line in sys.stdin:
         fcntl.flock(lock, fcntl.LOCK_EX)
         response = host.process(request["method"], request.get("params") or {})
     emit(dict(response, id=request["id"]))
+if host.owned and read_profile(host.owned).get("mode") == "lingering":
+    time.sleep(5)

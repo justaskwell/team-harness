@@ -6,6 +6,7 @@ pub const MAX_TEXT: usize = 8 * 1024;
 pub const TTL_SECS: u64 = 7 * 24 * 60 * 60;
 pub const MAX_KNOWN: usize = 256;
 pub const READ_BATCH: usize = 3;
+pub const READ_SCAN: usize = 24;
 
 #[must_use]
 pub fn valid_id(id: &str) -> bool {
@@ -69,6 +70,10 @@ impl Reply {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Two directional receipts, cancellation and retirement are independent evidence"
+)]
 pub struct Exchange {
     pub request_id: String,
     pub sender: Profile,
@@ -81,6 +86,9 @@ pub struct Exchange {
     pub reply: Option<Reply>,
     pub reply_received: bool,
     pub cancelled: bool,
+    /// Projected only for known exchanges. Retirement disables future wakes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retired: bool,
 }
 
 impl Exchange {
@@ -106,7 +114,25 @@ impl Exchange {
                 .reply
                 .as_ref()
                 .is_none_or(|r| self.kind == "ask" && self.received && r.valid())
-            && (!self.reply_received || self.reply.is_some())
+            && (!self.reply_received || self.reply.is_some() || self.retired)
+    }
+
+    #[must_use]
+    pub fn original(&self) -> Self {
+        Self {
+            request_id: self.request_id.clone(),
+            sender: self.sender.clone(),
+            recipient: self.recipient.clone(),
+            kind: self.kind.clone(),
+            text: self.text.clone(),
+            expires_at: self.expires_at,
+            version: 0,
+            received: false,
+            reply: None,
+            reply_received: false,
+            cancelled: false,
+            retired: false,
+        }
     }
 
     #[must_use]
@@ -174,7 +200,7 @@ pub enum Command {
     },
     Read {
         device_id: String,
-        known: Vec<(Key, u64)>,
+        known: Vec<Known>,
         cursor: Option<String>,
     },
     Update {
@@ -197,6 +223,42 @@ pub enum Change {
 #[serde(deny_unknown_fields)]
 pub struct Page<T = Exchange> {
     pub items: Vec<T>,
+    pub next_cursor: Option<String>,
+}
+
+/// Known records are compact on the wire. An inbound record needs no
+/// destination hint. The original digest binds the exact profiles and input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Known(
+    pub String,
+    pub u64,
+    pub Option<String>,
+    pub bool,
+    pub String,
+);
+
+/// A retired registration can never initiate a new handoff. Return just the
+/// evidence for a known request, plus an existing answer only to its active
+/// original sender. The recipient already owns its answer locally.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Terminal {
+    pub request_id: String,
+    pub digest: String,
+    pub version: u64,
+    pub received: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Reply>,
+    pub reply_received: bool,
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadPage {
+    pub items: Vec<Exchange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired: Vec<Terminal>,
     pub next_cursor: Option<String>,
 }
 

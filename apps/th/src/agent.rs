@@ -14,6 +14,7 @@ pub use listener::Listener;
 use mailbox::{MAX_TEXT, TTL_SECS};
 use serde_json::{Value, json};
 use std::io::Read;
+pub(crate) use store::compact_message;
 use store::{Binding, Record, Registry, Route, denied, lock, now, parse, records, stale, uuid};
 use th_mailbox::{Exchange, Profile, Reply};
 
@@ -76,6 +77,13 @@ struct Send {
 impl Send {
     fn retry(&self) -> Result<Option<Record>> {
         let Some(r) = Record::load(&self.id)? else {
+            if Record::compacted(&self.id)? {
+                return Err(Error::new(
+                    4,
+                    "REQUEST_ID_RETIRED",
+                    "This request was already resolved and its contents were removed. Check earlier effects.",
+                ));
+            }
             return Ok(None);
         };
         let same = match (&self.team, &r.route) {
@@ -161,10 +169,12 @@ impl Send {
             reply: None,
             reply_received: false,
             cancelled: false,
+            retired: false,
         };
         let r = Record {
             format: 1,
             issued,
+            local_id: None,
             exchange: entry,
             sender: Some(self.binding),
             recipient: binding,
@@ -188,8 +198,14 @@ impl Send {
 }
 
 fn stage(r: &Record) -> &str {
+    if r.shutdown().is_some() {
+        return "shutdown_uncertain";
+    }
     if r.withdrawn || r.exchange.cancelled {
         return "withdrawn";
+    }
+    if r.exchange.retired {
+        return "retired";
     }
     if r.expired() {
         return "expired";
@@ -225,12 +241,24 @@ fn stage(r: &Record) -> &str {
 fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
     let e = &r.exchange;
     let allowed = reg.authorized(r);
-    let a = r.attempt(r.answer.is_some());
+    let a = r.attempt(r.shutdown().unwrap_or_else(|| r.answer.is_some()));
     let state = stage(r);
-    let problem = a
-        .and_then(|x| x.error.as_deref())
-        .or(r.transfer_error.as_deref());
+    let access = r.route.as_ref().and_then(|route| route.access().err());
+    let problem = (state == "shutdown_uncertain")
+        .then_some("AGENT_SHUTDOWN_UNCERTAIN")
+        .or_else(|| access.as_ref().map(|e| e.code.as_str()))
+        .or_else(|| {
+            a.and_then(|x| x.error.as_deref())
+                .or(r.transfer_error.as_deref())
+        });
     let next = match state {
+        "shutdown_uncertain" => {
+            "Check that the original host exited, then use th agent recover in a personal terminal. No message will be resubmitted."
+        }
+        "retired" => {
+            "This exchange belongs to a retired registration. Review saved evidence without waking a replacement."
+        }
+        _ if access.is_some() => "Restore access to the original team before continuing.",
         "withdrawn" => {
             "Do not start work. Check for earlier effects and pending remote withdrawal."
         }
@@ -262,8 +290,8 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
             })
         })
         .collect::<Vec<_>>();
-    let remote=r.route.as_ref().map(|_|json!({"version":e.version,"stored":e.version>0,"received":e.received,"reply_saved":e.reply.is_some(),"reply_received":e.reply_received,"expires_at":e.expires_at,"withdrawn":e.cancelled,"withdrawal_pending":r.withdrawn&&!e.cancelled&&(e.version>0||r.sending)}));
-    json!({"request_id":e.request_id,"kind":e.kind,"stage":state,"sender":public(&e.sender),"recipient":public(&e.recipient),
+    let remote=r.route.as_ref().map(|_|json!({"request_id":e.request_id,"retired":e.retired,"version":e.version,"stored":e.version>0,"received":e.received,"reply_saved":e.reply.is_some(),"reply_received":e.reply_received,"expires_at":e.expires_at,"withdrawn":e.cancelled,"withdrawal_pending":polling::withdrawal_pending(r)}));
+    json!({"request_id":r.id(),"kind":e.kind,"stage":state,"sender":public(&e.sender),"recipient":public(&e.recipient),
         "issued_at":r.issued,"text":e.text,"cancelled":r.withdrawn||e.cancelled,"reply":r.answer,"question_attempt":attempt(r.question.as_ref()),"reply_attempt":attempt(r.response.as_ref()),
         "prior_attempts":prior,"team":r.route.as_ref().map(|r|&r.connection),"remote":remote,"listener_ready":ready,"next_action":next,"current_input":false,"authorized":allowed,"blocker":problem})
 }
@@ -276,8 +304,10 @@ fn inspect(r: &Record, reg: &Registry, b: Option<&Binding>) -> Value {
     if let Some(b) = b
         && r.endpoint(reply) == Some(b)
         && let Some(attempt) = r.attempt(reply)
+        && r.shutdown().is_none()
         && attempt.submitted
         && !attempt.stopped()
+        && !attempt.stalled()
         && !matches!(
             attempt.error.as_deref(),
             Some("AGENT_HOST_STOPPED" | "AGENT_HOST_APPROVAL" | "AGENT_HOST_PAUSED")
@@ -302,7 +332,17 @@ fn modify(op: &str, r: &mut Record, reg: &Registry, reply: Option<Reply>) -> Res
         }
         "agent.reply" => {
             let answer = reply.ok_or_else(denied)?;
-            if !reg.authorized(r) || r.exchange.kind != "ask" {
+            if !reg.authorized(r)
+                || r.shutdown().is_some()
+                || r.exchange.kind != "ask"
+                || r.answer.is_none()
+                    && r.question.as_ref().is_some_and(|a| {
+                        a.stage != "completed"
+                            && (a.stopped()
+                                || a.stalled()
+                                || a.error.as_deref() == Some("AGENT_HOST_PAUSED"))
+                    })
+            {
                 return Err(denied());
             }
             if r.answer.as_ref().is_some_and(|a| a != &answer) {
@@ -403,6 +443,64 @@ fn retry_stopped(
     Ok(view(&r, &reg, daemon::notify_agent(id)))
 }
 
+// A shutdown barrier belongs to the destination, even after a withdrawal or
+// a reply. Clearing it never retries the request or changes a recorded stop.
+fn reconcile_shutdown(
+    original: &Record,
+    side: bool,
+    attended: bool,
+    require_owner: bool,
+) -> Result<Record> {
+    let a = original.attempt(side).ok_or_else(stale)?;
+    let target = original.endpoint(side).ok_or_else(stale)?;
+    let live = a.process_group.filter(|g| store::group_live(*g));
+    if live.is_some() || a.process_group.is_none() {
+        // A numeric group can outlive the original host. Confirm only
+        // without a live worker, and re-acquire its lease after the prompt.
+        drop(a.lease()?);
+        let evidence = live.map_or_else(|| "No process group was recorded.".to_owned(),
+            |g| format!("Process group {g} still exists. Verify that it no longer belongs to this attempt."));
+        owner(
+            attended,
+            &format!(
+                "{evidence} Confirm the original writing host for request {} attempt {} in {} has exited. Release the barrier without signaling a process or resubmitting.",
+                original.id(),
+                a.id,
+                target.project.display()
+            ),
+        )?;
+    } else if require_owner {
+        owner(
+            attended,
+            &format!(
+                "Reconcile the original host shutdown for request {} in {}.",
+                original.id(),
+                target.project.display()
+            ),
+        )?;
+    }
+    let _lease = a.lease()?;
+    let _destination = lock(&format!("destination-{}", parse(&target.thread)?))?;
+    let _reg = lock("registry")?;
+    let _guard = lock(original.id())?;
+    let mut r = Record::get(original.id())?;
+    if &r != original || (live.is_none() && a.process_group.is_some_and(store::group_live)) {
+        return Err(stale());
+    }
+    let attempt = r.slot(side).as_mut().ok_or_else(stale)?;
+    attempt.owner = None;
+    attempt.process_group = None;
+    attempt.error = match attempt.stage.as_str() {
+        "completed" => None,
+        "stopped" => Some("AGENT_HOST_STOPPED".into()),
+        "pending_approval" => Some("AGENT_HOST_APPROVAL".into()),
+        _ if attempt.submitted => Some("AGENT_OUTCOME_UNCERTAIN".into()),
+        _ => Some("AGENT_WORKER_FAILED".into()),
+    };
+    r.save()?;
+    Ok(r)
+}
+
 fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
     let id = parse(m.get_one::<String>("id").unwrap())?;
     let b = caller().ok();
@@ -412,6 +510,17 @@ fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
         && let Some(attempt) = value(m, "retry-stopped")
     {
         return retry_stopped(&id, &attempt, &initial, &first, interactive);
+    }
+    if op == "agent.recover"
+        && let Some(side) = initial.shutdown()
+    {
+        let resolved = reconcile_shutdown(
+            &initial,
+            side,
+            interactive,
+            !participant(b.as_ref(), &initial),
+        )?;
+        return Ok(view(&resolved, &first, daemon::notify_agent(&id)));
     }
     let admitted = match op {
         "agent.reply" => b.is_some() && initial.recipient == b,
@@ -442,6 +551,9 @@ fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
         }
         return Ok(inspect(&initial, &first, b.as_ref()));
     }
+    if op == "agent.reply" && !first.authorized(&initial) {
+        return Err(denied());
+    }
     if op == "agent.reply"
         && initial.answer.is_none()
         && let Some(ref b) = b
@@ -449,7 +561,15 @@ fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
         && a.submitted
         && a.stage != "completed"
         && (a.stopped()
-            || !host::current(&b.thread, &b.cwd, &b.account, &a.id, &initial.body(false))?)
+            || a.stalled()
+            || !host::can_reply(
+                &b.thread,
+                &b.cwd,
+                &b.account,
+                &a.id,
+                &initial.body(false),
+                a.turn_id.as_deref(),
+            )?)
     {
         return Err(denied());
     }
@@ -490,7 +610,7 @@ pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
             let ready = daemon::listening();
             let mut rows = Vec::new();
             for item in records()? {
-                let record = item?;
+                let Ok(record) = item else { continue };
                 if participant(Some(&b), &record) {
                     rows.push(view(&record, &reg, ready));
                 }

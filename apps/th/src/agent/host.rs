@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const STALL: Duration = Duration::from_mins(30);
+
 pub(super) struct Verified {
     pub cwd: PathBuf,
     pub account: String,
@@ -38,6 +40,12 @@ pub(super) trait Journal {
     /// locks used by the other methods must not be held across RPC calls.
     fn lock(&self) -> Result<File>;
     fn check(&self) -> Result<()>;
+    fn heartbeat(&self) -> Result<()> {
+        Ok(())
+    }
+    fn snapshot(&self, turn: &str, _digest: [u8; 32]) -> Result<()> {
+        self.record("running", None, Some(turn))
+    }
     fn eligible(&self, attempt: &str, body: &str) -> bool;
     fn record(&self, stage: &str, native_id: Option<&str>, turn_id: Option<&str>) -> Result<()>;
 }
@@ -105,6 +113,7 @@ fn open(delivery: bool) -> Result<Server> {
         Duration::from_secs(seconds),
         Duration::from_secs(cleanup),
         stop,
+        !delivery,
     )
 }
 
@@ -126,8 +135,46 @@ pub(super) fn current(
     if verified.cwd != cwd || verified.account != account {
         return Ok(false);
     }
-    let turns = history(&mut server, thread, None)?;
+    let (turns, _) = history(&mut server, thread, None)?;
     Ok(server.pending.is_none() && is_current(&info, &turns, attempt, body))
+}
+
+/// A recipient may submit a late answer before the daemon observes
+/// completion. Confirm the original native input, never just the queue ID.
+pub(super) fn can_reply(
+    thread: &str,
+    cwd: &Path,
+    account: &str,
+    attempt: &str,
+    body: &str,
+    pinned_turn: Option<&str>,
+) -> Result<bool> {
+    let d = Delivery {
+        thread,
+        cwd,
+        account,
+        attempt,
+        body,
+        submitted: true,
+    };
+    reply_evidence(&mut open(false)?, &d, pinned_turn)
+}
+
+fn reply_evidence(
+    server: &mut Server,
+    d: &Delivery<'_>,
+    pinned_turn: Option<&str>,
+) -> Result<bool> {
+    let info = context(server, d)?;
+    let (turns, newest) = history(server, d.thread, Some(d))?;
+    let Some(turn) = find_turn(&turns, d)? else {
+        return Ok(false);
+    };
+    // A match on an older page can prove completion, never live authority.
+    Ok(server.pending.is_none()
+        && pinned_turn.is_none_or(|id| turn["id"] == id)
+        && (turn["status"] == "completed"
+            || newest && is_current(&info, &turns, d.attempt, d.body)))
 }
 
 fn is_current(info: &Value, turns: &[Value], attempt: &str, body: &str) -> bool {
@@ -137,19 +184,19 @@ fn is_current(info: &Value, turns: &[Value], attempt: &str, body: &str) -> bool 
     if info["status"]["type"] == "idle" || !matches!(busy(info, turns), Ok(true)) {
         return false;
     }
+    // A user steer adds an input to this same turn. Only the newest
+    // turn may confer authority, and its original input must be unique.
     turns.first().is_some_and(|turn| {
         ongoing(turn)
-            && turn["items"]
-                .as_array()
-                .and_then(|items| {
-                    items
-                        .iter()
-                        .rev()
-                        .find(|item| item["type"] == "userMessage")
-                })
-                .is_some_and(|item| {
-                    item["clientId"] == attempt && text(&item["content"]) == Some(body)
-                })
+            && turn["items"].as_array().is_some_and(|items| {
+                let mut native = items
+                    .iter()
+                    .filter(|item| item["type"] == "userMessage" && item["clientId"] == attempt);
+                native
+                    .next()
+                    .is_some_and(|item| text(&item["content"]) == Some(body))
+                    && native.next().is_none()
+            })
     })
 }
 
@@ -269,11 +316,15 @@ fn next(page: &Value) -> Result<Option<&str>> {
     }
 }
 
-// Newest first. Hydrate only recent pages unless reconciling a prior submission.
-// Stale or missing history is never authority to submit again.
-fn history(server: &mut Server, thread: &str, search: Option<&Delivery<'_>>) -> Result<Vec<Value>> {
+// Return the matching page and whether it includes the newest turn.
+// Older pages can establish completion, never ongoing authority.
+fn history(
+    server: &mut Server,
+    thread: &str,
+    search: Option<&Delivery<'_>>,
+) -> Result<(Vec<Value>, bool)> {
     let mut cursor = None;
-    for _ in 0..16 {
+    for page_index in 0..16 {
         let mut page = server.call("thread/turns/list", json!({
             "threadId":thread,"sortDirection":"desc","itemsView":"full","limit":4,"cursor":cursor
         }))?;
@@ -291,7 +342,7 @@ fn history(server: &mut Server, thread: &str, search: Option<&Delivery<'_>>) -> 
         {
             continue;
         }
-        return Ok(std::mem::take(data));
+        return Ok((std::mem::take(data), page_index == 0));
     }
     Err(uncertain())
 }
@@ -359,6 +410,24 @@ fn record_turn(journal: &impl Journal, turn: &Value) -> Result<bool> {
     Ok(true)
 }
 
+// A different server may see the exact live turn as interrupted with
+// no completion time. Observe that newest snapshot again without waking it.
+fn observe(journal: &impl Journal, info: &Value, turns: &[Value], turn: &Value) -> Result<()> {
+    if turn["status"] == "interrupted"
+        && ongoing(turn)
+        && info["status"]["type"] != "idle"
+        && turns.first().is_some_and(|first| first["id"] == turn["id"])
+        && busy(info, turns)?
+    {
+        journal.snapshot(
+            turn["id"].as_str().ok_or_else(protocol)?,
+            Sha256::digest(serde_json::to_vec(&turn["items"])?).into(),
+        )
+    } else {
+        record_turn(journal, turn).map(|_| ())
+    }
+}
+
 fn context(server: &mut Server, d: &Delivery<'_>) -> Result<Value> {
     let (verified, metadata) = inspect(server, d.thread)?;
     if verified.cwd != d.cwd || verified.account != d.account {
@@ -421,9 +490,16 @@ fn submit(server: &mut Server, d: &Delivery<'_>, journal: &impl Journal) -> Resu
 }
 
 fn reconcile(server: &mut Server, d: &Delivery<'_>, journal: &impl Journal) -> Result<()> {
-    let turns = history(server, d.thread, Some(d))?;
-    record_turn(journal, find_turn(&turns, d)?.ok_or_else(uncertain)?)?;
-    Ok(())
+    // Another owner may have consumed the input between history and
+    // queue reads. Refresh its status before interpreting the snapshot.
+    let info = context(server, d)?;
+    let (turns, newest) = history(server, d.thread, Some(d))?;
+    let turn = find_turn(&turns, d)?.ok_or_else(uncertain)?;
+    if newest {
+        observe(journal, &info, &turns, turn)
+    } else {
+        record_turn(journal, turn).map(|_| ())
+    }
 }
 
 fn admit(
@@ -433,13 +509,13 @@ fn admit(
 ) -> Result<Option<Vec<String>>> {
     journal.check()?;
     let info = context(server, d)?;
-    let turns = history(server, d.thread, None)?;
+    let (turns, _) = history(server, d.thread, None)?;
     let pending = queue(server, d, journal)?;
     if let Some(turn) = find_turn(&turns, d)? {
         if !d.submitted || matches!(pending, Queue::Found(_)) {
             return Err(uncertain());
         }
-        record_turn(journal, turn)?;
+        observe(journal, &info, &turns, turn)?;
         return Ok(None);
     }
     if d.submitted && !matches!(pending, Queue::Found(_)) {
@@ -460,9 +536,9 @@ fn admit(
         return Ok(None);
     }
     let info = context(server, d)?;
-    let turns = history(server, d.thread, None)?;
+    let (turns, _) = history(server, d.thread, None)?;
     if let Some(turn) = find_turn(&turns, d)? {
-        record_turn(journal, turn)?;
+        observe(journal, &info, &turns, turn)?;
         return Ok(None);
     }
     if busy(&info, &turns)? {
@@ -505,11 +581,12 @@ fn follow(
     server: &mut Server,
     d: &Delivery<'_>,
     journal: &impl Journal,
-    guard: &mut Option<File>,
+    guard: &mut Option<Result<File>>,
     prior: &[String],
 ) -> Result<()> {
     let mut completed = false;
     let mut tracked = None;
+    let mut heartbeat = Instant::now();
     loop {
         if Instant::now() >= server.deadline {
             return Err(uncertain());
@@ -521,7 +598,7 @@ fn follow(
         if info["thread"]["id"] != d.thread || canonical_cwd(&info["thread"])? != d.cwd {
             return Err(uncertain());
         }
-        let turns = history(server, d.thread, None)?;
+        let (turns, _) = history(server, d.thread, None)?;
         let matched = find_turn(&turns, d)?;
         if matched.is_some_and(|turn| prior.iter().any(|id| turn["id"] == *id)) {
             return Err(uncertain());
@@ -549,12 +626,28 @@ fn follow(
                 completed = record_turn(journal, turn)?;
                 tracked = Some(id.to_owned());
             }
+            let status = &info["thread"]["status"];
+            let now = Instant::now();
+            if !completed
+                && turn["status"] == "inProgress"
+                && status["type"] == "active"
+                && status["activeFlags"].as_array().is_some_and(Vec::is_empty)
+                && now >= heartbeat
+            {
+                server.extend(d.thread, id, now)?;
+                journal.heartbeat()?;
+                heartbeat = now + Duration::from_secs(15);
+            }
         }
         if completed {
             // An incoming sender may enqueue while this owner is working.
             // Acquire the destination lock and recheck before reaping our
             // server. It remains locked throughout close and wait.
-            *guard = Some(journal.lock()?);
+            // A contended lock gets one bounded wait. Let dispatch reap the
+            // server before propagating a lock failure.
+            if guard.insert(journal.lock()).is_err() {
+                return Ok(());
+            }
             let empty = matches!(queue(server, d, journal)?, Queue::Empty);
             let status = server.call(
                 "thread/read",
@@ -570,11 +663,15 @@ fn follow(
 }
 
 fn dispatch(server: &mut Server, d: &Delivery<'_>, journal: &impl Journal) -> Result<()> {
-    let mut guard = Some(journal.lock()?);
+    let mut guard = Some(journal.lock());
     // Limit the admission lock even if several pages or RPCs stall.
     let deadline = server.deadline;
     server.deadline = deadline.min(Instant::now() + Duration::from_secs(5));
-    let admission = admit(server, d, journal);
+    let admission = if matches!(guard, Some(Ok(_))) {
+        admit(server, d, journal)
+    } else {
+        Ok(None)
+    };
     server.deadline = deadline;
     let result = match admission {
         Ok(Some(prior)) => {
@@ -584,11 +681,12 @@ fn dispatch(server: &mut Server, d: &Delivery<'_>, journal: &impl Journal) -> Re
         Ok(None) => Ok(()),
         Err(e) => Err(e),
     };
-    if guard.is_none() {
-        guard = journal.lock().ok();
-    }
+    let guard = guard.unwrap_or_else(|| journal.lock());
     let closed = server.close();
-    if !closed || guard.is_none() {
+    let result = result.and(guard.map(drop));
+    // Failing to acquire a lock does not imply the child survived. Only
+    // an unconfirmed exit warrants blocking subsequent work on this thread.
+    if !closed {
         let mut error = result.err().unwrap_or_else(uncertain);
         error.data = json!({"shutdown_uncertain":true});
         return Err(error);

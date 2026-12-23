@@ -1,5 +1,5 @@
 //! Supervise a single, bounded noninteractive process group. Never forward child streams.
-use super::Task;
+use super::{super::guard::Guard, Task};
 use crate::{Error, Result};
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::process::{CommandExt, ExitStatusExt},
     path::{Path, PathBuf},
-    process::{ChildStdout, Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
     time::{Duration, Instant},
@@ -161,19 +161,53 @@ fn gone(group: Pid) -> bool {
     test_kill_process_group(group) == Err(rustix::io::Errno::SRCH)
 }
 
+pub(in crate::schedule) struct Launch<'a> {
+    pub lock: File,
+    pub store: &'a super::super::Store<'a>,
+    pub worker_lease: Option<&'a File>,
+}
+
+impl Launch<'_> {
+    // Serialize the start with disable/forget, then let a nested th acquire its own lock.
+    fn release(self, child: &mut Child, group: Pid) -> Result<()> {
+        let mut channel = child.stdin.take().expect("launch gate");
+        let signal = self
+            .store
+            .record_group(group.as_raw_pid().cast_unsigned())
+            .and_then(|()| Ok(channel.write_all(&[1])?));
+        drop(channel);
+        if let Err(e) = signal {
+            let _ = child.kill();
+            let _ = child.wait_timeout(Duration::from_secs(2));
+            return Err(e);
+        }
+        drop(self.lock);
+        Ok(())
+    }
+}
+
 pub(in crate::schedule) fn run(
     root: &Path,
     task: &Task,
     plan: &Value,
     stage: &Path,
     run_id: &str,
-    guard: Option<(File, &super::super::Store<'_>)>,
+    guard: Option<Launch<'_>>,
     secrets: Option<crate::secrets::Table>,
 ) -> Result<Value> {
     let start = Instant::now();
     #[cfg(target_os = "linux")]
     let _ = rustix::process::set_child_subreaper(Some(Pid::INIT));
     let mut cmd = prepare(root, task, plan, stage, guard.is_some())?;
+    let watcher = guard
+        .as_ref()
+        .and_then(|g| g.worker_lease)
+        .map(Guard::start)
+        .transpose()?;
+    let scheduled = watcher.is_some();
+    if let Some(watcher) = &watcher {
+        cmd.process_group(watcher.group().as_raw_pid());
+    }
     let allow_summary = secrets.is_none();
     if let Some(table) = secrets {
         crate::secret_commands::inject(&mut cmd, &table)?;
@@ -187,21 +221,13 @@ pub(in crate::schedule) fn run(
     })?;
     // Release the launcher's environment before supervising the command.
     drop(cmd);
-    // Serialize the start with disable/forget, then let a nested th acquire its own lock.
-    if let Some((lock, store)) = guard {
-        let mut channel = child.stdin.take().expect("launch gate");
-        let signal = store
-            .record_group(child.id())
-            .and_then(|()| Ok(channel.write_all(&[1])?));
-        drop(channel);
-        if let Err(e) = signal {
-            let _ = child.kill();
-            let _ = child.wait_timeout(Duration::from_secs(2));
-            return Err(e);
-        }
-        drop(lock);
+    let group = watcher.as_ref().map_or_else(
+        || Pid::from_raw(child.id().cast_signed()).expect("child PID"),
+        Guard::group,
+    );
+    if let Some(gate) = guard {
+        gate.release(&mut child, group)?;
     }
-    let group = Pid::from_raw(child.id().cast_signed()).expect("child PID");
     let stream = findings(child.stdout.take().expect("piped stdout"), allow_summary);
     let wait = child.wait_timeout(Duration::from_secs(task.timeout));
     let timed_out = matches!(wait, Ok(None));
@@ -209,8 +235,13 @@ pub(in crate::schedule) fn run(
     // A program may return successfully while a descendant still holds the pipes.
     // Keep the deadline for cleanup independent of the task's run budget.
     let deadline = Instant::now() + Duration::from_secs(2);
+    // The guard can safely signal its pinned group, even after the
+    // reviewed command has exited. Never signal a recovered numeric PGID.
+    drop(watcher);
     if status.is_none() || !gone(group) {
-        let _ = kill_process_group(group, Signal::KILL);
+        if !scheduled {
+            let _ = kill_process_group(group, Signal::KILL);
+        }
         if status.is_none() {
             let _ = child.kill();
             status = child
@@ -221,7 +252,9 @@ pub(in crate::schedule) fn run(
         while !gone(group) && Instant::now() < deadline {
             // A descendant forking as the leader exits can miss the first
             // signal. Keep cleanup bounded by the original deadline.
-            let _ = kill_process_group(group, Signal::KILL);
+            if !scheduled {
+                let _ = kill_process_group(group, Signal::KILL);
+            }
             thread::sleep(Duration::from_millis(10));
         }
     }

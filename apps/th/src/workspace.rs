@@ -4,12 +4,12 @@ pub use model::{Binding, Registration, TeamConnection};
 mod registration;
 mod registry;
 
-pub(crate) use registry::directory;
 pub use registry::{config, modify_config};
+pub(crate) use registry::{directory, schedule_rows};
 
 use crate::{Error, Result, git, team};
 use clap::ArgMatches;
-pub use registration::{by_id, diagnostics, forget, list};
+pub use registration::{by_id, diagnostics, forget, list, scheduled_by_id};
 use registration::{check_directory, entry, resolve};
 use serde_json::{Value, json};
 use std::{
@@ -88,7 +88,10 @@ fn owned(path: &Path) -> Result<()> {
 }
 
 pub fn connection(selector: Option<&str>) -> Result<TeamConnection> {
-    let c = config()?;
+    connection_from(&config()?, selector)
+}
+
+fn connection_from(c: &Value, selector: Option<&str>) -> Result<TeamConnection> {
     let mut teams = Vec::new();
     let mut choices = Vec::new();
     if let Some(entries) = c["teams"].as_object() {
@@ -156,6 +159,8 @@ pub fn state(root: &Path) -> PathBuf {
 pub struct Workspace {
     pub root: PathBuf,
     pub binding: Binding,
+    // Revalidate with the same registry view used to select the checkout.
+    read_registry: fn() -> Result<Value>,
 }
 impl Workspace {
     pub fn team(&self) -> Result<TeamConnection> {
@@ -166,7 +171,7 @@ impl Workspace {
                 "Select a team workspace with --workspace",
             )
         })?;
-        let t = connection(Some(id))?;
+        let t = connection_from(&(self.read_registry)()?, Some(id))?;
         if t.connection_id != id {
             return Err(conflict());
         }
@@ -185,7 +190,7 @@ impl Workspace {
         let guard = operation_lock(&self.root, create)?;
         // A concurrent forget may have run between discovery and acquisition.
         if read_binding(&self.root)? != self.binding
-            || !entry(&config()?, &self.root)?
+            || !entry(&(self.read_registry)()?, &self.root)?
                 .is_some_and(|row| registry_matches(&row, &self.root, &self.binding))
         {
             return Err(conflict());
@@ -245,6 +250,17 @@ fn registry_matches(row: &Registration, root: &Path, b: &Binding) -> bool {
         && row.connection_id == b.connection_id
 }
 pub fn find(explicit: Option<&str>) -> Result<Option<Workspace>> {
+    find_using(explicit, config)
+}
+
+pub fn find_schedule(explicit: Option<&str>) -> Result<Option<Workspace>> {
+    find_using(explicit, registry::schedule_config)
+}
+
+fn find_using(
+    explicit: Option<&str>,
+    read_registry: fn() -> Result<Value>,
+) -> Result<Option<Workspace>> {
     let not_root = || {
         Error::input(
             "NOT_A_WORKSPACE",
@@ -261,7 +277,7 @@ pub fn find(explicit: Option<&str>) -> Result<Option<Workspace>> {
             }
             _ => e.into(),
         })?;
-    let rows = registrations(&config()?)?;
+    let rows = registrations(&read_registry()?)?;
     if let Some(name) = explicit {
         let target: PathBuf = std::path::absolute(name)?.components().collect();
         registration::check_redirect(&target, &dir, &rows)?;
@@ -283,6 +299,7 @@ pub fn find(explicit: Option<&str>) -> Result<Option<Workspace>> {
             return Ok(Some(Workspace {
                 root: path.to_owned(),
                 binding: b,
+                read_registry,
             }));
         }
         if explicit.is_some() {
@@ -425,6 +442,7 @@ pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
     let w = Workspace {
         root: root.clone(),
         binding: b.clone(),
+        read_registry: config,
     };
     let operation = w.locked()?;
     let mut result = json!({"path":root,"local_id":b.local_id,"mode":b.mode,"created":fresh});

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -15,6 +16,75 @@ import schema_check
 
 cli = Path(sys.argv[1]).resolve()
 minute = sys.argv[2] == "minute"
+
+
+def configure_workers(root, call):
+    (root / "deadline.sh").write_text("""set -eu
+printf '%s %s\\n' "$PPID" "$TH_RUN_ID" > "$1.tmp"
+mv "$1.tmp" "$1.started"
+if test "$1" = survivor; then
+    while ! test -f release; do sleep .05; done
+    echo "$TH_RUN_ID" >> survived
+else
+    (sleep 3 && echo leaked >> "$1.leaked") &
+    wait
+fi
+""")
+    for task in ("term", "kill", "deadline", "survivor"):
+        timeout = "20" if task == "survivor" else "1"
+        call("schedule", "add", task, "--cron", "* * * * *", "--timeout", timeout,
+             "--", "sh", "deadline.sh", task)
+        call("schedule", "enable", task, "--apply")
+
+
+def expect_worker(control, task, worker):
+    # Before signaling, identify this fixture's live worker by command and
+    # parent. Never use a PGID or a PID from a previous attempt.
+    command = subprocess.check_output(["ps", "-p", str(worker), "-o", "ppid=,command="],
+                                      timeout=2, text=True).strip()
+    parent, args = command.split(maxsplit=1)
+    assert int(parent) == control and "__schedule-worker" in args and f" {task} " in args, command
+
+
+def exercise_workers(root, call, daemon, pid):
+    signals = {"term": signal.SIGTERM, "kill": signal.SIGKILL}
+    attempts = {}
+    deadline = time.monotonic() + 68
+    while len(attempts) < 4 and time.monotonic() < deadline:
+        for task in ("term", "kill", "deadline", "survivor"):
+            marker = root / f"{task}.started"
+            if task in attempts or not marker.exists():
+                continue
+            worker, run_id = marker.read_text().strip().split()
+            attempts[task] = run_id
+            deadline = min(deadline, time.monotonic() + 4)
+            if task in signals:
+                expect_worker(pid, task, int(worker))
+                os.kill(int(worker), signals[task])
+        time.sleep(.01)
+    assert len(attempts) == 4, attempts
+    try:
+        time.sleep(3.2)
+        escaped = list(root.glob("*.leaked"))
+        assert not escaped, escaped
+        assert daemon()["pid"] == pid and daemon()["active_workers"] == 1
+        for task in signals:
+            row = call("schedule", "status", task)
+            assert row["active_run_id"] == attempts[task] and row["active_run"]["outcome"] == "unknown", row
+            call("schedule", "run", task, "--apply", code=5)
+        assert call("schedule", "status", "deadline")["last_run"]["outcome"] == "timeout"
+        # A daemon crash is different from the loss of an execution worker.
+        os.kill(pid, signal.SIGKILL)
+        fresh = daemon("restart")
+        assert fresh["pid"] != pid and fresh["active_workers"] == 1, fresh
+    finally:
+        (root / "release").touch()
+    deadline = time.monotonic() + 4
+    while daemon()["active_workers"] and time.monotonic() < deadline:
+        time.sleep(.1)
+    assert not daemon()["active_workers"]
+    assert (root / "survived").read_text().splitlines() == [attempts["survivor"]]
+    assert call("schedule", "status", "survivor")["last_run"]["outcome"] == "success"
 
 
 def exercise(home, backend):
@@ -54,6 +124,8 @@ def exercise(home, backend):
     enabled = schedule("enable", "--apply")
     assert enabled["dispatch"] == "pending" and not enabled["loaded_revision"]
     revision = enabled["saved_revision"]
+    if minute:
+        configure_workers(root, call)
     failure = home / "fail-start"
     unavailable = home / "manager-unavailable"
     try:
@@ -65,6 +137,15 @@ def exercise(home, backend):
         assert schedule("status")["loaded_revision"] == revision
         control = home / ".th/daemon/control.sock"
         assert stat.S_ISSOCK(control.stat().st_mode) and not control.stat().st_mode & 0o077
+        # The listener can wake up before a worker has sent the first byte.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(2)
+            sock.connect(str(control))
+            time.sleep(.025)
+            sock.sendall(b"status")
+            sock.shutdown(socket.SHUT_WR)
+            with sock.makefile("rb") as stream:
+                assert json.load(stream)["pid"] == pid
         assert daemon("enable")["pid"] == daemon("enable")["pid"] == pid
         path = home / ("Library/LaunchAgents/io.teamharness.daemon.plist" if backend == "launchd"
                        else ".config/systemd/user/io.teamharness.daemon.service")
@@ -72,14 +153,10 @@ def exercise(home, backend):
         assert "__daemon" in definition and "pulse" not in definition and "record.sh" not in definition
         effects = root / "effects"
         if minute:
-            end = time.monotonic() + 68
-            while not effects.exists() and time.monotonic() < end:
-                time.sleep(.2)
+            exercise_workers(root, call, daemon, pid)
             assert effects.exists(), schedule("status")
             before = effects.read_text().splitlines()
             assert len(before) == 1 and before[0]
-            assert daemon("restart")["pid"] != pid
-            time.sleep(.5)
             logs = schedule("logs")["items"]
             assert len(logs) == 1 and logs[0]["trigger"] == "scheduled"
             assert logs[0]["run_id"] == before[0] and logs[0]["outcome"] == "success"

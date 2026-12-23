@@ -2,7 +2,7 @@
 mod inputs;
 mod process;
 pub use process::launch;
-pub(super) use process::run;
+pub(super) use process::{Launch, run};
 #[cfg(test)]
 mod tests;
 

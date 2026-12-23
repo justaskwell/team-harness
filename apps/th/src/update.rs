@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 const INSTALLER: &str = include_str!("../../../skills/th/scripts/install.sh");
-fn release_root() -> Option<PathBuf> {
+pub(crate) fn release_root() -> Option<PathBuf> {
     let root = workspace::home().ok()?.join(".th");
     let active = PathBuf::from("releases").join(VERSION);
     if root.is_symlink()
@@ -43,9 +43,6 @@ pub fn service_executable() -> io::Result<PathBuf> {
         }
     }
     env::current_exe()
-}
-pub fn installed() -> bool {
-    release_root().is_some()
 }
 pub fn managed() -> bool {
     root().is_some()
@@ -221,11 +218,10 @@ fn activate_pending(root: &Path, args: &[OsString]) {
 
 /// Keep update work off the dispatch path. Only a verified, activated
 /// installation can replace the running service, never a prepared archive.
-pub fn handoff() -> Option<PathBuf> {
-    let root = release_root()?;
+pub fn handoff(root: &Path) -> Option<PathBuf> {
     if managed() && auto() {
         if root.join("pending").is_symlink() {
-            if activate(&root, None).is_err() {
+            if activate(root, None).is_err() {
                 let _ = workspace::write(
                     &root.join("update.log"),
                     b"Daemon activation failed. Use th update.\n",

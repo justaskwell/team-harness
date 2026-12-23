@@ -530,6 +530,10 @@ def recurring(parent):
     broken.write_text("{")
     try:
         assert job("status", name)["saved_revision"] == revision
+        for op in ("list", "status"):
+            rows = job(op)
+            assert any(row["task"] == name for row in rows["items"])
+            assert any(w.get("source") == "local" for w in rows["warnings"])
     finally:
         broken.unlink()
     worker = [CLI, "__schedule-worker", local_id, name, revision]
@@ -624,8 +628,24 @@ while test -f hold; do sleep 0.05; done
             hold.unlink()
             assert proc.wait(timeout=10) == 0
 
-    # A changed account blocks only A. B and the relocated personal checkout proceed.
+    # Isolate damaged team details while keeping global mutations and
+    # uncertain connection identities fail-closed.
     original = settings.read_bytes()
+    broken = json.loads(original)
+    broken["teams"]["A"]["role"] = "bad-role"
+    settings.write_text(json.dumps(broken))
+    invoke(*worker("A1", 6), code=4)
+    invoke(*worker("B1", 6))
+    invoke(*worker("P", 6))
+    assert job("status", name, cwd=roots["B1"])["approval"] == "current"
+    assert th("--workspace", str(roots["P"]), "schedule", "status", name)["enabled"]
+    th("workspace", "forget", roots["P"], cwd=home, code=4, error="BAD_CONFIG")
+    broken["teams"]["A"]["connection_id"] = "B"
+    settings.write_text(json.dumps(broken))
+    invoke(*worker("B1", 5), code=4)
+    job("status", name, cwd=roots["P"], code=4, error="BAD_CONFIG")
+
+    # A changed account blocks only A. B and the relocated personal checkout proceed.
     teams["A"]["account_id"] = "another-account"
     settings.write_text(json.dumps({"teams": teams}))
     assert job("status", name, cwd=roots["A1"])["approval"] == "stale"
@@ -647,7 +667,7 @@ while test -f hold; do sleep 0.05; done
     offline.rename(roots["A2"])
     invoke(*worker("A2", 2))
     observed = set()
-    for key, expected in (("P", 2), ("A1", 1), ("A2", 1), ("B1", 3)):
+    for key, expected in (("P", 3), ("A1", 1), ("A2", 1), ("B1", 4)):
         runs = (roots[key] / "starts").read_text().splitlines()
         assert len(runs) == expected, (key, runs)
         for line in runs:
@@ -694,6 +714,31 @@ while ! test -f finish; do sleep 0.05; done
     return service
 
 
+def reused_group():
+    # A retained number is not proof of ownership. An unrelated live group
+    # must neither consume a worker slot nor receive a termination signal.
+    task = "reused-group"
+    result = job("add", task, "--cron", "0 9 29 2 *", "--", "true")
+    digest = hashlib.sha256(json.dumps(task).encode()).hexdigest()
+    claim = home / ".th/schedules" / local_id / (digest + ".runs")
+    with sp.Popen(["sleep", "15"], cwd=home, env=env, start_new_session=True) as other:
+        try:
+            active = dict(local_id=local_id, task=task, trigger="scheduled",
+                          run_id=str(uuid.uuid4()), revision=result["saved_revision"],
+                          process_group=other.pid, outcome="running")
+            claim.write_text(json.dumps(dict(active=active)))
+            claim.chmod(0o600)
+            job("disable", task)
+            observed = th("daemon", "status", cwd=home)
+            assert observed["active_workers"] == 0, observed
+            assert job("status", task)["active_run"]["outcome"] == "unknown"
+            assert job("remove", task)["removed"]
+            assert other.poll() is None
+        finally:
+            other.terminate()
+            other.wait(timeout=3)
+
+
 def rescan():
     manager = str(Path(__file__).resolve().with_name("fake_manager.py"))
     # Require a debug CLI using our double before any service mutation.
@@ -705,6 +750,7 @@ def rescan():
     try:
         service = adopt_worker()
         assert service["scheduler_ready"] and service["daemon_ready"]
+        reused_group()
         loaded = job("enable", task, "--apply")
         assert loaded["dispatch"] == "loaded" and loaded["next_run_at"]
         assert loaded["saved_revision"] == loaded["loaded_revision"]
@@ -717,6 +763,9 @@ def rescan():
         env["TH_TEST_MANAGER"] = manager
         broken = home / ".th/schedules" / local_id / "broken.json"
         broken.write_text("{")
+        settings = home / ".th/config.json"
+        saved = settings.read_bytes()
+        settings.write_text(json.dumps({"teams": {"damaged": {"connection_id": "broken", "role": "bad"}}}))
         deadline = time.monotonic() + 22
         while time.monotonic() < deadline:
             current = job("status", task)
@@ -730,6 +779,8 @@ def rescan():
         assert observed["pid"] == service["pid"] and observed["scheduler_ready"]
         assert observed["active_workers"] == 0
         assert any(b.get("local_id") == local_id for b in observed["blockers"] if isinstance(b, dict))
+        assert {"connection_id": "broken", "code": "BAD_CONFIG"} in observed["blockers"]
+        settings.write_bytes(saved)
         broken.unlink()
         assert th("workspace", "forget", root, cwd=home)["forgotten"]
         assert not th("daemon", "status", cwd=home)["tasks"]
@@ -818,6 +869,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
     if sys.argv[2:] == ["--rescan"]:
         rescan()
         sys.exit(0)
+    invoke(CLI, "__schedule-watch", code=125)
     commands()
     personal()
     shared()

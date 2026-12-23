@@ -106,6 +106,9 @@ pub(super) fn start(
         Trigger::Manual(token) => (None, token, store.settings()?.revision),
         Trigger::Scheduled { due, revision } => (Some(due), None, revision.into()),
     };
+    // Manual callers hold the lease while validating the confirmation.
+    // Keep a scheduled lease ourselves until the final record is durable.
+    let worker_lease = occurrence.map(|_| store.claim()).transpose()?;
     let mut claims = store.runs()?;
     if let Some(active) = claims.active {
         return Err(pending(active));
@@ -127,7 +130,7 @@ pub(super) fn start(
             // Recheck it and the saved grant after staging and key access.
             let current = store.settings()?;
             let grant = current.grant.as_ref().ok_or_else(changed)?;
-            let bound = workspace::by_id(store.id)?;
+            let bound = workspace::scheduled_by_id(store.id)?;
             if current.revision != revision
                 || bound.root != w.root
                 || bound.binding != w.binding
@@ -147,7 +150,11 @@ pub(super) fn start(
             inputs,
             stage.path(),
             &run_id,
-            Some((guard, store)),
+            Some(engine::Launch {
+                lock: guard,
+                store,
+                worker_lease: worker_lease.as_ref(),
+            }),
             table,
         )
     });
@@ -199,7 +206,7 @@ fn parse(value: &str) -> Result<chrono::DateTime<chrono::FixedOffset>> {
 }
 
 fn trigger(store: &Store, revision: &str, due: &str) -> Result<Value> {
-    let w = workspace::by_id(store.id)?;
+    let w = workspace::scheduled_by_id(store.id)?;
     // Unrelated tasks can become due at the same minute. Give another
     // task time to verify and spawn, never wait on its execution lease.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -233,7 +240,6 @@ fn trigger(store: &Store, revision: &str, due: &str) -> Result<Value> {
     {
         return Err(changed());
     }
-    let _lease = store.claim()?;
     start(
         &w,
         store,

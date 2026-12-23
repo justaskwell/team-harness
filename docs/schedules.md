@@ -36,6 +36,10 @@ The same service listens for agent messages. Stopping it suspends both activitie
 
 The daemon checks for saved changes on startup, after a notification and periodically. If it stays running during sleep, it can run the most recent missed occurrence once on wake. A fresh start schedules the next future occurrence. Check the service's reported gap for possible missed work. Each checkout and task has its own run lock. A one-time run and a scheduled start of the same task cannot overlap.
 
+The daemon can restart while a scheduled command is still running. The new daemon recognizes the live worker and lets it finish. Each scheduled command has a short-lived process group leader that terminates the group if the worker disappears. Already completed effects may remain. An `unknown` outcome blocks a new attempt. Check the run ID and any external effects before retiring the task.
+
+A damaged task record appears in the warnings from `th schedule list` and `th schedule status`. Healthy tasks remain available. If a team's connection details are invalid, check `th daemon status` for that connection's blocker. An unreadable shared index or ambiguous connection identity requires repair before scheduling can resume.
+
 Use five local-time fields in order, minute, hour, day of month, month and weekday. Sunday is 0. Use numbers, `*`, lists, ranges and positive steps on a range or wildcard. Leave at least one of the two day fields unrestricted. The next due time includes the UTC offset. A skipped local minute has no run. A repeated local minute counts once, at its earlier instant. Timeouts range from 1 to 86,400 seconds and default to 300.
 
 ## Share a check with a Skill

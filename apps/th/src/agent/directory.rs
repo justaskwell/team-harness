@@ -200,6 +200,63 @@ fn scope_change(
     Ok(profile)
 }
 
+fn publish_grant(
+    c: &workspace::TeamConnection,
+    profile: &Profile,
+    before: &Registry,
+) -> Result<()> {
+    let _publishing = lock(&format!("enroll-{}", profile.peer_id))?;
+    let current = Registry::load()?;
+    if !current
+        .peers
+        .iter()
+        .flat_map(|p| &p.teams)
+        .any(|g| &g.profile == profile)
+    {
+        return Err(stale());
+    }
+    if let Err(e) = mailbox::register(c, profile) {
+        // Only a definitive rejection of the first attempt can be
+        // forgotten. A lost reply still needs remote retirement.
+        let initial = !before
+            .peers
+            .iter()
+            .flat_map(|p| &p.teams)
+            .any(|g| &g.profile == profile);
+        if initial
+            && matches!(
+                e.code.as_str(),
+                "MAILBOX_ACCESS_DENIED"
+                    | "MAILBOX_UNSUPPORTED"
+                    | "MAILBOX_INPUT"
+                    | "MAILBOX_RETIRED"
+                    | "LOGIN_REQUIRED"
+            )
+        {
+            let _guard = lock("registry")?;
+            let mut fresh = Registry::load()?;
+            for p in &mut fresh.peers {
+                p.teams.retain(|g| g.published || &g.profile != profile);
+            }
+            fresh.save()?;
+        }
+        return Err(e);
+    }
+    let _guard = lock("registry")?;
+    let mut fresh = Registry::load()?;
+    let grant = fresh
+        .peers
+        .iter_mut()
+        .flat_map(|p| &mut p.teams)
+        .find(|g| &g.profile == profile)
+        .ok_or_else(stale)?;
+    grant.route.revalidated()?;
+    grant.published = true;
+    grant.verified = Some(uuid());
+    fresh.save()?;
+    Ok(())
+}
+
 pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Result<Value> {
     let name = m.get_one::<String>("name").unwrap();
     let team = value(m, "team");
@@ -222,6 +279,13 @@ pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Resu
                 team.as_deref().unwrap_or("local and all teams")
             ),
         )?;
+    }
+    if add && let Some(c) = &connection {
+        if previous.map(|p| &p.binding) != binding.as_ref().ok() || previous.is_none() {
+            return Err(denied());
+        }
+        // A failed capability check never creates a pending remote removal.
+        mailbox::probe(c)?;
     }
     let guard = lock("registry")?;
     let mut reg = Registry::load()?;
@@ -257,18 +321,7 @@ pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Resu
     if let Some(c) = &connection
         && add
     {
-        mailbox::register(c, &profile)?;
-        let _guard = lock("registry")?;
-        let mut fresh = Registry::load()?;
-        let grant = fresh
-            .peers
-            .iter_mut()
-            .flat_map(|p| &mut p.teams)
-            .find(|g| g.profile == profile)
-            .ok_or_else(stale)?;
-        grant.published = true;
-        grant.verified = Some(uuid());
-        fresh.save()?;
+        publish_grant(c, &profile, &before)?;
     }
     for g in reg.removals.iter().filter(|g| g.profile.name == *name) {
         let _ = remove_grant(g);

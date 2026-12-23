@@ -135,6 +135,8 @@ def exchange(other_account):
         sibling.enroll()
         assert sender.cli("daemon", "start")["listener_ready"]
         sender.wait_routes(1)
+        if other_account != "alex":
+            sender.wait_for_throttle()
         assert sibling.cli("agent", "find", "--team", "demo", "batch")["total_items"] == 1
         sibling.cli("agent", "unregister", "batch", "--team", "demo")
         sender.wait_routes(1)
@@ -144,7 +146,6 @@ def exchange(other_account):
             sender.cli("agent", "ask", "--team", "demo", "identity", "Reused",
                        denied="AGENT_ID_REQUIRED")
         else:
-            sender.wait_for_throttle()
             notice = sender.cli("agent", "tell", "--team", "demo", "identity", "Withdraw this notice")
             uid = notice["request_id"]
             sender.wait(uid, "notice stored", lambda r: (r.get("remote") or {}).get("stored"))
@@ -185,6 +186,55 @@ def exchange(other_account):
               "one account" if other_account == "alex" else "two accounts", flush=True)
 
 
+def retirement():
+    with device("alex", "gateway") as a, device("blair", "schema") as b:
+        a.enroll()
+        first = b.enroll()["peer_id"]
+        a.cli("daemon", "start")
+        request = a.cli("agent", "ask", "--team", "demo", first, "First question")["request_id"]
+        a.wait(request, "accepted", lambda r: r["remote"]["stored"])
+        a.cli("daemon", "stop")
+        b.cli("daemon", "start")
+        b.wait(request, "received", lambda r: completed(r, "question_attempt"))
+        b.cli("agent", "reply", request, "Evidence before retirement")
+        b.wait(request, "saved reply", lambda r: r["remote"]["reply_saved"])
+        b.cli("agent", "unregister", "schema", "--team", "demo")
+        b.wait_routes(0)
+        b.cli("daemon", "stop")
+
+        # The active sender can inspect an answer already committed before
+        # retirement. A replacement binding cannot trigger a new turn.
+        second = b.enroll()["peer_id"]
+        assert first != second
+        a.cli("daemon", "start")
+        status = a.wait(request, "recipient retired", lambda r: r["remote"]["retired"])
+        assert status["reply"]["text"] == "Evidence before retirement"
+        assert not status["reply_attempt"] and not a.turns()
+
+        other = a.cli("agent", "ask", "--team", "demo", second, "Second question")["request_id"]
+        a.wait(other, "second stored", lambda r: r["remote"]["stored"])
+        b.cli("daemon", "start")
+        b.wait(other, "second received", lambda r: completed(r, "question_attempt"))
+        assert len(b.turns()) == 2
+        b.cli("daemon", "stop")
+        a.cli("agent", "unregister", "gateway", "--team", "demo")
+        a.wait_routes(0)
+        b.cli("daemon", "start")
+        retired = b.wait(other, "sender retired", lambda r: r["remote"]["retired"])
+        assert not retired["cancelled"]
+        b.cli("daemon", "stop")
+        a.cli("agent", "cancel", other)
+        a.wait(other, "cancel accepted after retirement", lambda r: r["remote"]["withdrawn"])
+        b.cli("daemon", "start")
+        b.wait(other, "sender withdrawal", lambda r: r["remote"]["withdrawn"])
+        assert not a.turns() and len(b.turns()) == 2
+        b.cli("agent", "unregister", "schema", "--team", "demo")
+        b.wait_routes(0)
+        print("Verified both retirement orders, preserved answer, later cancellation and no extra turns.",
+              flush=True)
+
+
 if __name__ == "__main__":
     exchange("blair")
     exchange("alex")
+    retirement()

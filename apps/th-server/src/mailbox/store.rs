@@ -14,6 +14,7 @@ pub(crate) trait Store {
         previous: Option<&str>,
         ttl: Option<u64>,
     ) -> Result<()>;
+    async fn remove(&self, key: &str, version: &str) -> Result<()>;
     async fn list(&self, prefix: &str, after: Option<&str>, count: u64) -> Result<Page<String>>;
 }
 
@@ -67,6 +68,14 @@ impl Store for WorkspaceKv {
             .await
             .map(|_| ())
             .map_err(|err| failure(&err))
+    }
+
+    async fn remove(&self, key: &str, version: &str) -> Result<()> {
+        match kv()?.delete_if_version(key, version).await {
+            Ok(_) => Ok(()),
+            Err(e) if e.status == 404 => Ok(()),
+            Err(e) => Err(failure(&e)),
+        }
     }
 
     async fn list(&self, prefix: &str, after: Option<&str>, count: u64) -> Result<Page<String>> {

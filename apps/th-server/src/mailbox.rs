@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 use store::Store;
 use th_mailbox::{
-    Call, Change, Command, Exchange, Key, Page, Profile, Stored, TTL_SECS, Withdrawal,
+    Call, Change, Command, Exchange, Key, Page, Profile, Stored, TTL_SECS, Terminal, Withdrawal,
 };
 
 const CONFLICT: Error = Error::new(
@@ -44,7 +44,46 @@ struct Registration {
 }
 
 fn profile_key(id: &str) -> String {
-    format!("{DIRECTORY}{id}")
+    format!("team-harness/mail/v1/r/{id}")
+}
+
+// Only live revisions appear in the list prefix. Registrations are the source
+// of authority, so an interrupted index write can never restore a grant.
+fn listing(profile: &Profile) -> String {
+    format!("{DIRECTORY}{}/{}", profile.peer_id, profile.revision)
+}
+
+fn listed_peer(path: &str) -> Option<&str> {
+    let (id, rev) = path.strip_prefix(DIRECTORY)?.split_once('/')?;
+    (th_mailbox::valid_id(id) && th_mailbox::valid_id(rev)).then_some(id)
+}
+
+async fn unlist(store: &impl Store, path: &str) -> Result<()> {
+    if let Some(row) = store.get::<bool>(path).await? {
+        store.remove(path, &row.version).await?;
+    }
+    Ok(())
+}
+
+async fn refresh(store: &impl Store, profile: &Profile, retire: bool) -> Result<Response> {
+    let path = listing(profile);
+    if retire {
+        unlist(store, &path).await?;
+    } else {
+        // An accepted grant owns its name before publication. A failed profile
+        // CAS cannot poison an existing name, and an exact retry repairs either
+        // interrupted index write.
+        record_name(store, profile).await?;
+        if store.get::<bool>(&path).await?.is_none() {
+            store.put(&path, &true, None, None).await?;
+        }
+        // A late retry can only clean up its own immutable revision.
+        if !active(store, profile).await? {
+            unlist(store, &path).await?;
+            return Err(RETIRED);
+        }
+    }
+    Ok(Response::json(200, profile))
 }
 
 // A later unique match cannot establish that a previously used name still
@@ -123,15 +162,17 @@ async fn registration(
     if record.account != account || record.device != profile.device_id {
         return Err(DENIED);
     }
-    let accepted = || Response::json(200, &profile);
     if retire {
         if record.retired.contains(&profile.revision) {
-            return Ok(accepted());
+            return refresh(store, &profile, retire).await;
         }
         if let Some(active) = &record.active {
             if *active != profile {
                 return Err(CONFLICT);
             }
+            // Cover a registration interrupted after the authoritative write.
+            // A cancellation of a never-enrolled revision reserves no name.
+            record_name(store, active).await?;
         } else if record.retired.len() >= 128 {
             return Err(LIMIT);
         }
@@ -143,7 +184,7 @@ async fn registration(
         }
         if let Some(active) = record.active {
             return if active == profile {
-                Ok(accepted())
+                refresh(store, &profile, retire).await
             } else {
                 Err(CONFLICT)
             };
@@ -152,27 +193,31 @@ async fn registration(
         if record.retired.len() >= 128 {
             return Err(LIMIT);
         }
-        record_name(store, &profile).await?;
         record.active = Some(profile.clone());
     }
     store.put(&key, &record, previous.as_deref(), None).await?;
-    Ok(accepted())
+    refresh(store, &profile, retire).await
 }
 
 async fn find(store: &impl Store, cursor: Option<&str>) -> Result<Response> {
-    if cursor.is_some_and(|s| !s.strip_prefix(DIRECTORY).is_some_and(th_mailbox::valid_id)) {
+    if cursor.is_some_and(|s| listed_peer(s).is_none()) {
         return Err(INPUT);
     }
     let page = store.list(DIRECTORY, cursor, 16).await?;
     let mut items = vec![];
     for key in page.items {
-        if let Some(record) = store.get::<Registration>(&key).await?
+        let id = listed_peer(&key).ok_or(UNAVAILABLE)?;
+        if let Some(record) = store.get::<Registration>(&profile_key(id)).await?
             && let Some(profile) = record.value.active
+            && listing(&profile) == key
         {
-            if !profile.valid() || key != profile_key(&profile.peer_id) {
+            if !profile.valid() {
                 return Err(UNAVAILABLE);
             }
             items.push(profile);
+        } else {
+            // A crash between retirement and index cleanup left a stale key.
+            unlist(store, &key).await?;
         }
     }
     Ok(Response::json(
@@ -192,16 +237,35 @@ async fn active(store: &impl Store, peer: &Profile) -> Result<bool> {
 }
 
 fn prefix(account: &str, device: &str) -> String {
-    format!("{INBOX}{:x}/{device}/", Sha256::digest(account.as_bytes()))
+    let route = Sha256::digest(format!("{account}\0{device}"));
+    format!("{INBOX}{route:x}/")
 }
 
 fn exchange_key(key: &Key) -> String {
     format!(
-        "{}{}/{}",
+        "{}{}",
         prefix(&key.recipient_account, &key.destination),
-        key.sender_id,
         key.request_id
     )
+}
+
+fn request_digest(e: &Exchange) -> Result<String> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&e.original()).map_err(|_| INPUT)?)
+    ))
+}
+
+fn terminal(e: &Exchange, include_reply: bool) -> Result<Terminal> {
+    Ok(Terminal {
+        request_id: e.request_id.clone(),
+        digest: request_digest(e)?,
+        version: e.version,
+        received: e.received,
+        reply: if include_reply { e.reply.clone() } else { None },
+        reply_received: e.reply_received,
+        cancelled: e.cancelled,
+    })
 }
 
 fn ttl(expires_at: u64, now: u64) -> Result<u64> {
@@ -215,16 +279,17 @@ fn ttl(expires_at: u64, now: u64) -> Result<u64> {
     Ok(remaining)
 }
 
-/// The routing receipt binds a submission ID even if a sender switches the
-/// destination between two attempts. Store exactly one copy of the body.
+/// A request ID names one submission across this Workspace, including competing
+/// senders. The routing receipt commits the complete original payload digest.
 async fn reserve(store: &impl Store, id: &Key, hash: &str, remaining: u64) -> Result<()> {
-    let key = format!("team-harness/mail/v1/s/{}/{}", id.sender_id, id.request_id);
-    if let Some(entry) = store.get::<String>(&key).await? {
-        if entry.value != hash {
+    let key = format!("team-harness/mail/v1/s/{}", id.request_id);
+    let receipt = (id, hash);
+    if let Some(entry) = store.get::<(Key, String)>(&key).await? {
+        if entry.value.0 != *id || entry.value.1 != hash {
             return Err(CONFLICT);
         }
     } else {
-        store.put(&key, &hash, None, Some(remaining)).await?;
+        store.put(&key, &receipt, None, Some(remaining)).await?;
     }
     Ok(())
 }
@@ -241,6 +306,7 @@ async fn send(
         || exchange.reply.is_some()
         || exchange.reply_received
         || exchange.cancelled
+        || exchange.retired
     {
         return Err(INPUT);
     }
@@ -258,10 +324,7 @@ async fn send(
             _ => Err(CONFLICT),
         };
     }
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&exchange).map_err(|_| INPUT)?)
-    );
+    let digest = request_digest(&exchange)?;
     reserve(store, &exchange.key(), &digest, remaining).await?;
     exchange.version = 1;
     let record = Stored::Message(Box::new(exchange.clone()));
@@ -326,13 +389,17 @@ async fn update(
     let Stored::Message(mut e) = entry.value else {
         return Err(DENIED);
     };
-    if e.key() != *key || !e.valid() {
+    if e.key() != *key {
+        return Err(DENIED);
+    }
+    if !e.valid() || e.retired {
         return Err(UNAVAILABLE);
     }
     let cancel = matches!(change, Change::Cancel);
     let changed = change_record(&mut e, account, device, change)?;
     let remaining = ttl(e.expires_at, now)?;
-    if !cancel && (!active(store, &e.sender).await? || !active(store, &e.recipient).await?) {
+    let retired = !active(store, &e.sender).await? || !active(store, &e.recipient).await?;
+    if !cancel && retired {
         return Err(RETIRED);
     }
     if changed {
@@ -346,6 +413,7 @@ async fn update(
             )
             .await?;
     }
+    e.retired = retired;
     Ok(*e)
 }
 
@@ -450,14 +518,28 @@ pub(crate) async fn handle(
             key,
             device_id,
             change,
-        } => Ok(Response::json(
-            200,
-            &update(store, account, &device_id, &key, change, now).await?,
-        )),
-        Command::WithdrawPending { attempt } => Ok(Response::json(
-            200,
-            &withdraw_pending(store, account, attempt, now).await?,
-        )),
+        } => {
+            let saved = update(store, account, &device_id, &key, change, now).await?;
+            if saved.retired {
+                return Ok(Response::json(
+                    200,
+                    &terminal(&saved, active(store, &saved.sender).await?)?,
+                ));
+            }
+            Ok(Response::json(200, &saved))
+        }
+        Command::WithdrawPending { attempt } => {
+            let saved = withdraw_pending(store, account, attempt, now).await?;
+            if let Stored::Message(e) = &saved
+                && e.retired
+            {
+                return Ok(Response::json(
+                    200,
+                    &terminal(e, active(store, &e.sender).await?)?,
+                ));
+            }
+            Ok(Response::json(200, &saved))
+        }
         Command::Read {
             device_id,
             known,

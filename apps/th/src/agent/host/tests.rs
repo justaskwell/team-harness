@@ -43,6 +43,7 @@ impl Fixture {
             Duration::from_secs(3),
             Duration::from_secs(1),
             Arc::default(),
+            true,
         )
         .unwrap()
     }
@@ -74,9 +75,9 @@ impl Fixture {
 
 impl Journal for Fixture {
     fn lock(&self) -> Result<File> {
-        let file = File::create(self.dir.path().join("target.lock"))?;
-        file.try_lock().unwrap();
-        Ok(file)
+        // A parallel fork can briefly retain the previous descriptor until
+        // exec. Use the same bounded destination lock as the worker.
+        crate::daemon::guard(&self.dir.path().join("target.lock"))
     }
 
     fn check(&self) -> Result<()> {
@@ -126,6 +127,27 @@ fn paused_stopped_and_replaced_inputs_cannot_authorize_work() {
     assert!(!matches(live, &turn));
 }
 
+#[test]
+fn a_steer_belongs_to_the_same_turn_but_a_copy_in_a_later_turn_does_not() {
+    let live = json!({"status":{"type":"active","activeFlags":[]}});
+    let input = json!({"type":"userMessage", "clientId":"first", "content":[
+        {"type":"text", "text":"exact", "text_elements":[]}
+    ]});
+    let turn = json!({"id":"a","status":"inProgress","items":[input,
+        {"type":"userMessage", "clientId":null, "content":[]}
+    ]});
+    assert!(is_current(
+        &live,
+        std::slice::from_ref(&turn),
+        "first",
+        "exact"
+    ));
+    let mut copy = turn.clone();
+    copy["id"] = json!("b");
+    copy["items"][0]["clientId"] = json!("copy");
+    assert!(!is_current(&live, &[copy, turn], "first", "exact"));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_requires_an_explicit_isolated_debug_fixture() {
@@ -155,6 +177,110 @@ fn cold_delivery_waits_past_idle_and_reconciles_the_exact_turn() {
 }
 
 #[test]
+fn an_observed_active_turn_can_outlast_the_initial_window() {
+    let fixture = Fixture::new("slow");
+    let mut server = fixture.server();
+    let data = inspect(&mut server, "thread").unwrap().0;
+    let delivery = Delivery {
+        thread: "thread",
+        cwd: &data.cwd,
+        account: &data.account,
+        attempt: "attempt",
+        body: "request",
+        submitted: false,
+    };
+    // The first wait spans this abbreviated remaining budget. The peer
+    // finishes on the third read, after two bounded observation waits.
+    server.deadline = Instant::now() + Duration::from_millis(350);
+    dispatch(&mut server, &delivery, &fixture).unwrap();
+    assert!(server.reaped);
+    assert_eq!(fixture.receipt.borrow().last().unwrap()[0], "completed");
+    assert_eq!(fixture.events("thread/queue/add"), 1);
+    assert_eq!(fixture.events("turn/interrupt"), 0);
+}
+
+#[test]
+fn an_unchanged_snapshot_cannot_renew_a_stalled_owner_forever() {
+    let f = Fixture::new("cold");
+    let mut server = f.server();
+    let start = Instant::now();
+    server.extend("thread", "active", start).unwrap();
+    let result = server.extend("thread", "active", start + Duration::from_mins(30));
+    assert_eq!(result.unwrap_err().code, "AGENT_HOST_TIMEOUT");
+}
+
+#[test]
+fn independent_reader_tracks_an_unfinished_snapshot_without_resuming_it() {
+    for status in ["completed", "interrupted"] {
+        let f = Fixture::new("cold");
+        let mut data = f.profile();
+        data["turns"] = json!([{"id":"hot", "status":"interrupted", "completedAt":null, "itemsView":"full", "items":[
+            {"type":"userMessage","clientId":"attempt","content":[{"type":"text","text":"one\ntwo 世界","text_elements":[]}]}]}]);
+        f.save(&data);
+        f.dispatch(true).unwrap();
+        assert_eq!(f.receipt.borrow().last().unwrap()[0], "running");
+        data["turns"][0]["status"] = json!(status);
+        data["turns"][0]["completedAt"] = json!(1);
+        f.save(&data);
+        let finish = f.dispatch(true);
+        if status == "completed" {
+            finish.unwrap();
+            assert_eq!(f.receipt.borrow().last().unwrap()[0], "completed");
+        } else {
+            assert_eq!(finish.unwrap_err().code, "AGENT_HOST_STOPPED");
+            assert_eq!(f.receipt.borrow().last().unwrap()[0], "stopped");
+        }
+        assert_eq!(f.events("thread/queue/add"), 0);
+        assert_eq!(f.events("thread/resume"), 0);
+        assert_eq!(f.events("turn/interrupt"), 0);
+    }
+}
+
+#[test]
+fn a_live_owner_can_consume_the_item_during_admission() {
+    let f = Fixture::new("dequeue");
+    f.dispatch(false).unwrap();
+    assert_eq!(f.receipt.borrow().last().unwrap()[0], "running");
+    assert_eq!(f.events("thread/queue/add"), 1);
+    assert_eq!(f.events("thread/resume"), 0);
+}
+
+#[test]
+fn a_late_reply_must_match_the_original_finished_turn() {
+    let f = Fixture::new("cold");
+    f.dispatch(false).unwrap();
+    let mut data = f.profile();
+    let id = data["turns"][0]["id"].as_str().unwrap().to_owned();
+    data["turns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"new", "status":"completed","itemsView":"full","items":[]}));
+    f.save(&data);
+    let mut server = f.server();
+    let verified = inspect(&mut server, "thread").unwrap().0;
+    let d = Delivery {
+        thread: "thread",
+        cwd: &verified.cwd,
+        account: &verified.account,
+        attempt: "attempt",
+        body: "one\ntwo 世界",
+        submitted: true,
+    };
+    assert!(reply_evidence(&mut server, &d, Some(&id)).unwrap());
+    assert!(!reply_evidence(&mut server, &d, Some("other")).unwrap());
+    data["turns"][0]["status"] = json!("interrupted");
+    data["turns"][0]["completedAt"] = Value::Null;
+    f.save(&data);
+    assert!(!reply_evidence(&mut server, &d, Some(&id)).unwrap());
+    assert_eq!(
+        f.dispatch(true).unwrap_err().code,
+        "AGENT_OUTCOME_UNCERTAIN"
+    );
+    assert_eq!(f.events("thread/queue/add"), 1);
+    assert_eq!(f.events("thread/resume"), 1);
+}
+
+#[test]
 fn protocol_and_destination_guards_precede_submission() {
     let f = Fixture::new("cold");
     let Err(e) = Server::open(
@@ -162,6 +288,7 @@ fn protocol_and_destination_guards_precede_submission() {
         Duration::from_secs(3),
         Duration::from_secs(1),
         Arc::default(),
+        true,
     ) else {
         panic!("unrecognized host accepted")
     };
@@ -296,6 +423,7 @@ fn shutdown_while_a_turn_is_open_reaps_only_the_owned_server() {
         Duration::from_secs(5),
         Duration::from_secs(1),
         stopping.clone(),
+        true,
     )
     .unwrap();
     let data = inspect(&mut server, "thread").unwrap().0;

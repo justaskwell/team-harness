@@ -62,7 +62,11 @@ pub(super) struct Server {
     output: Option<Receiver<Value>>,
     sequence: u64,
     pub(super) deadline: Instant,
-    cleanup: Instant,
+    work: Duration,
+    cleanup: Duration,
+    own_group: bool,
+    watching: Option<(String, String)>,
+    last_progress: Instant,
     pub(super) pending: Option<(String, String)>,
     pub(super) reaped: bool,
 }
@@ -73,14 +77,19 @@ impl Server {
         work: Duration,
         cleanup: Duration,
         stop: Arc<AtomicBool>,
+        own_group: bool,
     ) -> Result<Self> {
         let deadline = Instant::now() + work;
+        // Delivery workers already own a process group. Their supervisors
+        // must be able to clean up Codex too after an uncatchable exit.
+        if own_group {
+            command.process_group(0);
+        }
         let mut process = command
             .args(["app-server", "--stdio"])
             .env_remove("CODEX_THREAD_ID")
             .env_remove("CODEX_SESSION_ID")
             .env_remove("CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
-            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -113,7 +122,11 @@ impl Server {
             output: Some(output),
             sequence: 0,
             deadline,
-            cleanup: deadline + cleanup,
+            work,
+            cleanup,
+            own_group,
+            watching: None,
+            last_progress: Instant::now(),
             pending: None,
             reaped: false,
         };
@@ -134,6 +147,23 @@ impl Server {
         }
         server.send(json!({"method":"initialized"}))?;
         Ok(server)
+    }
+
+    // A verified, active turn can continue across observation windows.
+    // Stop extending a frozen snapshot if the matching turn emits no
+    // item or token progress for thirty minutes. Individual RPCs retain
+    // their own shorter deadline, including while the turn is healthy.
+    pub(super) fn extend(&mut self, thread: &str, turn: &str, now: Instant) -> Result<()> {
+        if self.watching.is_none() {
+            self.watching = Some((thread.into(), turn.into()));
+            self.last_progress = now;
+        }
+        let stall = self.last_progress + super::STALL;
+        if now >= stall {
+            return Err(timeout());
+        }
+        self.deadline = now + self.work;
+        Ok(())
     }
 
     fn active(&self) -> Result<()> {
@@ -178,6 +208,13 @@ impl Server {
         let Some(method) = message["method"].as_str() else {
             return Ok(false);
         };
+        if let Some((thread, turn)) = &self.watching
+            && (method.starts_with("item/") || method == "thread/tokenUsage/updated")
+            && message["params"]["threadId"] == *thread
+            && message["params"]["turnId"] == *turn
+        {
+            self.last_progress = Instant::now();
+        }
         // Server requests can arrive before the response to resume.
         if message.get("id").is_some() && self.pending.is_none() {
             if !matches!(
@@ -274,13 +311,15 @@ impl Server {
         }
         self.input.take();
         self.output.take();
-        let until = self.cleanup.min(Instant::now() + Duration::from_secs(2));
+        let until = (self.deadline + self.cleanup).min(Instant::now() + Duration::from_secs(2));
         let grace = until
             .saturating_duration_since(Instant::now())
             .min(Duration::from_millis(500));
         self.reaped = matches!(self.process.wait_timeout(grace), Ok(Some(_)));
         if !self.reaped {
-            if let Some(pid) = rustix::process::Pid::from_raw(self.process.id().cast_signed()) {
+            if self.own_group
+                && let Some(pid) = rustix::process::Pid::from_raw(self.process.id().cast_signed())
+            {
                 let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
             }
             let _ = self.process.kill();

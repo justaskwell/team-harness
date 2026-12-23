@@ -61,11 +61,13 @@ pub(crate) fn mailbox_session(connection: &Value) -> Result<(String, String)> {
 
 // A member's mailbox registration can outlive their team access. Check the
 // current Workspace directory before selecting or waking a remote endpoint.
-pub(crate) fn mailbox_members(connection: &Value) -> Result<std::collections::HashSet<String>> {
-    let token = credentials::read(connection)?;
+pub(crate) fn mailbox_members(
+    connection: &Value,
+    token: &str,
+) -> Result<std::collections::HashSet<String>> {
     let api = Api::verify(connection)?;
-    let membership = api.membership(&token)?;
-    let rows = members::directory(&api, &token, false, &membership["version"])?;
+    let membership = api.membership(token)?;
+    let rows = members::directory(&api, token, false, &membership["version"])?;
     let ids = rows
         .iter()
         .map(|row| field(row, "account_id").map(str::to_owned))

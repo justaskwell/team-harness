@@ -138,7 +138,7 @@ impl Dispatcher {
         let since = std::mem::replace(&mut self.observed, Local::now());
         let mut previous = std::mem::take(&mut self.slots);
         self.blockers.clear();
-        let rows = workspace::config().and_then(|c| workspace::registrations(&c));
+        let rows = workspace::schedule_rows(&mut self.blockers);
         self.ready = rows.is_ok();
         let rows = match rows {
             Ok(rows) => rows,

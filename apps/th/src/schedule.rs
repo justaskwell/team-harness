@@ -3,7 +3,9 @@ mod access;
 mod calendar;
 mod dispatch;
 mod engine;
+mod guard;
 pub(crate) use dispatch::Dispatcher;
+pub use guard::watch;
 pub(super) mod renew;
 mod runs;
 pub(crate) mod store;
@@ -324,8 +326,7 @@ fn inspect(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
         let run = m.get_one::<String>("run").map(String::as_str);
         return page(m, store::logs(id, name, run, m.get_flag("failed"))?);
     }
-    // A named query must remain usable when a sibling's private state
-    // cannot be read. A full inventory still requires every local record.
+    // A named query does not require a scan of unrelated private state.
     if let Some(name) = name {
         let store = Store { id, name };
         let settings = store.settings()?;
@@ -344,13 +345,19 @@ fn inspect(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
         );
     }
     let filter = m.try_get_one::<String>("source").ok().flatten();
-    let (tasks, warnings) = engine::discover(&w.root)?;
+    let (tasks, mut warnings) = engine::discover(&w.root)?;
     let mut defs: BTreeMap<_, _> = tasks
         .into_iter()
         .map(|t| (t.name.clone(), Some(t)))
         .collect();
-    for s in store::all(id)? {
-        defs.entry(s.name).or_insert(s.personal);
+    for item in store::scan(id)? {
+        match item {
+            Ok(s) if s.retains_config() => {
+                defs.entry(s.name).or_insert(s.personal);
+            }
+            Ok(_) => (),
+            Err(e) => warnings.push(json!({"source":"local","code":e.code})),
+        }
     }
     let inspected = Inspection::new();
     let service = Service::inspect();
@@ -360,15 +367,13 @@ fn inspect(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
             continue;
         }
         let store = Store { id, name: &key };
-        rows.push(details(
-            w,
-            &store,
-            t,
-            &store.settings()?,
-            op == "schedule.show",
-            &inspected,
-            &service,
-        )?);
+        let row = store
+            .settings()
+            .and_then(|s| details(w, &store, t, &s, false, &inspected, &service));
+        match row {
+            Ok(row) => rows.push(row),
+            Err(e) => warnings.push(json!({"source":"local","task":key,"code":e.code})),
+        }
     }
     let mut data = page(m, rows)?;
     data["warnings"] = json!(warnings);

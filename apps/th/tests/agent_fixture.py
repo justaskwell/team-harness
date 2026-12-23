@@ -1,4 +1,5 @@
 """Local agent CLI, real daemon, disposable user manager and Codex stdio peer."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -55,10 +56,12 @@ def native(tid):
     return json.loads((home / (tid + ".json")).read_text())
 
 
+def events(tid):
+    return [json.loads(line) for line in (home / (tid + ".events.jsonl")).read_text().splitlines()]
+
+
 def submissions(tid):
-    return [entry["params"] for entry in map(
-        json.loads, (home / (tid + ".events.jsonl")).read_text().splitlines())
-            if entry["method"] == "thread/queue/add"]
+    return [event["params"] for event in events(tid) if event["method"] == "thread/queue/add"]
 
 
 def wait(actor, rid, key, stage, field="stage"):
@@ -104,6 +107,185 @@ def attended(*args, answers):
         if master is not None:
             os.close(master)
         os.close(slave)
+
+
+def settled_question(rid):
+    path = home / ".th/agents/requests" / (rid + ".json")
+    until = time.monotonic() + 10
+    while True:
+        record = json.loads(path.read_text())
+        if record["question"]["owner"] is None:
+            return path, record
+        assert time.monotonic() < until, record["question"]
+        time.sleep(.05)
+
+
+def replace_receipt(path, record):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as temp:
+        json.dump(record, temp)
+    os.replace(temp.name, path)
+
+
+def exit_lock_conflict(sender):
+    peer = thread("contended", "running")
+    agent(peer, "register", "contended", "--charter", "Check delivery shutdown")
+    rid = agent(sender, "tell", "contended", "Wait for the lock")["request_id"]
+    wait(sender, rid, "question_attempt", "running")
+    root = home / ".th/agents"
+    with (root / "locks" / ("destination-" + peer)).open("r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state = native(peer)
+        state["turns"][-1].update(status="completed", completedAt=1)
+        save(peer, dict(state, mode="cold"))
+        attempt = settled_question(rid)[1]["question"]
+    assert attempt["stage"] == "completed" and attempt["error"] != "AGENT_SHUTDOWN_UNCERTAIN", attempt
+    later = agent(sender, "tell", "contended", "After shutdown")["request_id"]
+    wait(sender, later, "question_attempt", "completed")
+    assert len(submissions(peer)) == 2
+
+    # Old shutdown records lack a process group. Only attended verification
+    # can release this barrier, without replaying the completed notice.
+    path, record = settled_question(later)
+    record["question"].pop("process_group", None)
+    record["question"]["error"] = "AGENT_SHUTDOWN_UNCERTAIN"
+    replace_receipt(path, record)
+    assert agent(sender, "status", later)["stage"] == "shutdown_uncertain"
+    agent(sender, "recover", later, reject=True)
+    attended("recover", later, answers=[(b"[y/N]", b"y")])
+    assert agent(sender, "status", later)["stage"] == "delivered"
+    assert len(submissions(peer)) == 2
+    fresh = agent(sender, "tell", "contended", "After checked recovery")["request_id"]
+    wait(sender, fresh, "question_attempt", "completed")
+    assert len(submissions(peer)) == 3
+
+    # A recorded group is evidence of an unresolved handoff. Recovery must
+    # neither signal the group nor release later work until the group exits.
+    path, record = settled_question(fresh)
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"],
+                          start_new_session=True) as survivor:
+        try:
+            record["question"].update(error="AGENT_SHUTDOWN_UNCERTAIN",
+                                      process_group=survivor.pid)
+            replace_receipt(path, record)
+            pending = agent(sender, "tell", "contended", "After group exit")["request_id"]
+            agent(sender, "recover", fresh, reject=True)
+            time.sleep(.4)
+            assert agent(sender, "status", pending)["stage"] == "accepted"
+            assert survivor.poll() is None and len(submissions(peer)) == 3
+        finally:
+            survivor.kill()
+            survivor.wait(timeout=3)
+    wait(sender, pending, "question_attempt", "completed")
+    assert agent(sender, "status", fresh)["stage"] == "delivered"
+    assert len(submissions(peer)) == 4
+    calls = events(peer)
+    assert calls[0]["pid"] == calls[0]["group"]  # private read-only host
+    for call in calls:
+        if call["method"] == "thread/queue/add":
+            assert call["group"] == call["parent"] != call["pid"]  # worker-owned group
+
+
+def reused_group(sender):
+    peer = thread("reused")
+    agent(peer, "register", "reused", "--charter", "Check recovered ownership")
+    rid = agent(sender, "tell", "reused", "Original notice")["request_id"]
+    wait(sender, rid, "question_attempt", "completed")
+    with subprocess.Popen(["sleep", "30"], start_new_session=True) as other:
+        try:
+            for error in (None, "AGENT_SHUTDOWN_UNCERTAIN"):
+                path, record = settled_question(rid)
+                th("daemon", "stop")
+                record["question"].update(error=error, owner=None if error else other.pid,
+                                          process_group=other.pid)
+                replace_receipt(path, record)
+                pending = agent(sender, "tell", "reused", "Still waiting")["request_id"]
+                th("daemon", "start")
+                row = agent(sender, "status", rid)
+                assert row["stage"] == "shutdown_uncertain"
+                assert row["blocker"] == "AGENT_SHUTDOWN_UNCERTAIN"
+                assert agent(sender, "status", pending)["stage"] == "accepted"
+                agent(sender, "recover", rid, reject=True)
+                # A live worker lease takes precedence even in a terminal.
+                lease = path.parent.parent / "locks" / ("attempt-" + record["question"]["id"])
+                with lease.open("r+") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if error:
+                        assert agent(sender, "recover", rid, reject=True) == "BUSY"
+                attended("recover", rid, answers=[(b"[y/N]", b"y")])
+                wait(sender, pending, "question_attempt", "completed")
+                assert agent(sender, "status", rid)["stage"] == "delivered"
+                assert other.poll() is None
+                rid = pending
+            assert len(submissions(peer)) == 3
+        finally:
+            other.kill()
+            other.wait(timeout=3)
+
+
+def interrupted_snapshot(sender):
+    peer = thread("stalled", "dequeue")
+    agent(peer, "register", "stalled", "--charter", "Check a frozen host")
+    rid = agent(sender, "ask", "stalled", "Check this snapshot")["request_id"]
+    wait(sender, rid, "question_attempt", "running")
+    path, record = settled_question(rid)
+    assert agent(peer, "status", rid)["current_input"]
+    # Age the persisted observation, not the message or the user clock.
+    original = record["question"]["observation"][0]
+    record["question"]["observation"][1] = int(time.time()) - 1900
+    record["question"]["updated"] -= 60
+    replace_receipt(path, record)
+    wait(sender, rid, "question_attempt", "AGENT_OUTCOME_UNCERTAIN", "blocker")
+    assert not agent(peer, "status", rid)["current_input"]
+    agent(peer, "reply", rid, "Cannot infer a result", reject=True)
+    # A new item on the same pinned turn renews the observation budget.
+    state = native(peer)
+    state["turns"][-1]["items"].append(dict(type="agentMessage", text="Progress"))
+    save(peer, state)
+    agent(sender, "recover", rid)
+    until = time.monotonic() + 8
+    while json.loads(path.read_text())["question"]["observation"][0] == original:
+        assert time.monotonic() < until
+        time.sleep(.08)
+    assert agent(peer, "status", rid)["current_input"]
+    state["turns"][-1].update(status="completed", completedAt=1)
+    save(peer, state)
+    settled_question(rid)
+    agent(sender, "recover", rid)
+    wait(sender, rid, "question_attempt", "completed")
+    assert len(submissions(peer)) == 1
+
+
+def host_descendants(sender):
+    peer = thread("descendants", "lingering")
+    agent(peer, "register", "descendants", "--charter", "Check host shutdown")
+    rid = agent(sender, "tell", "descendants", "Reap helpers")["request_id"]
+    wait(sender, rid, "question_attempt", "completed")
+    settled_question(rid)
+    assert (home / (peer + ".helper-started")).exists()
+    time.sleep(2)
+    assert not (home / (peer + ".helper-late")).exists()
+
+
+def answer_before_observation(sender):
+    peer = thread("deferred", "writer")
+    agent(peer, "register", "deferred", "--charter", "Check hot delivery")
+    rid = agent(sender, "ask", "deferred", "Did the turn finish?")["request_id"]
+    wait(sender, rid, "question_attempt", "queued")
+    settled_question(rid)
+    agent(peer, "reply", rid, "Still queued", reject=True)
+    # The existing host has already completed the turn. The daemon's next
+    # observation has not happened yet, so the pinned receipt is still queued.
+    profile = native(peer)
+    item = profile["queue"].pop()
+    message = dict(type="userMessage", clientId=item["clientUserMessageId"], content=item["input"])
+    profile["turns"] = [dict(id="finished", status="completed", completedAt=1,
+                             itemsView="full", items=[message])]
+    save(peer, profile)
+    status = agent(peer, "status", rid)
+    assert not status["current_input"] and status["question_attempt"]["stage"] == "queued"
+    agent(peer, "reply", rid, "Finished")
+    received = wait(sender, rid, "reply_attempt", "completed")
+    assert received["reply"]["text"] == "Finished" and len(submissions(peer)) == 1
 
 
 def exercise():
@@ -161,7 +343,11 @@ def exercise():
     save(identity, copied)
     assert not agent(identity, "status", rid)["current_input"]
     agent(identity, "reply", rid, "From a copy", reject=True)
+    # User steering adds another native input to this very same turn.
+    original["turns"][-1]["items"].append(dict(type="userMessage", clientId=None,
+        content=[dict(type="text", text="Also mention the test.", text_elements=[])]))
     save(identity, original)
+    assert agent(identity, "status", rid)["current_input"]
     result = "Revision 42, test the callback."
     agent(identity, "reply", rid, result)
     owner = native(identity)
@@ -194,6 +380,11 @@ def exercise():
     for old in ["identity", fresh["peer_id"]]:
         agent(api, "tell", old, "Wrong binding", reject=True)
 
+    answer_before_observation(api)
+    exit_lock_conflict(api)
+    reused_group(api)
+    interrupted_snapshot(api)
+    host_descendants(api)
 
     # A host can persist the item and disconnect before returning its receipt.
     recovery = thread("recovery", "lost")

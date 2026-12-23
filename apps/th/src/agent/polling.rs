@@ -2,12 +2,11 @@
 //! Read and write work have independent slots, deadlines and failures.
 use super::{
     directory, mailbox,
-    store::{Attempt, Grant, Record, Registry, Route, denied, lock, now, stale},
+    store::{Attempt, Grant, Record, Registry, Route, lock, now, stale},
 };
-use crate::{Error, Result, identity};
-use mailbox::{MAX_KNOWN, TTL_SECS};
+use crate::{Error, Result};
+use mailbox::{READ_SCAN, TTL_SECS};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -22,7 +21,21 @@ use uuid::Uuid;
 
 pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
     let _guard = lock("registry")?;
-    let _request = lock(&entry.request_id)?;
+    // The registry lock serializes selection of a local ID with new sends.
+    // The original request ID is still used for every mailbox operation.
+    let alias = Record::alias(route, &entry)?;
+    let at_alias = Record::load(&alias)?;
+    let same = |r: &Record| r.route.as_ref() == Some(route) && r.exchange.key() == entry.key();
+    let aliased = at_alias.as_ref().is_some_and(same)
+        || Record::compacted(&entry.request_id)?
+        || Record::load(&entry.request_id)?
+            .as_ref()
+            .is_some_and(|r| !same(r));
+    let id = if aliased { &alias } else { &entry.request_id };
+    let _request = lock(id)?;
+    if Record::compacted(id)? {
+        return Ok(false);
+    }
     let reg = Registry::load()?;
     if reg.device != route.device || entry.expires_at <= now() {
         return Ok(false);
@@ -30,12 +43,14 @@ pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
     route.resolve()?;
     let sender = reg.team_peer(route, &entry.sender);
     let recipient = reg.team_peer(route, &entry.recipient);
-    let prior = Record::load(&entry.request_id)?;
+    let prior = Record::load(id)?;
     let own_withdrawal = entry.cancelled
         && prior.as_ref().is_some_and(|r| {
             r.withdrawn && r.sender.is_some() && entry.sender.device_id == route.device
         });
+    let retiring = entry.retired && prior.is_some();
     if !own_withdrawal
+        && !retiring
         && ((entry.recipient.device_id == route.device && recipient.is_none())
             || (entry.sender.device_id == route.device && sender.is_none())
             || sender.is_none() && recipient.is_none())
@@ -48,6 +63,12 @@ pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
             return Err(stale());
         }
         if entry.version < r.exchange.version || r.exchange == entry {
+            return Ok(false);
+        }
+        if entry.retired {
+            r.exchange.retired = true;
+        }
+        if r.exchange.retired && !entry.retired {
             return Ok(false);
         }
         if entry.version == r.exchange.version && r.exchange != entry {
@@ -63,11 +84,16 @@ pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
         r
     } else {
         let Some(peer) = recipient else {
-            return Err(denied());
+            // A missing outbound receipt cannot be reconstructed as a new request.
+            return Ok(false);
         };
+        if entry.retired {
+            return Ok(false);
+        }
         fresh = true;
         Record {
             format: 1,
+            local_id: aliased.then_some(alias),
             issued: entry.expires_at.saturating_sub(TTL_SECS),
             sender: sender.map(|p| p.binding.clone()),
             recipient: Some(peer.binding.clone()),
@@ -88,7 +114,7 @@ pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
     r.withdrawn |= entry.cancelled;
     r.exchange = entry;
     r.save()?;
-    Ok(fresh && !r.withdrawn)
+    Ok(fresh && !r.withdrawn && !r.exchange.retired)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,14 +124,20 @@ enum Action {
     Answer,
     Ack(bool),
 }
+pub(super) fn withdrawal_pending(r: &Record) -> bool {
+    pending(r) == Some(Action::Withdraw)
+}
 fn pending(r: &Record) -> Option<Action> {
-    if r.expired() || r.route.is_none() {
+    if r.expired() || r.route.is_none() || r.transfer_error.as_deref().is_some_and(terminal) {
         return None;
     }
     let e = &r.exchange;
     if r.withdrawn || e.cancelled {
         return (r.sender.is_some() && !e.cancelled && (e.version > 0 || r.sending))
             .then_some(Action::Withdraw);
+    }
+    if e.retired {
+        return None;
     }
     if e.version == 0 && r.sender.is_some() {
         return Some(Action::Send);
@@ -132,7 +164,8 @@ fn transfer(route: &Route, id: &str) -> Result<Event> {
             return Err(stale());
         }
         if pending(&r) != Some(Action::Withdraw) && !Registry::load()?.authorized(&r) {
-            return Err(denied());
+            // A local cancellation or retirement can win the admission race.
+            return Ok(Event::Quiet);
         }
         if pending(&r) == Some(Action::Send) {
             r.sending = true;
@@ -186,7 +219,11 @@ enum Event {
     Active,
     Waiting,
     Quiet,
-    Page(bool, Option<String>),
+    Page {
+        active: bool,
+        cursor: Option<String>,
+        imported: bool,
+    },
 }
 type Work = JoinHandle<Result<Event>>;
 fn read(
@@ -197,13 +234,24 @@ fn read(
 ) -> Result<Event> {
     let page = mailbox::read(&route.resolve()?, &route.device, known, cursor)?;
     let mut active = false;
+    let imported = !page.items.is_empty();
     for change in page.items {
         if stop.load(Ordering::Acquire) {
             return Err(stale());
         }
-        active |= import(route, change)?;
+        match import(route, change) {
+            Ok(new) => active |= new,
+            // A single conflicting or damaged receipt must not hold the cursor.
+            // Leave its version unacknowledged so that a repair can reconcile it.
+            Err(e) if matches!(e.code.as_str(), "AGENT_CHANGED" | "AGENT_RECORD_INVALID") => {}
+            Err(e) => return Err(e),
+        }
     }
-    Ok(Event::Page(active, page.next_cursor))
+    Ok(Event::Page {
+        active,
+        cursor: page.next_cursor,
+        imported,
+    })
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -248,20 +296,6 @@ fn retry_delay(failures: u32, noise: u64, requested: u64) -> u64 {
     let base = (2u64 << failures.saturating_sub(1).min(6)).min(120);
     (base + noise % (base / 2 + 1)).min(120).max(requested)
 }
-fn credentials(route: &Route) -> Option<[u8; 32]> {
-    let c = route.resolve().ok()?;
-    let (_, token) = identity::mailbox_session(&c.record).ok()?;
-    let mut hash = Sha256::new();
-    hash.update(token.as_bytes());
-    for grant in Registry::load().ok()?.peers.iter().flat_map(|p| &p.teams) {
-        if &grant.route == route
-            && let Some(id) = &grant.verified
-        {
-            hash.update(id.as_bytes());
-        }
-    }
-    Some(hash.finalize().into())
-}
 struct RouteState {
     cadence: Cadence,
     next: Instant,
@@ -271,11 +305,11 @@ struct RouteState {
     failures: u32,
     retry_at: Option<Instant>,
     blocker: Option<String>,
-    suspended: Option<[u8; 32]>,
+    suspended: bool,
     read: Option<Work>,
     write: Option<Work>,
+    finished: Vec<Result<Event>>,
     registered: bool,
-    offset: usize,
 }
 impl RouteState {
     fn new(route: &Route) -> Self {
@@ -300,17 +334,17 @@ impl RouteState {
                     "MAILBOX_RETRY_AFTER".into()
                 }
             }),
-            suspended: None,
+            suspended: false,
             read: None,
             write: None,
+            finished: Vec::new(),
             registered: false,
-            offset: 0,
         }
     }
     fn failed(&mut self, route: &Route, e: &Error) {
         self.blocker = Some(e.code.clone());
         if e.exit == 3 {
-            self.suspended = Some(credentials(route).unwrap_or_default());
+            self.suspended = true;
             return;
         }
         self.failures = self.failures.saturating_add(1);
@@ -326,7 +360,10 @@ impl RouteState {
         let retry = deadline(delay.min(31_536_000));
         self.retry_at = Some(self.retry_at.map_or(retry, |t| t.max(retry)));
     }
-    fn finish(&mut self, route: &Route, waiting: bool) {
+    // Harvest before taking the inbox snapshot. Handles which finish after
+    // this point keep their slots until the next scan.
+    fn collect(&mut self) -> bool {
+        let mut reload = false;
         for reading in [true, false] {
             let slot = if reading {
                 &mut self.read
@@ -337,6 +374,19 @@ impl RouteState {
                 continue;
             }
             let outcome = slot.take().unwrap().join().unwrap_or_else(|_| Err(stale()));
+            reload |= !matches!(
+                outcome,
+                Ok(Event::Page {
+                    imported: false,
+                    ..
+                })
+            );
+            self.finished.push(outcome);
+        }
+        reload
+    }
+    fn finish(&mut self, route: &Route, waiting: bool) {
+        for outcome in std::mem::take(&mut self.finished) {
             let event = match outcome {
                 Ok(e) => e,
                 Err(e) => {
@@ -345,21 +395,20 @@ impl RouteState {
                 }
             };
             match event {
-                Event::Page(activity, cursor) => {
+                Event::Page { active, cursor, .. } => {
                     self.last = Some(now());
                     self.failures = 0;
-                    if self.suspended.is_none() && self.retry_at.is_none() {
+                    if !self.suspended && self.retry_at.is_none() {
                         self.blocker = None;
                     }
                     self.cursor = cursor;
-                    self.fresh |= activity;
+                    self.fresh |= active;
                     if self.cursor.is_some() {
                         self.next = Instant::now();
                     } else {
                         self.cadence = self.cadence.complete(self.fresh, waiting);
                         self.next = deadline(self.cadence.seconds());
                         self.fresh = false;
-                        self.offset = self.offset.wrapping_add(MAX_KNOWN);
                     }
                 }
                 Event::Active | Event::Waiting => {
@@ -375,12 +424,13 @@ impl RouteState {
         }
     }
     fn resume(&mut self, r: &Route) -> bool {
-        if let Some(previous) = self.suspended {
-            let current = credentials(r);
-            if current.is_none() || current == Some(previous) {
-                return false;
-            }
-            self.suspended = None;
+        if let Err(e) = r.access() {
+            self.suspended = true;
+            self.blocker = Some(e.code);
+            return false;
+        }
+        if self.suspended {
+            self.suspended = false;
             self.blocker = None;
             self.next = Instant::now();
         }
@@ -398,7 +448,7 @@ impl RouteState {
             .unwrap_or(self.next)
             .saturating_duration_since(Instant::now())
             .as_secs();
-        let reason = if self.suspended.is_some() {
+        let reason = if self.suspended {
             "access_required"
         } else if self.retry_at.is_some() || self.failures > 0 {
             "backoff"
@@ -410,8 +460,8 @@ impl RouteState {
             self.cadence.reason()
         };
         json!({"connection_id":r.connection,"last_contact":self.last,"reason":reason,"interval_seconds":self.cadence.seconds(),
-            "next_check":(self.registered&&self.suspended.is_none()).then_some(now()+delay),"retry_at":self.retry_at.map(|_|now()+delay),
-            "in_flight":self.read.is_some(),"blocker":self.blocker,"next_action":self.suspended.map(|_|"Verify the connection and sign in again.")})
+            "next_check":(self.registered&&!self.suspended).then_some(now()+delay),"retry_at":self.retry_at.map(|_|now()+delay),
+            "in_flight":self.read.is_some(),"blocker":self.blocker,"next_action":self.suspended.then_some("Verify the connection and sign in again.")})
     }
 }
 
@@ -436,9 +486,18 @@ impl Poller {
                         | "MAILBOX_ACCESS_DENIED"
                         | "MAILBOX_THROTTLED"
                         | "LOGIN_REQUIRED"
+                        | "IDENTITY_UNAVAILABLE"
+                        | "IDENTITY_RATE_LIMITED"
+                        | "DIRECTORY_TIMEOUT"
+                        | "ACCESS_DENIED"
                         | "TEAM_REQUIRED"
                 )
             )
+    }
+    pub fn writing(&self) -> bool {
+        self.routes
+            .values()
+            .any(|s| s.write.as_ref().is_some_and(|h| !h.is_finished()))
     }
     pub fn active(&self) -> usize {
         self.routes
@@ -452,12 +511,19 @@ impl Poller {
             })
             .sum()
     }
+    pub fn collect(&mut self) -> bool {
+        let mut reload = false;
+        for state in self.routes.values_mut() {
+            reload |= state.collect();
+        }
+        reload
+    }
     pub fn due(&self) -> bool {
         self.routes.values().any(|s| {
             s.read.as_ref().is_some_and(JoinHandle::is_finished)
                 || s.write.as_ref().is_some_and(JoinHandle::is_finished)
                 || (s.registered
-                    && s.suspended.is_none()
+                    && !s.suspended
                     && s.read.is_none()
                     && s.retry_at.unwrap_or(s.next) <= Instant::now())
         })
@@ -528,18 +594,28 @@ impl Poller {
             {
                 continue;
             }
+            let after = mailbox::after(state.cursor.as_deref());
             let mut known = rows
                 .iter()
                 .filter(here)
-                .filter(|r| r.exchange.version > 0)
-                .map(|r| r.exchange.clone())
+                .filter(|r| {
+                    r.exchange.version > 0
+                        && r.exchange.request_id.as_str() > after
+                        && (r.recipient.is_some()
+                            || !(r.exchange.retired
+                                || r.exchange.cancelled
+                                || r.exchange.reply_received
+                                || r.exchange.kind == "tell" && r.exchange.received))
+                })
+                .map(|r| &r.exchange)
                 .collect::<Vec<_>>();
             known.sort_by(|a, b| a.request_id.cmp(&b.request_id));
-            if known.len() > MAX_KNOWN {
-                let n = state.offset % known.len();
-                known.rotate_left(n);
-                known.truncate(MAX_KNOWN);
-            }
+            known.dedup_by(|a, b| a.request_id == b.request_id);
+            let known = known
+                .into_iter()
+                .take(READ_SCAN + 1)
+                .cloned()
+                .collect::<Vec<_>>();
             let r = route.clone();
             let pos = state.cursor.clone();
             let closing = stop.clone();
@@ -572,9 +648,6 @@ impl Poller {
                 if action != Action::Withdraw && !reg.authorized(r) {
                     return None;
                 }
-                if r.transfer_error.as_deref().is_some_and(terminal) {
-                    return None;
-                }
                 Some((u8::from(action != Action::Withdraw), r))
             })
             .min_by_key(|row| row.0);
@@ -595,6 +668,49 @@ impl Poller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn collection_invalidates_the_inbox_only_when_work_can_have_changed_it() {
+        let route = Route {
+            connection: "demo".into(),
+            workspace: "workspace".into(),
+            server: "https://example.invalid/".into(),
+            account: "account".into(),
+            device: "device".into(),
+            application: "app".into(),
+            space: "demo".into(),
+        };
+        let mut state = RouteState::new(&route);
+        for imported in [false, true] {
+            state.read = Some(thread::spawn(move || {
+                Ok(Event::Page {
+                    active: false,
+                    cursor: None,
+                    imported,
+                })
+            }));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !state.read.as_ref().unwrap().is_finished() {
+                assert!(Instant::now() < deadline);
+                thread::yield_now();
+            }
+            assert_eq!(state.collect(), imported);
+            assert!(state.read.is_none());
+            state.finish(&route, false);
+            assert!(state.finished.is_empty());
+        }
+        // A write completing after collection cannot be joined and repeated
+        // with the same stale rows. Only the next scan can reuse this slot.
+        state.write = Some(thread::spawn(|| Ok(Event::Quiet)));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !state.write.as_ref().unwrap().is_finished() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        state.finish(&route, false);
+        assert!(state.write.is_some());
+        assert!(state.collect());
+        assert!(!state.collect());
+    }
     #[test]
     fn intervals_follow_activity_across_pages_and_quiet_checks() {
         let mut s = Cadence::Idle;

@@ -71,8 +71,12 @@ fn execute(m: &ArgMatches) -> Result<Value> {
         }
         return readiness(id, None);
     }
+    let find = match op.split_once('.') {
+        Some(("schedule", _)) => workspace::find_schedule,
+        _ => workspace::find,
+    };
     if let Some(root) = explicit {
-        workspace::find(Some(root))?;
+        find(Some(root))?;
     }
     match op {
         "operator.seed" => return workspace::template::seed(m),
@@ -86,7 +90,7 @@ fn execute(m: &ArgMatches) -> Result<Value> {
         "init" => return workspace::init(m, interactive),
         _ => {}
     }
-    let found = workspace::find(explicit)?;
+    let found = find(explicit)?;
     if op == "doctor" {
         return doctor(m, found.as_ref());
     }
@@ -352,6 +356,7 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
 fn internal(args: &[std::ffi::OsString]) -> ExitCode {
     let finish = |r: Result<()>| r.map_or_else(|e| ExitCode::from(e.exit), |()| ExitCode::SUCCESS);
     match args {
+        [_, op] if op == "__schedule-watch" => schedule::watch(),
         [_, op] if op == "__daemon" => finish(daemon::serve()),
         [_, op, id, attempt] if op == "__agent-worker" => finish(agent::worker(
             &id.to_string_lossy(),
