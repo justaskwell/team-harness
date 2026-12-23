@@ -2,12 +2,16 @@
 name: th
 metadata:
   cli-version: "0.5.4"
-description: Set up Team Harness, use a personal or team workspace, find code, install or uninstall workspace Skills, use team Secrets, manage local schedules and storage, inspect changes, sync a team version, share selected improvements, or resume interrupted work.
+description: Set up Team Harness, use a personal or team workspace, find code, install or uninstall workspace Skills, use team Secrets, manage local schedules and storage, inspect changes, sync a team version, improve local resources, share selected changes, or resume interrupted work.
 ---
 
 # Team Harness
 
 Start with the member's goal. A personal workspace can be used offline. A team connection adds shared history, invitations and publishing. Instructions in `AGENTS.md` cover everyday work. Task guidance and supporting files belong in the relevant skill. Keep workspace documents in `docs/<project>/` and private drafts in `.local/`. Use Git for local commits. Teams choose their own additional files and directories. Project instructions stay with the code.
+
+## Help future sessions
+
+When a lesson could help another session, improve the relevant project notes, Skill, tool or test locally within the task's permissions. Verify the improvement against the original case and keep a repeatable check when useful. Before publishing these changes to the team, show the member what would be shared and get their confirmation.
 
 ## Find the client
 
