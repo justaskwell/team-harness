@@ -7,16 +7,23 @@ use std::{
     fs::{self, File},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use th_mailbox::{Exchange, Profile, Reply, valid_id};
 use uuid::Uuid;
 
-pub(super) fn now() -> u64 {
+fn since_epoch() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs()
+}
+pub(super) fn now() -> u64 {
+    since_epoch().as_secs()
+}
+fn retry_remaining(until: u64, elapsed: Duration) -> Duration {
+    // defer already rounded the absolute deadline up. Rounding the restart
+    // time down as well would add up to another second to the wait.
+    Duration::from_secs(until).saturating_sub(elapsed)
 }
 pub(super) fn uuid() -> String {
     Uuid::new_v4().to_string()
@@ -175,9 +182,9 @@ impl Route {
         let key = Sha256::digest(serde_json::to_vec(self)?);
         Ok(child("backoff", create)?.join(format!("{key:x}.json")))
     }
-    pub fn retry_after(&self) -> Result<u64> {
+    pub fn retry_after(&self) -> Result<Duration> {
         let until: u64 = read(&self.retry_path(false)?)?.unwrap_or(0);
-        Ok(until.saturating_sub(now()))
+        Ok(retry_remaining(until, since_epoch()))
     }
     pub fn defer(&self, seconds: u64) -> Result<()> {
         let path = self.retry_path(true)?;
@@ -612,4 +619,13 @@ pub(super) fn records() -> Result<Vec<Result<Record>>> {
     }
     ids.sort();
     Ok(ids.iter().map(|id| Record::get(id)).collect())
+}
+
+#[test]
+fn restart_preserves_the_fractional_remainder_of_a_retry_deadline() {
+    let restart = Duration::from_millis(100_820);
+    assert_eq!(retry_remaining(105, restart), Duration::from_millis(4_180));
+    assert_eq!(retry_remaining(101, restart), Duration::from_millis(180));
+    assert_eq!(retry_remaining(100, restart), Duration::ZERO);
+    assert_eq!(retry_remaining(0, restart), Duration::ZERO);
 }

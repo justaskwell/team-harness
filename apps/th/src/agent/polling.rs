@@ -292,6 +292,7 @@ impl Cadence {
 fn deadline(delay: u64) -> Instant {
     Instant::now() + Duration::from_secs(delay)
 }
+const MAX_RETRY: Duration = Duration::from_hours(365 * 24);
 fn retry_delay(failures: u32, noise: u64, requested: u64) -> u64 {
     let base = (2u64 << failures.saturating_sub(1).min(6)).min(120);
     (base + noise % (base / 2 + 1)).min(120).max(requested)
@@ -315,8 +316,8 @@ impl RouteState {
     fn new(route: &Route) -> Self {
         let delay = route.retry_after();
         let retry_at = match delay {
-            Ok(0) => None,
-            Ok(seconds) => Some(deadline(seconds.min(31_536_000))),
+            Ok(Duration::ZERO) => None,
+            Ok(wait) => Some(Instant::now() + wait.min(MAX_RETRY)),
             Err(_) => Some(deadline(120)),
         };
         Self {
@@ -357,7 +358,7 @@ impl RouteState {
         if requested > 0 && route.defer(requested).is_err() {
             self.blocker = Some("AGENT_BACKOFF_WRITE_FAILED".into());
         }
-        let retry = deadline(delay.min(31_536_000));
+        let retry = deadline(delay.min(MAX_RETRY.as_secs()));
         self.retry_at = Some(self.retry_at.map_or(retry, |t| t.max(retry)));
     }
     // Harvest before taking the inbox snapshot. Handles which finish after
