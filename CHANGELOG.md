@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Run approved schedules through [one service per OS user](docs/schedules.md#manage-the-user-service) on macOS and Linux. This implementation starts with clean state. It does not import or manage earlier task timers.
+- [Connect Codex conversations](docs/agents.md) locally on macOS or opt into a team mailbox on each device. Saved requests, replies and withdrawals survive a service restart. Team delivery needs a compatible service.
+
 - Manage one encrypted [Secrets table](docs/secrets.md) per team. Sign in or sync to refresh it. Use `th run --dry-run -- <program>` to check what an unchanged program would receive.
 - In a private terminal, `th secret get NAME` and `th secret list --show` display one or all team values immediately. The default `th secret list` keeps values hidden.
 - Review `--with-secrets` separately for one-time and recurring tasks. Check scope changes during sync. Secret-bearing runs discard free-text summaries.

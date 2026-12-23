@@ -49,3 +49,15 @@ Run `make verify` at the repository root. It checks the dependency graph, format
 | `TH_TEST_LARGE_HISTORY=1 cargo test -p th --locked --test git_flow -- --nocapture` | Exercise 100 and 256 MiB synthetic Git histories locally. Allow several GiB of free space. |
 
 After a service change, keep the HTTP behavior, OpenAPI operation and health guidance consistent. Run [the local smoke checks](docs/getting-started.md#check-the-local-service) and `make pack`. Include the platform, observed result and any remaining limitations in the change description. Use synthetic examples and omit credentials and private project details. See [security reporting](SECURITY.md) for sensitive issues.
+
+## User service and message tests
+
+Run these checks at the source root. The debug fixtures isolate HOME, use a private user manager double and simulate Codex over stdio. The ignored daemon checks wait for a real minute boundary and measure actual HTTP read intervals against a scripted loopback route. The Cell exercise starts a temporary local development service with synthetic identities and a disposable Workspace. It requires the pinned Cell CLI and a populated Cargo cache.
+
+```sh
+cargo test --locked -p th --test daemon_flow --test agent_flow --test schedule -- --include-ignored
+make integration
+python3 -B apps/th-server/tests/mailbox_cell.py
+```
+
+Qualify login, crash restart and upgrades in disposable login sessions with the native user manager. Test Codex approvals and team delivery with dedicated conversations and accounts on two machines. Keep these checks separate from local simulation.

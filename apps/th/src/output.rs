@@ -336,6 +336,9 @@ pub fn task_prompt(data: &Value) -> String {
         cell(&inputs["program"]),
         plan["timeout"]
     );
+    if plan["execution"] != "once" && data["daemon"]["daemon_ready"] != true {
+        out.push_str("Dispatch needs the user service. Approval alone leaves it stopped.\n");
+    }
     let secrets = &plan["secrets"];
     if secrets.is_object() {
         let _ = writeln!(
@@ -353,6 +356,18 @@ pub fn task_prompt(data: &Value) -> String {
 fn schedule_guidance(out: &mut String, row: &Value) {
     for blocker in row["blockers"].as_array().into_iter().flatten() {
         if let Some(args) = blocker["next_command"].as_array() {
+            if matches!(
+                blocker["code"].as_str(),
+                Some("DAEMON_NOT_READY" | "SCHEDULE_NOT_LOADED")
+            ) {
+                let _ = writeln!(
+                    out,
+                    "{} is awaiting dispatch. Check the service with th daemon status. Next step  {}",
+                    cell(&row["task"]),
+                    command_line(args)
+                );
+                continue;
+            }
             let _ = writeln!(
                 out,
                 "{} is paused because its inputs or workspace changed. To authorize it again, run {}",
@@ -590,6 +605,18 @@ pub fn list(op: &str, data: Value) -> String {
                 cell(&data["commit"])
             );
         }
+        "schedule.enable" if data["enabled"] == true && data["dispatch"] != "loaded" => {
+            let mut out = format!(
+                "Approval saved for {}. Dispatch is {}.\n",
+                cell(&data["task"]),
+                cell(&data["dispatch"])
+            );
+            if data["daemon_ready"] != true {
+                out.push_str("Check th daemon status. Use th daemon start for this session or th daemon enable to start at login.\n");
+            }
+            schedule_guidance(&mut out, &data);
+            return out;
+        }
         "schedule.enable" if data["enabled"] == true => {
             return format!(
                 "Enabled {}. Next local run {}\n",
@@ -621,8 +648,8 @@ pub fn list(op: &str, data: Value) -> String {
     table(op, data)
 }
 
-fn table(op: &str, data: Value) -> String {
-    let columns: &[(&str, &str)] = match op {
+fn columns(op: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    Some(match op {
         "workspace.list" => &[
             ("Workspace", "path"),
             ("Mode", "mode"),
@@ -646,9 +673,21 @@ fn table(op: &str, data: Value) -> String {
             ("Role", "role"),
             ("Account", "account_id"),
         ],
+        "agent.find" => &[
+            ("Peer", "name"),
+            ("Responsibility", "charter"),
+            ("Project", "project"),
+            ("ID", "peer_id"),
+        ],
+        "agent.inbox" => &[
+            ("Request", "request_id"),
+            ("Kind", "kind"),
+            ("Stage", "stage"),
+            ("Next", "next_action"),
+        ],
         "schedule.status" => &[
             ("Task", "task"),
-            ("Timer", "timer_state"),
+            ("Dispatch", "dispatch"),
             ("Approval", "approval"),
             ("Run", "outcome"),
             ("Next run", "next_run_at"),
@@ -656,13 +695,16 @@ fn table(op: &str, data: Value) -> String {
         "schedule.list" => &[
             ("Task", "task"),
             ("Source", "source"),
-            ("Timer", "timer_state"),
+            ("Dispatch", "dispatch"),
             ("Approval", "approval"),
             ("Next run", "next_run_at"),
         ],
-        _ => return human(data),
-    };
-    let Some(items) = data.get("items") else {
+        _ => return None,
+    })
+}
+
+fn table(op: &str, data: Value) -> String {
+    let (Some(columns), Some(items)) = (columns(op), data.get("items")) else {
         return human(data);
     };
     let mut rows = vec![

@@ -28,7 +28,7 @@ If the user entry is free, the installer links `~/.agents/skills/th` to the bund
 
 Doctor reports observed configuration paths, which cannot prove that a running agent loaded the Skill. On `SKILL_VERSION_DRIFT`, refresh the independent copy with its original installer. Automatic updates switch the client and managed Skill. To add a missing PATH entry to an existing installation, run the new installer once. See [installation and recovery](troubleshooting.md#installation-and-recovery) for shell support and conflicts.
 
-Eligible commands and [scheduled workers](schedules.md#client-updates) on a managed install can prepare a newer release in the background, at most once an hour. A later invocation activates the new executable and linked Skill together. Use `th update --json` to check immediately. Set `TH_AUTO_UPDATE=0` to disable automatic checks and activation. In CI preinstall a trusted version. See [repair, rollback and removal](troubleshooting.md) if an update fails. Client upgrades never sync a team or publish changes.
+Eligible commands and [the user service](schedules.md#client-updates) on a managed install can prepare a newer release in the background, at most once an hour. An eligible invocation or the running daemon can activate the new executable and linked Skill together. Use `th update --json` to check immediately. Set `TH_AUTO_UPDATE=0` to disable automatic checks and activation. In CI preinstall a trusted version. See [repair, rollback and removal](troubleshooting.md) if an update fails. Client upgrades never sync a team or publish changes.
 
 ### Build from source
 
@@ -107,7 +107,9 @@ Uninstall requires names or `--all`. It removes only direct user links to this w
 
 ## Schedule a local check
 
-Use `th schedule list` inside a registered workspace. To test a recurring check, [create a personal task or inspect a shared recipe](schedules.md). Test one run, review its result, then decide whether to enable a user timer on this machine.
+Use `th schedule list` inside a registered workspace. To test a recurring check, [create a personal task or inspect a shared recipe](schedules.md). Test one run, review its result, then decide whether to approve recurring execution. Use [the user service](schedules.md#manage-the-user-service) to start automatic dispatch.
+
+On macOS the same service can [deliver messages between registered Codex conversations](agents.md). Team access requires an additional registration on each device.
 
 ## Connect to a team
 
@@ -205,7 +207,7 @@ Use `make integration` for a two-member local exercise and `make pack` for `apps
 
 ## Local storage and upgrades
 
-The current client keeps connections in `~/.th/config.json`, registrations in `~/.th/workspaces/index.json` and sign-in sessions in `~/.th/credentials/`. Each checkout keeps its binding and recovery data in `.git/th/`. Personal tasks and approvals live in `~/.th/schedules/`. Logs stay under `~/.th/logs/`.
+The current client keeps connections in `~/.th/config.json`, registrations in `~/.th/workspaces/index.json` and sign-in sessions in `~/.th/credentials/`. Each checkout keeps its binding and recovery data in `.git/th/`. Personal tasks and approvals live in `~/.th/schedules/`. Logs stay under `~/.th/logs/`. Service state and local message history are under `~/.th/daemon/` and `~/.th/agents/`.
 
 Keep the active `~/.th/` and `.git/th/` records across updates. See [storage recovery](troubleshooting.md#storage-and-cleanup).
 

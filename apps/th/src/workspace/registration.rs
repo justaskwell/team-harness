@@ -194,6 +194,8 @@ pub fn forget(m: &ArgMatches) -> Result<Value> {
         // Keep both guards until the atomic registry write has completed.
         Ok((Some(directory), operation))
     })?;
+    // The new index and any revoked grants are visible before reconciliation.
+    let _ = crate::daemon::query("reload");
     let mut row = json!(row);
     row["forgotten"] = json!(true);
     Ok(row)

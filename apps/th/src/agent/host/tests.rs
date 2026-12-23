@@ -1,0 +1,328 @@
+use super::*;
+use std::{cell::RefCell, fs};
+use tempfile::TempDir;
+
+struct Fixture {
+    dir: TempDir,
+    receipt: RefCell<Vec<Value>>,
+}
+
+impl Fixture {
+    fn new(mode: &str) -> Self {
+        let fixture = Self {
+            dir: tempfile::tempdir().unwrap(),
+            receipt: RefCell::default(),
+        };
+        fixture.save(&json!({"cwd":fixture.dir.path(),"mode":mode,"page_size":1}));
+        fixture
+    }
+
+    fn save(&self, v: &Value) {
+        fs::write(
+            self.dir.path().join("thread.json"),
+            serde_json::to_vec(v).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn profile(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.dir.path().join("thread.json")).unwrap()).unwrap()
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new("python3");
+        command
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_codex.py"))
+            .env("TH_TEST_CODEX_DIR", self.dir.path());
+        command
+    }
+
+    fn server(&self) -> Server {
+        Server::open(
+            &mut self.command(),
+            Duration::from_secs(3),
+            Duration::from_secs(1),
+            Arc::default(),
+        )
+        .unwrap()
+    }
+
+    fn dispatch(&self, submitted: bool) -> Result<()> {
+        let mut server = self.server();
+        let data = inspect(&mut server, "thread")?.0;
+        let delivery = Delivery {
+            thread: "thread",
+            account: &data.account,
+            cwd: &data.cwd,
+            attempt: "attempt",
+            body: "one\ntwo 世界",
+            submitted,
+        };
+        let result = dispatch(&mut server, &delivery, self);
+        assert!(server.reaped);
+        result
+    }
+
+    fn events(&self, key: &str) -> usize {
+        fs::read_to_string(self.dir.path().join("thread.events.jsonl"))
+            .unwrap()
+            .lines()
+            .filter(|line| serde_json::from_str::<Value>(line).unwrap()["method"] == key)
+            .count()
+    }
+}
+
+impl Journal for Fixture {
+    fn lock(&self) -> Result<File> {
+        let file = File::create(self.dir.path().join("target.lock"))?;
+        file.try_lock().unwrap();
+        Ok(file)
+    }
+
+    fn check(&self) -> Result<()> {
+        Ok(())
+    }
+    fn eligible(&self, attempt: &str, body: &str) -> bool {
+        attempt == "eligible" && body == "earlier"
+    }
+    fn record(&self, stage: &str, native_id: Option<&str>, turn_id: Option<&str>) -> Result<()> {
+        self.receipt
+            .borrow_mut()
+            .push(json!([stage, native_id, turn_id]));
+        Ok(())
+    }
+}
+
+#[test]
+fn paused_stopped_and_replaced_inputs_cannot_authorize_work() {
+    let mut turn = json!({
+        "status":"interrupted","completedAt":null,
+        "items":[{"type":"userMessage","clientId":"id",
+                  "content":[{"type":"text","text":"request","text_elements":[]}]}]
+    });
+    let matches = |status, turn: &Value| {
+        is_current(
+            &json!({"status":status}),
+            std::slice::from_ref(turn),
+            "id",
+            "request",
+        )
+    };
+    let external = json!({"type":"notLoaded"});
+    assert!(matches(external.clone(), &turn));
+    assert!(!matches(json!({"type":"idle"}), &turn));
+    turn["completedAt"] = json!(1);
+    assert!(!matches(external, &turn));
+    turn["status"] = json!("inProgress");
+    turn["completedAt"] = Value::Null;
+    let live = json!({"type":"active","activeFlags":[]});
+    assert!(matches(live.clone(), &turn));
+    assert!(!matches(
+        json!({"type":"active","activeFlags":["waitingOnApproval"]}),
+        &turn
+    ));
+    assert!(!matches(json!({"type":"active"}), &turn));
+    turn["items"][0]["content"][0]["text"] = json!("changed");
+    assert!(!matches(live, &turn));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_requires_an_explicit_isolated_debug_fixture() {
+    assert!(std::env::var_os("TH_TEST_CODEX_DIR").is_none());
+    for delivery in [false, true] {
+        let Err(error) = open(delivery) else {
+            panic!("unqualified Codex host enabled")
+        };
+        assert_eq!(error.code, "AGENT_HOST_UNSUPPORTED");
+    }
+}
+
+#[test]
+fn cold_delivery_waits_past_idle_and_reconciles_the_exact_turn() {
+    let fixture = Fixture::new("lag");
+    fixture.dispatch(false).unwrap();
+    fixture.dispatch(true).unwrap();
+    let records = fixture.receipt.borrow();
+    assert_eq!(records[0][0], "submitting");
+    assert_eq!(records[1][0], "queued");
+    assert!(records[1][1].is_string());
+    assert_eq!(records[2][0], "completed");
+    assert_eq!(records[3][2], records[2][2]);
+    assert_eq!(fixture.events("thread/queue/add"), 1);
+    assert_eq!(fixture.events("thread/resume"), 1);
+    assert_eq!(fixture.events("thread/queue/start"), 0);
+}
+
+#[test]
+fn protocol_and_destination_guards_precede_submission() {
+    let f = Fixture::new("cold");
+    let Err(e) = Server::open(
+        f.command().env("TH_TEST_CODEX_VERSION", "unverified"),
+        Duration::from_secs(3),
+        Duration::from_secs(1),
+        Arc::default(),
+    ) else {
+        panic!("unrecognized host accepted")
+    };
+    assert_eq!(e.code, "AGENT_HOST_UNSUPPORTED");
+    let mut server = f.server();
+    let data = inspect(&mut server, "thread").unwrap().0;
+    let d = Delivery {
+        thread: "thread",
+        cwd: &data.cwd,
+        account: "another",
+        attempt: "attempt",
+        body: "request",
+        submitted: false,
+    };
+    assert_eq!(
+        dispatch(&mut server, &d, &f).unwrap_err().code,
+        "AGENT_HOST_MISMATCH"
+    );
+    assert_eq!(f.events("thread/queue/add"), 0);
+    for (mode, expected) in [
+        ("archived", "AGENT_HOST_ARCHIVED"),
+        ("conflict", "AGENT_HOST_ARCHIVED"),
+        ("stop", "AGENT_HOST_STOPPED"),
+        ("backlog", "AGENT_HOST_BACKLOG"),
+    ] {
+        let f = Fixture::new(mode);
+        assert_eq!(f.dispatch(false).unwrap_err().code, expected);
+        assert_eq!(f.events("thread/queue/add"), 0);
+        assert_eq!(f.events("thread/resume"), 0);
+    }
+}
+
+#[test]
+fn guard_all_pages_again_before_resume() {
+    let f = Fixture::new("interleave");
+    assert_eq!(f.dispatch(false).unwrap_err().code, "AGENT_HOST_BACKLOG");
+    assert_eq!(f.events("thread/queue/list"), 3);
+    assert_eq!(f.events("thread/resume"), 0);
+    assert_eq!(f.profile()["queue"].as_array().unwrap().len(), 2);
+    assert!(f.receipt.borrow()[1][1].is_string());
+}
+
+#[test]
+fn eligible_items_keep_their_order_across_queue_pages() {
+    let f = Fixture::new("cold");
+    let mut data = f.profile();
+    data["queue"] = json!([{
+        "id":"saved", "clientUserMessageId":"eligible",
+        "input":[{"type":"text", "text":"earlier", "text_elements":[]}]
+    }]);
+    f.save(&data);
+    f.dispatch(false).unwrap();
+    let observed = f.profile();
+    let turns = observed["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["items"][0]["clientId"], "eligible");
+    assert_eq!(turns[1]["items"][0]["clientId"], "attempt");
+    assert_eq!(f.receipt.borrow().last().unwrap()[2], turns[1]["id"]);
+    assert_eq!(f.events("thread/queue/add"), 1);
+}
+
+#[test]
+fn an_earlier_turn_id_cannot_be_new_completion_evidence() {
+    let f = Fixture::new("reuse");
+    let mut data = f.profile();
+    data["turns"] = json!([{"id":"prior","status":"completed","itemsView":"full","items":[]}]);
+    f.save(&data);
+    assert_eq!(
+        f.dispatch(false).unwrap_err().code,
+        "AGENT_OUTCOME_UNCERTAIN"
+    );
+    assert_eq!(f.receipt.borrow().last().unwrap()[0], "queued");
+    assert_eq!(f.events("turn/interrupt"), 0);
+}
+
+#[test]
+fn a_live_turn_and_only_the_exact_writer_response_can_keep_the_handoff() {
+    for mode in ["busy", "writer", "unknown"] {
+        let f = Fixture::new(mode);
+        let result = f.dispatch(false);
+        if mode == "unknown" {
+            assert_eq!(result.unwrap_err().code, "AGENT_HOST_RPC_FAILED");
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(f.events("thread/resume"), usize::from(mode != "busy"));
+        assert_eq!(f.receipt.borrow().last().unwrap()[0], "queued");
+        assert_eq!(f.events("thread/queue/add"), 1);
+        assert_eq!(f.events("turn/interrupt"), 0);
+    }
+}
+
+#[test]
+fn lost_receipt_reuses_native_item_but_no_item_is_not_evidence_of_loss() {
+    let f = Fixture::new("lost");
+    assert_eq!(
+        f.dispatch(false).unwrap_err().code,
+        "AGENT_HOST_DISCONNECTED"
+    );
+    let mut state = f.profile();
+    state["mode"] = json!("cold");
+    f.save(&state);
+    f.dispatch(true).unwrap();
+    assert_eq!(f.events("thread/queue/add"), 1);
+    assert_eq!(f.profile()["turns"].as_array().unwrap().len(), 1);
+    let missing = Fixture::new("cold");
+    assert_eq!(
+        missing.dispatch(true).unwrap_err().code,
+        "AGENT_OUTCOME_UNCERTAIN"
+    );
+    assert_eq!(missing.events("thread/queue/add"), 0);
+}
+
+#[test]
+fn pending_approval_is_durable_before_interrupting_our_own_turn() {
+    let f = Fixture::new("approval");
+    assert_eq!(f.dispatch(false).unwrap_err().code, "AGENT_HOST_APPROVAL");
+    let records = f.receipt.borrow();
+    let last = records.last().unwrap();
+    assert_eq!(last[0], "pending_approval");
+    assert_eq!(last[2], f.profile()["turns"][0]["id"]);
+    assert_eq!(f.events("turn/interrupt"), 1);
+    assert_eq!(f.profile()["turns"][0]["status"], "interrupted");
+}
+
+#[test]
+fn shutdown_while_a_turn_is_open_reaps_only_the_owned_server() {
+    let f = Fixture::new("running");
+    let stopping = Arc::new(AtomicBool::new(false));
+    let mut server = Server::open(
+        &mut f.command(),
+        Duration::from_secs(5),
+        Duration::from_secs(1),
+        stopping.clone(),
+    )
+    .unwrap();
+    let data = inspect(&mut server, "thread").unwrap().0;
+    let path = f.dir.path().join("thread.json");
+    let signal = std::thread::spawn(move || {
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            if fs::read_to_string(&path).unwrap().contains("inProgress") {
+                break;
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stopping.store(true, std::sync::atomic::Ordering::Release);
+    });
+    let d = Delivery {
+        thread: "thread",
+        cwd: &data.cwd,
+        account: &data.account,
+        attempt: "attempt",
+        body: "request",
+        submitted: false,
+    };
+    let result = dispatch(&mut server, &d, &f);
+    signal.join().unwrap();
+    assert!(server.reaped);
+    assert_eq!(result.unwrap_err().code, "AGENT_HOST_PAUSED");
+    assert_eq!(f.events("turn/interrupt"), 0);
+    assert_eq!(f.events("thread/queue/add"), 1);
+}

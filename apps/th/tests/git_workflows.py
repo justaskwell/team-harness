@@ -35,7 +35,7 @@ class Profile:
         self.root = self.home / "team"
         self.env = dict(os.environ, HOME=str(self.home), CODEX_HOME=str(self.home / ".codex"),
                         GIT_CONFIG_GLOBAL=os.devnull,
-                        TH_TEST_CELL_API=url, TH_AUTO_UPDATE="0",
+                        TH_TEST_CELL_API=url, TH_AUTO_UPDATE="0", TH_TEST_MANAGER="/usr/bin/false",
                         TH_TEST_DISPLAY_NAME=f"{name.title()} Team",
                         TH_TEST_SESSION="binding."+name)
         self.th("init", str(self.root), "--team", "team")
@@ -280,15 +280,11 @@ def large_history(base, server, fixture):
 
 
 def sync_schedule_changes(a, b, trial, package, task):
-    # Model a saved approval in the second checkout without installing a native timer.
-    plan = b.th("schedule", "run", task, "--review", cwd=trial)
-    grant = dict(fingerprint=plan["plan"]["fingerprint"], activated="2026-01-01T00:00:00Z",
-                 cron=plan["plan"]["cron"])
+    # The second checkout can save a grant while dispatch is paused.
+    plan = b.th("schedule", "enable", task, "--apply", cwd=trial)
+    assert plan["enabled"] and plan["dispatch"] == "pending"
     state = b.home / ".th/schedules" / plan["local_id"] / (hashlib.sha256(json.dumps(task).encode()).hexdigest()+".json")
-    state.parent.mkdir(parents=True, exist_ok=True)
-    raw = json.dumps(dict(name=task, revision="test-version", grant=grant, timer_pending=False))
-    state.write_text(raw)
-    state.chmod(0o600)
+    raw = state.read_text()
     assert b.th("schedule", "show", task, cwd=trial)["approval"] == "current"
     path = package + "/scripts/discover.py"
     with (a.root/path).open("a") as script:
@@ -350,7 +346,7 @@ assert (workspace / 'repositories.yaml').is_file()
         data = profile.th("schedule", "list", "--source", "skill", cwd=directory)
         row, = [r for r in data["items"] if r["task"] == task]
         assert row["source"] == "skill" and row["approval"] == "none"
-        assert not row["enabled"] and row["timer_state"] == "inactive" and not row["blockers"], row
+        assert not row["enabled"] and row["dispatch"] == "disabled" and not row["blockers"], row
         assert not (profile.home / ".agents/skills/manage-repositories").is_symlink()
         assert not (directory / ".git/discovered").exists()
         assert not (profile.home / ".th/schedules").exists()

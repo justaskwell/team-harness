@@ -1,0 +1,301 @@
+//! One private App Server per operation. Never log raw host responses or answer
+//! permission prompts. Both directions are bounded even if the peer stops reading.
+use super::{blocked, protocol};
+use crate::{Error, Result};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::process::CommandExt,
+    process::{Child, ChildStdout, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, SyncSender, sync_channel},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use wait_timeout::ChildExt;
+
+const MAX_FRAME: u64 = 16 * 1024 * 1024;
+
+fn disconnected() -> Error {
+    blocked(
+        "AGENT_HOST_DISCONNECTED",
+        "Inspect the original delivery before retrying",
+    )
+}
+
+fn timeout() -> Error {
+    blocked(
+        "AGENT_HOST_TIMEOUT",
+        "Codex did not respond within the delivery budget",
+    )
+}
+
+fn receive(stdout: ChildStdout, sender: &SyncSender<Value>) {
+    let mut reader = BufReader::new(stdout);
+    loop {
+        let mut line = Vec::new();
+        if reader
+            .by_ref()
+            .take(MAX_FRAME)
+            .read_until(b'\n', &mut line)
+            .is_err()
+            || line.last() != Some(&b'\n')
+        {
+            break;
+        }
+        let Ok(value) = serde_json::from_slice(&line) else {
+            break;
+        };
+        if sender.send(value).is_err() {
+            break;
+        }
+    }
+}
+
+pub(super) struct Server {
+    process: Child,
+    stop: Arc<AtomicBool>,
+    input: Option<SyncSender<Value>>,
+    output: Option<Receiver<Value>>,
+    sequence: u64,
+    pub(super) deadline: Instant,
+    cleanup: Instant,
+    pub(super) pending: Option<(String, String)>,
+    pub(super) reaped: bool,
+}
+
+impl Server {
+    pub(super) fn open(
+        command: &mut Command,
+        work: Duration,
+        cleanup: Duration,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self> {
+        let deadline = Instant::now() + work;
+        let mut process = command
+            .args(["app-server", "--stdio"])
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("CODEX_SESSION_ID")
+            .env_remove("CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| {
+                blocked(
+                    "AGENT_HOST_UNAVAILABLE",
+                    "Make codex available on the service user's PATH",
+                )
+            })?;
+        let mut stdin = process.stdin.take().expect("piped stdin");
+        let stdout = process.stdout.take().expect("piped stdout");
+        let (input, writer) = sync_channel(4);
+        let (reader, output) = sync_channel(4);
+        thread::spawn(move || {
+            for message in writer {
+                if serde_json::to_writer(&mut stdin, &message).is_err()
+                    || stdin.write_all(b"\n").is_err()
+                    || stdin.flush().is_err()
+                {
+                    break;
+                }
+            }
+        });
+        thread::spawn(move || receive(stdout, &reader));
+        let mut server = Self {
+            process,
+            stop,
+            input: Some(input),
+            output: Some(output),
+            sequence: 0,
+            deadline,
+            cleanup: deadline + cleanup,
+            pending: None,
+            reaped: false,
+        };
+        let hello = server.call("initialize", json!({
+            "clientInfo":{"name":"th","title":"Team Harness","version":env!("CARGO_PKG_VERSION")},
+            "capabilities":{"experimentalApi":true}
+        }))?;
+        // Queue ownership and interruption semantics are experimental. Qualify
+        // each host build before allowing it to write or resume a conversation.
+        let version = hello["userAgent"]
+            .as_str()
+            .and_then(|s| s.split_whitespace().next());
+        if hello["platformFamily"] != "unix"
+            || hello["platformOs"] != "macos"
+            || !matches!(version, Some("th/0.179.0-alpha.5.1" | "th/0.180.0-alpha.5"))
+        {
+            return Err(protocol());
+        }
+        server.send(json!({"method":"initialized"}))?;
+        Ok(server)
+    }
+
+    fn active(&self) -> Result<()> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(blocked(
+                "AGENT_HOST_PAUSED",
+                "Delivery paused while the daemon is stopping",
+            ));
+        }
+        Ok(())
+    }
+
+    fn send(&self, message: Value) -> Result<()> {
+        self.active()?;
+        self.input
+            .as_ref()
+            .ok_or_else(disconnected)?
+            .try_send(message)
+            .map_err(|_| disconnected())
+    }
+
+    fn read(&self, until: Instant) -> Result<Option<Value>> {
+        loop {
+            self.active()?;
+            let Some(remaining) = until.checked_duration_since(Instant::now()) else {
+                return Ok(None);
+            };
+            match self
+                .output
+                .as_ref()
+                .ok_or_else(disconnected)?
+                .recv_timeout(remaining.min(Duration::from_millis(100)))
+            {
+                Ok(v) => return Ok(Some(v)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(disconnected()),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    fn event(&mut self, message: &Value) -> Result<bool> {
+        let Some(method) = message["method"].as_str() else {
+            return Ok(false);
+        };
+        // Server requests can arrive before the response to resume.
+        if message.get("id").is_some() && self.pending.is_none() {
+            if !matches!(
+                method,
+                "item/commandExecution/requestApproval"
+                    | "item/fileChange/requestApproval"
+                    | "item/permissions/requestApproval"
+                    | "item/tool/requestUserInput"
+                    | "mcpServer/elicitation/request"
+            ) {
+                return Err(protocol());
+            }
+            let args = &message["params"];
+            self.pending = Some((
+                args["threadId"].as_str().unwrap_or_default().into(),
+                args["turnId"].as_str().unwrap_or_default().into(),
+            ));
+        }
+        Ok(true)
+    }
+
+    /// Use notifications as wake-ups only. Match actual turn items before
+    /// recording progress, including when a host withholds an event.
+    pub(super) fn wait_for_turn(&mut self, thread: &str) -> Result<()> {
+        let until = self
+            .deadline
+            .min(Instant::now() + Duration::from_millis(600));
+        while let Some(message) = self.read(until)? {
+            if !self.event(&message)? {
+                return Err(protocol());
+            }
+            if self.pending.is_some()
+                || message["params"]["threadId"] == thread
+                    && matches!(
+                        message["method"].as_str(),
+                        Some("turn/started" | "turn/completed" | "thread/status/changed")
+                    )
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        if Instant::now() >= self.deadline {
+            return Err(timeout());
+        }
+        let until = self.deadline.min(Instant::now() + Duration::from_secs(5));
+        self.sequence += 1;
+        let writer = (method == "thread/resume")
+            .then(|| params["threadId"].as_str())
+            .flatten()
+            .map(|id| format!("thread {id} already has an active writer"));
+        let mut request = json!({"id":self.sequence,"method":method});
+        request["params"] = params;
+        self.send(request)?;
+        loop {
+            let mut message = self.read(until)?.ok_or_else(timeout)?;
+            if self.event(&message)? {
+                continue;
+            }
+            if message["id"] != self.sequence {
+                return Err(protocol());
+            }
+            if message.get("error").is_some() {
+                let error = &message["error"];
+                if error["code"] == -32600
+                    && writer
+                        .as_ref()
+                        .is_some_and(|expected| error["message"] == *expected)
+                {
+                    return Err(blocked(
+                        "AGENT_HOST_ACTIVE_WRITER",
+                        "Wait for the current Codex owner",
+                    ));
+                }
+                return Err(blocked(
+                    "AGENT_HOST_RPC_FAILED",
+                    "Check this conversation in Codex before recovery",
+                ));
+            }
+            return message
+                .get_mut("result")
+                .filter(|value| value.is_object())
+                .map(Value::take)
+                .ok_or_else(protocol);
+        }
+    }
+
+    pub(super) fn close(&mut self) -> bool {
+        if self.reaped {
+            return true;
+        }
+        self.input.take();
+        self.output.take();
+        let until = self.cleanup.min(Instant::now() + Duration::from_secs(2));
+        let grace = until
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(500));
+        self.reaped = matches!(self.process.wait_timeout(grace), Ok(Some(_)));
+        if !self.reaped {
+            if let Some(pid) = rustix::process::Pid::from_raw(self.process.id().cast_signed()) {
+                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            }
+            let _ = self.process.kill();
+            self.reaped = matches!(
+                self.process
+                    .wait_timeout(until.saturating_duration_since(Instant::now())),
+                Ok(Some(_))
+            );
+        }
+        self.reaped
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.close();
+    }
+}

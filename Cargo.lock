@@ -1469,6 +1469,7 @@ dependencies = [
  "sha2",
  "signal-hook",
  "tempfile",
+ "th-mailbox",
  "th-resources",
  "th-secrets",
  "unicode-width",

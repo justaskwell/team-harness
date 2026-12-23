@@ -1,7 +1,9 @@
 //! A template is data. A recurring authorization is local to one registration.
 mod access;
+mod calendar;
+mod dispatch;
 mod engine;
-mod native;
+pub(crate) use dispatch::Dispatcher;
 pub(super) mod renew;
 mod runs;
 pub(crate) mod store;
@@ -107,7 +109,7 @@ fn effective(mut task: Task, s: &Settings) -> Task {
 pub fn retire(id: &str) -> Result<()> {
     let mut failure = None;
     for mut s in store::all(id)? {
-        if s.grant.is_none() && !s.timer_pending {
+        if s.grant.is_none() {
             continue;
         }
         let name = s.name.clone();
@@ -116,9 +118,6 @@ pub fn retire(id: &str) -> Result<()> {
         }
     }
     failure.map_or(Ok(()), Err)
-}
-pub fn readiness() -> Result<()> {
-    native::available()
 }
 fn check_inputs(w: &Workspace, t: &Task) -> Result<Value> {
     if workspace::state(&w.root)
@@ -134,6 +133,99 @@ fn check_inputs(w: &Workspace, t: &Task) -> Result<Value> {
     engine::inspect(&w.root, t)
 }
 
+/// A single bounded observation for the whole query, including paged lists.
+struct Service {
+    summary: Value,
+    loaded: BTreeMap<(String, String), Value>,
+}
+
+impl Service {
+    fn inspect() -> Self {
+        let mut summary = crate::daemon::schedule_snapshot();
+        let tasks = match summary["tasks"].take() {
+            Value::Array(tasks) => tasks,
+            _ => vec![],
+        };
+        let loaded = tasks
+            .into_iter()
+            .filter_map(|task| {
+                Some((
+                    (
+                        task["local_id"].as_str()?.to_owned(),
+                        task["task"].as_str()?.to_owned(),
+                    ),
+                    task,
+                ))
+            })
+            .collect();
+        Self { summary, loaded }
+    }
+    fn task(&self, store: &Store) -> Value {
+        let task = self
+            .loaded
+            .get(&(store.id.to_owned(), store.name.to_owned()))
+            .unwrap_or(&Value::Null);
+        json!({"autostart_enabled":self.summary["autostart_enabled"],
+               "service_state":self.summary["service_state"],"daemon_ready":self.summary["daemon_ready"],
+               "scheduler_ready": self.summary["scheduler_ready"],
+               "loaded_revision":task["loaded_revision"], "next_run_at":task["next_run_at"]})
+    }
+}
+
+/// The durable decision and the daemon's acknowledgement are distinct facts.
+/// A stopped service never invalidates a saved approval.
+fn delivery(data: &mut Value, state: &Settings, observed: &Value) {
+    let ready = observed["scheduler_ready"] == true;
+    let enabled = state.grant.is_some();
+    let loaded = ready && observed["loaded_revision"] == state.revision;
+    let blocked = data["approval"] == "stale"
+        || data["approval"] == "blocked"
+        || data["active_run"]["outcome"] == "unknown";
+    data["saved_revision"] = if state.revision.is_empty() {
+        Value::Null
+    } else {
+        json!(state.revision)
+    };
+    data["daemon_ready"] = json!(observed["daemon_ready"] == true);
+    data["autostart_enabled"] = observed["autostart_enabled"].clone();
+    data["service_state"] = json!(observed["service_state"].as_str().unwrap_or("unknown"));
+    data["loaded_revision"] = if ready {
+        observed["loaded_revision"].clone()
+    } else {
+        Value::Null
+    };
+    data["next_run_at"] = if enabled && loaded && !blocked {
+        observed["next_run_at"].clone()
+    } else {
+        Value::Null
+    };
+    data["dispatch"] = json!(if !enabled {
+        "disabled"
+    } else if blocked {
+        "blocked"
+    } else if loaded {
+        "loaded"
+    } else {
+        "pending"
+    });
+    let issue = if enabled && !ready {
+        let action = if observed["service_state"] == "stopped" {
+            "start"
+        } else {
+            "status"
+        };
+        Some(("DAEMON_NOT_READY", action))
+    } else if ready && !loaded && (enabled || observed["loaded_revision"].is_string()) {
+        Some(("SCHEDULE_NOT_LOADED", "status"))
+    } else {
+        None
+    };
+    if let Some((code, action)) = issue {
+        data["blockers"].as_array_mut().expect("task blockers").push(
+            json!({"code":code,"requires_user":action=="start","next_command":["th","daemon",action]}));
+    }
+}
+
 fn details(
     w: &Workspace,
     store: &Store,
@@ -141,36 +233,13 @@ fn details(
     s: &Settings,
     verbose: bool,
     inspected: &Inspection,
+    service: &Service,
 ) -> Result<Value> {
     let mut blockers = Vec::new();
-    let mut timer = if s.timer_pending {
-        "cleanup_pending"
-    } else {
-        "inactive"
-    }
-    .to_string();
-    let mut approval = "none";
+    let mut approval = if s.grant.is_some() { "stale" } else { "none" };
     let mut can_renew = false;
-    let mut next = None;
-    if let Some(grant) = &s.grant {
-        timer = match native::inspect(store.id, store.name, &s.revision, &grant.cron) {
-            Ok(state) => state,
-            Err(e) => {
-                blockers.push(json!({"code":e.code,"requires_user":false}));
-                "unavailable".into()
-            }
-        };
-        if timer != "installed" && timer != "unavailable" {
-            blockers.push(json!({"code":"SCHEDULE_TIMER_DRIFT","requires_user":false}));
-        }
-        approval = "stale";
-        next = native::next(&grant.cron).ok();
-    }
-    if s.timer_pending {
-        blockers.push(json!({"code":"SCHEDULE_CLEANUP_INCOMPLETE","requires_user":false}));
-    }
     let mut row = json!({"task":store.name,"source":source(store.name),"local_id":store.id,"enabled":s.grant.is_some(),
-        "timer_state":timer,"backend":native::backend(),"next_run_at":next,"catch_up":"coalesce_on_wake"});
+        "backend":"daemon","catch_up":"coalesce_on_wake"});
     if let Some(task) = original {
         if verbose {
             row["overrides"] = json!({"cron":s.cron,"timeout":s.timeout});
@@ -237,6 +306,7 @@ fn details(
         .map_or(Value::Null, |a| a["run_id"].clone());
     row["approval"] = json!(approval);
     row["blockers"] = json!(blockers);
+    delivery(&mut row, s, &service.task(store));
     Ok(row)
 }
 
@@ -254,6 +324,25 @@ fn inspect(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
         let run = m.get_one::<String>("run").map(String::as_str);
         return page(m, store::logs(id, name, run, m.get_flag("failed"))?);
     }
+    // A named query must remain usable when a sibling's private state
+    // cannot be read. A full inventory still requires every local record.
+    if let Some(name) = name {
+        let store = Store { id, name };
+        let settings = store.settings()?;
+        let task = defined(w, name, &settings)?;
+        if task.is_none() && !settings.retains_config() {
+            return Err(unknown());
+        }
+        return details(
+            w,
+            &store,
+            task,
+            &settings,
+            op == "schedule.show",
+            &Inspection::new(),
+            &Service::inspect(),
+        );
+    }
     let filter = m.try_get_one::<String>("source").ok().flatten();
     let (tasks, warnings) = engine::discover(&w.root)?;
     let mut defs: BTreeMap<_, _> = tasks
@@ -264,9 +353,10 @@ fn inspect(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
         defs.entry(s.name).or_insert(s.personal);
     }
     let inspected = Inspection::new();
+    let service = Service::inspect();
     let mut rows = Vec::new();
     for (key, t) in defs {
-        if name.is_some_and(|n| key != n) || filter.is_some_and(|f| f != source(&key)) {
+        if filter.is_some_and(|f| f != source(&key)) {
             continue;
         }
         let store = Store { id, name: &key };
@@ -277,12 +367,8 @@ fn inspect(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
             &store.settings()?,
             op == "schedule.show",
             &inspected,
+            &service,
         )?);
-    }
-    if name.is_some() {
-        return rows
-            .pop()
-            .ok_or_else(|| unknown().data(json!({"warnings":warnings})));
     }
     let mut data = page(m, rows)?;
     data["warnings"] = json!(warnings);
@@ -338,11 +424,11 @@ fn plan(op: &str, request: &Request, w: &Workspace, program: Vec<String>) -> Res
     let name = store.name;
     let mut state = store.settings()?;
     let mut body = json!({"operation":op,"local_id":store.id,"task":name,"source":source(name),
-        "backend":native::backend(),"blockers":[],"workspace":w.root});
+        "backend":"daemon","blockers":[],"workspace":w.root});
     let mut task = None;
     let mut scope = None;
     let mut facts = json!({"state":state,"binding":w.binding,"root":w.root,
-        "backend":native::backend(),"uid":rustix::process::geteuid().as_raw()});
+        "backend":"daemon","uid":rustix::process::geteuid().as_raw()});
     body["user_id"] = facts["uid"].clone();
     if matches!(op, "schedule.disable" | "schedule.remove") {
         if state.revision.is_empty()
@@ -352,7 +438,7 @@ fn plan(op: &str, request: &Request, w: &Workspace, program: Vec<String>) -> Res
             return Err(unknown());
         }
         body["plan"] = json!({"enabled":false,"remove_settings":op=="schedule.remove","active_run":store.runs()?.active,
-            "remove_timer":state.grant.is_some() || state.timer_pending});
+            "revoke_grant":state.grant.is_some()});
     } else {
         let mut chosen = if op == "schedule.add" {
             if !valid_name(name) {
@@ -387,7 +473,7 @@ fn plan(op: &str, request: &Request, w: &Workspace, program: Vec<String>) -> Res
         let input = check_inputs(w, &chosen)?;
         let preview = if request.with_secrets {
             // Noninteractive key-store preflight. Drop all values before the
-            // user prompt, review persistence or timer installation.
+            // user prompt, review persistence or grant storage.
             let (grant, summary) = Snapshot::load(w)?.review();
             scope = Some(grant);
             Some(summary)
@@ -396,13 +482,6 @@ fn plan(op: &str, request: &Request, w: &Workspace, program: Vec<String>) -> Res
         };
         let approved = fingerprint(w, &chosen, &input, scope.as_ref())?;
         if op == "schedule.enable" {
-            native::available()?;
-            facts["timer_state"] = json!(if let Some(g) = &state.grant {
-                native::inspect(store.id, name, &state.revision, &g.cron)?
-            } else {
-                "inactive".to_string()
-            });
-            body["timer_state"] = facts["timer_state"].clone();
             if request.cron.is_some() {
                 state.cron = Some(chosen.cron.clone());
             }
@@ -421,7 +500,7 @@ fn plan(op: &str, request: &Request, w: &Workspace, program: Vec<String>) -> Res
         }
         if op == "schedule.enable" {
             body["plan"]["overrides"] = json!({"cron":state.cron,"timeout":state.timeout});
-            body["next_run_at"] = json!(native::next(&chosen.cron)?);
+            body["next_run_at"] = json!(calendar::next(&chosen.cron)?);
         }
         task = Some(chosen);
     }
@@ -444,32 +523,23 @@ fn enable(
     scope: Option<Scope>,
 ) -> Result<()> {
     let _lease = store.claim()?;
+    if let Some(active) = store.runs()?.active {
+        return Err(runs::pending(active));
+    }
     if let Some(g) = &state.grant
         && g.fingerprint == fp
-        && native::inspect(store.id, store.name, &state.revision, &task.cron)? == "installed"
+        && g.cron == task.cron
     {
         // Identical timing may still pin an explicit personal override.
         return store.save(state);
     }
-    state.grant = None;
-    state.timer_pending = true;
     state.revision = uuid::Uuid::new_v4().to_string();
-    store.save(state)?;
-    native::install(store.id, store.name, &state.revision, &task.cron).map_err(|e| {
-        Error::new(
-            6,
-            "SCHEDULE_CLEANUP_INCOMPLETE",
-            "Task is inactive. Inspect the timer and retry enablement or disable.",
-        )
-        .data(json!({"reason":e.code,"enabled":false,"next_action":"schedule.status"}))
-    })?;
     state.grant = Some(Grant {
         fingerprint: fp.into(),
         activated: stamp(),
         cron: task.cron.clone(),
         secrets: scope,
     });
-    state.timer_pending = false;
     store.save(state)
 }
 pub fn run(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Result<Value> {
@@ -513,10 +583,11 @@ pub fn run(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Result
                 token,
                 "--json"
             ]);
+            drop(guard);
+            body["daemon"] = Service::inspect().task(&request.store(id));
             if m.get_flag("review") {
                 return Ok(body);
             }
-            drop(guard);
             let question = if op == "schedule.run" {
                 "Run now?"
             } else {
@@ -536,11 +607,14 @@ pub fn run(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Result
         };
         return confirm(w, op, &token);
     }
+    change(op, m, w)
+}
 
+fn change(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
     let request = Request::parse(m)?;
-    let store = request.store(id);
+    let store = request.store(&w.binding.local_id);
     let dry = m.get_flag("dry-run");
-    let _guard = if dry { w.read_locked()? } else { w.locked()? };
+    let guard = if dry { w.read_locked()? } else { w.locked()? };
     let program = m
         .try_get_many::<String>("program")
         .ok()
@@ -556,16 +630,35 @@ pub fn run(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Result
         ..
     } = plan(op, &request, w, program)?;
     if dry {
+        drop(guard);
+        body["daemon"] = Service::inspect().task(&store);
         body["mode"] = json!("dry_run");
         return Ok(body);
     }
     if op == "schedule.add" {
         state.personal = task;
         state.revision = uuid::Uuid::new_v4().to_string();
+        let _lease = store.claim()?;
         store.save(&state)?;
-    } else {
-        store.disable(&mut state, op == "schedule.remove")?;
+    } else if let Err(mut error) = store.disable(&mut state, op == "schedule.remove") {
+        // A live command can prevent retirement after future starts were
+        // revoked. Report and notify the actual saved change in that case.
+        if error.code == "SCHEDULE_BUSY"
+            && op == "schedule.remove"
+            && body["plan"]["revoke_grant"] == true
+            && let Ok(saved) = store.settings()
+            && saved.grant.is_none()
+        {
+            drop(guard);
+            error.message.push_str(". Recurring starts were disabled. Inspect the active run before removing the task.");
+            if let Ok(mut effects) = outcome(&store, &saved, op) {
+                effects["removed"] = json!(false);
+                error.data = effects;
+            }
+        }
+        return Err(error);
     }
+    drop(guard);
     outcome(&store, &state, op)
 }
 
@@ -599,7 +692,7 @@ fn execute(
             return Err(changed());
         }
         // Consume before any effect. Both paths persist the run claim or
-        // pending timer state before launch or installation.
+        // recurring grant before launch or notification.
         review::consume(w, op, token)?;
     }
     if op == "schedule.run" {
@@ -620,8 +713,8 @@ fn execute(
         body["plan"]["fingerprint"].as_str().ok_or_else(changed)?,
         scope,
     )?;
+    drop(guard);
     let mut result = outcome(&store, &state, op)?;
-    result["next_run_at"] = body["next_run_at"].clone();
     if let Some(metadata) = body["plan"].get("secrets") {
         result["secrets"] = metadata.clone();
     }
@@ -629,18 +722,22 @@ fn execute(
 }
 
 fn outcome(store: &Store, state: &Settings, op: &str) -> Result<Value> {
-    Ok(
-        json!({"local_id":store.id,"task":store.name,"enabled":state.grant.is_some(),"removed":op=="schedule.remove",
-        "active_run":store.runs()?.active,"revision":state.revision,"operation":op}),
-    )
+    let mut data = json!({"local_id":store.id,"task":store.name,"enabled":state.grant.is_some(),"removed":op=="schedule.remove",
+        "active_run":store.runs()?.active,"revision":state.revision,"operation":op,"blockers":[]});
+    delivery(
+        &mut data,
+        state,
+        &crate::daemon::schedule_state(store.id, store.name, true),
+    );
+    Ok(data)
 }
+pub use calendar::timing;
 pub use engine::launch;
-pub use native::timing;
 pub use runs::worker;
 
 /// Only a package in the selected checkout can provide scheduled tasks.
 pub fn skill_diagnostics(w: Option<&Workspace>, name: &str) -> Value {
-    let mut report = json!({"backend":native::backend(),"tasks":[],"declaration":"no_workspace"});
+    let mut report = json!({"backend":"daemon","tasks":[],"declaration":"no_workspace"});
     let Some(w) = w else { return report };
     report["recipe"] = json!(
         w.root
@@ -661,11 +758,8 @@ pub fn skill_diagnostics(w: Option<&Workspace>, name: &str) -> Value {
         return report;
     }
     report["declaration"] = json!("valid");
-    let available = native::available();
-    report["available"] = json!(available.is_ok());
-    if let Err(e) = available {
-        report["error"] = json!({"code":e.code,"message":e.message});
-    }
+    let service = Service::inspect();
+    report["available"] = json!(service.summary["scheduler_ready"] == true);
     let inspected = Inspection::new();
     let mut rows = Vec::new();
     for task in tasks {
@@ -676,7 +770,7 @@ pub fn skill_diagnostics(w: Option<&Workspace>, name: &str) -> Value {
         };
         let row = store
             .settings()
-            .and_then(|s| details(w, &store, Some(task), &s, false, &inspected));
+            .and_then(|s| details(w, &store, Some(task), &s, false, &inspected, &service));
         match row {
             Ok(mut v) => {
                 v.as_object_mut().unwrap().remove("description");
@@ -692,15 +786,9 @@ pub fn skill_diagnostics(w: Option<&Workspace>, name: &str) -> Value {
 pub fn diagnostics(w: Option<&Workspace>) -> Result<Value> {
     let dir = workspace::home()?.join(".th/schedules");
     let inspected = Inspection::new();
+    let service = Service::inspect();
     let mut findings = Vec::new();
     let rows = workspace::registrations(&workspace::config()?)?;
-    let mut timers = match native::managed_labels() {
-        Ok(timers) => timers,
-        Err(e) => {
-            findings.push(json!({"code":e.code,"backend":native::backend()}));
-            std::collections::BTreeSet::new()
-        }
-    };
     for entry in store::directories(&dir)? {
         let id = entry.file_name().unwrap().to_string_lossy();
         let registered = rows.iter().any(|r| r.local_id == id.as_ref());
@@ -713,8 +801,8 @@ pub fn diagnostics(w: Option<&Workspace>) -> Result<Value> {
             }
         };
         for s in tasks {
-            if s.grant.is_some() || s.timer_pending {
-                timers.remove(&native::label(&id, &s.name));
+            if s.grant.is_none() {
+                continue;
             }
             let store = Store {
                 id: &id,
@@ -722,35 +810,28 @@ pub fn diagnostics(w: Option<&Workspace>) -> Result<Value> {
             };
             let mut report =
                 |code: &str| findings.push(json!({"local_id":id,"task":s.name,"code":code}));
-            if !registered && (s.timer_pending || s.grant.is_some()) {
+            if !registered {
                 report("ORPHANED_SCHEDULE");
-            } else if s.timer_pending {
-                report("SCHEDULE_CLEANUP_INCOMPLETE");
-            } else if let Some(grant) = &s.grant {
-                if let Some(ws) = local {
-                    match defined(ws, &s.name, &s)
-                        .and_then(|t| details(ws, &store, t, &s, false, &inspected))
-                    {
-                        Ok(row) => {
-                            for blocker in row["blockers"].as_array().unwrap() {
-                                report(blocker["code"].as_str().unwrap());
-                            }
-                        }
-                        Err(e) => report(&e.code),
-                    }
-                } else if native::inspect(&id, &s.name, &s.revision, &grant.cron)
-                    .as_deref()
-                    .ok()
-                    != Some("installed")
+            } else if let Some(ws) = local {
+                match defined(ws, &s.name, &s)
+                    .and_then(|t| details(ws, &store, t, &s, false, &inspected, &service))
                 {
-                    report("SCHEDULE_TIMER_DRIFT");
+                    Ok(row) => {
+                        for blocker in row["blockers"].as_array().unwrap() {
+                            report(blocker["code"].as_str().unwrap());
+                        }
+                    }
+                    Err(e) => report(&e.code),
+                }
+            } else {
+                let observed = service.task(&store);
+                if observed["scheduler_ready"] != true {
+                    report("DAEMON_NOT_READY");
+                } else if observed["loaded_revision"] != s.revision {
+                    report("SCHEDULE_NOT_LOADED");
                 }
             }
         }
-    }
-    for label in timers {
-        findings
-            .push(json!({"code":"ORPHANED_SCHEDULE","backend":native::backend(),"label":label}));
     }
     Ok(json!(findings))
 }

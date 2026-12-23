@@ -1,6 +1,6 @@
-//! Private state per checkout. Timer configuration, execution claims and disposable
+//! Private state per checkout. Task approvals, execution claims and disposable
 //! history have different lifetimes. Keep a claim through loss of the run log.
-use super::{Task, access::Scope, native};
+use super::{Task, access::Scope};
 use crate::{Error, Result, workspace};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ fn owned(p: &Path, dir: bool) -> Result<bool> {
     match p.symlink_metadata() {
         Ok(m)
             if m.uid() == rustix::process::geteuid().as_raw()
+                && m.mode() & 0o022 == 0
                 && (if dir {
                     m.is_dir()
                 } else {
@@ -79,6 +80,7 @@ pub struct Grant {
     pub secrets: Option<Scope>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
     pub name: String,
     pub revision: String,
@@ -86,8 +88,29 @@ pub struct Settings {
     pub cron: Option<String>,
     pub timeout: Option<u64>,
     pub grant: Option<Grant>,
-    pub timer_pending: bool,
 }
+impl Settings {
+    fn validate(&self, name: &str) -> Result<()> {
+        if self.name != name
+            || self.revision.is_empty()
+            || self
+                .personal
+                .as_ref()
+                .is_some_and(|t| t.name != name || name.contains('/'))
+        {
+            return Err(unsafe_path());
+        }
+        super::validate_name(name)
+    }
+
+    pub(super) fn retains_config(&self) -> bool {
+        self.personal.is_some()
+            || self.grant.is_some()
+            || self.cron.is_some()
+            || self.timeout.is_some()
+    }
+}
+
 #[derive(Serialize, Deserialize, Default)]
 pub struct Runs {
     pub active: Option<Value>,
@@ -105,18 +128,13 @@ impl Store<'_> {
             .join(format!("{}.{extension}", digest(&self.name)?)))
     }
     pub fn settings(&self) -> Result<Settings> {
-        let settings: Settings = read(&self.path("json", false)?)?.unwrap_or_else(|| Settings {
-            name: self.name.into(),
-            ..Settings::default()
-        });
-        if settings.name != self.name
-            || settings
-                .personal
-                .as_ref()
-                .is_some_and(|t| t.name != self.name || self.name.contains('/'))
-        {
-            return Err(unsafe_path());
-        }
+        let Some(settings) = read::<Settings>(&self.path("json", false)?)? else {
+            return Ok(Settings {
+                name: self.name.into(),
+                ..Settings::default()
+            });
+        };
+        settings.validate(self.name)?;
         Ok(settings)
     }
     pub fn save(&self, task: &Settings) -> Result<()> {
@@ -147,8 +165,12 @@ impl Store<'_> {
     }
     pub fn running(&self, record: &Value) -> Result<bool> {
         let file = self.path("lock", false)?;
-        if owned(&file, false)? && File::open(file)?.try_lock().is_err() {
-            return Ok(true);
+        if owned(&file, false)? {
+            match File::open(file)?.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => return Ok(true),
+                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
         }
         group_live(record)
     }
@@ -179,9 +201,17 @@ impl Store<'_> {
         Ok(())
     }
     pub fn disable(&self, s: &mut Settings, remove: bool) -> Result<()> {
-        let _guard = remove.then(|| self.claim()).transpose()?;
-        if remove
-            && let Some(active) = self.runs()?.active
+        // Revoke under the checkout lock before checking retirement of a live
+        // process. A disabled task retains evidence of any already admitted run.
+        if s.grant.take().is_some() || (!remove && s.revision.is_empty()) {
+            s.revision = uuid::Uuid::new_v4().to_string();
+            self.save(s)?;
+        }
+        if !remove {
+            return Ok(());
+        }
+        let _guard = self.claim()?;
+        if let Some(active) = self.runs()?.active
             && group_live(&active)?
         {
             return Err(Error::new(
@@ -190,35 +220,21 @@ impl Store<'_> {
                 "The previous command group is still active",
             ));
         }
-        let unload = s.grant.take().is_some() || s.timer_pending;
-        s.timer_pending = unload;
         s.revision = uuid::Uuid::new_v4().to_string();
-        if remove {
-            s.personal = None;
-            s.timeout = None;
-            s.cron = None;
-        }
-        // Revoke first. An old OS callback is inert even when unloading fails.
+        s.personal = None;
+        s.timeout = None;
+        s.cron = None;
         self.save(s)?;
-        if remove {
-            // The claim and process-group check exclude live commands.
-            let mut records = self.runs()?;
-            if let Some(mut run) = records.active.take() {
-                run["outcome"] = json!("unknown");
-                records.last = Some(run.clone());
-                if run["trigger"] == "manual" {
-                    records.manual = Some(run.clone());
-                }
-                self.save_runs(&records)?;
-                let _ = self.log(&run);
+        // The claim and process-group check exclude live commands.
+        let mut records = self.runs()?;
+        if let Some(mut run) = records.active.take() {
+            run["outcome"] = json!("unknown");
+            records.last = Some(run.clone());
+            if run["trigger"] == "manual" {
+                records.manual = Some(run.clone());
             }
-        }
-        if unload {
-            (!remove).then(||self.claim()).transpose().and_then(|_held|native::remove(self.id,self.name)).map_err(|e|
-                Error::new(6,"SCHEDULE_CLEANUP_INCOMPLETE","Future starts were revoked. Retry timer removal after the running task finishes.")
-                    .data(json!({"task":self.name,"local_id":self.id,"enabled":false,"reason":e.code,"next_action":"schedule.disable"})))?;
-            s.timer_pending = false;
-            self.save(s)?;
+            self.save_runs(&records)?;
+            let _ = self.log(&run);
         }
         Ok(())
     }
@@ -327,7 +343,9 @@ pub fn logs(id: &str, task: Option<&str>, run: Option<&str>, failed: bool) -> Re
     Ok(rows)
 }
 
-pub fn all(id: &str) -> Result<Vec<Settings>> {
+/// Enumeration for the service isolates a broken record from adjacent
+/// schedules. Commands that require a complete inventory still fail closed.
+pub(super) fn scan(id: &str) -> Result<Vec<Result<Settings>>> {
     let dir = private(&[".th", "schedules", id], false)?;
     let mut result = vec![];
     if !dir.try_exists()? {
@@ -336,23 +354,26 @@ pub fn all(id: &str) -> Result<Vec<Settings>> {
     for item in fs::read_dir(&dir)? {
         let entry = item?;
         let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "json")
-            && let Some(s) = read::<Settings>(&path)?
-        {
-            if (Store { id, name: &s.name }).path("json", false)? != path {
-                return Err(unsafe_path());
-            }
-            if s.personal.is_some()
-                || s.grant.is_some()
-                || s.timer_pending
-                || s.cron.is_some()
-                || s.timeout.is_some()
-            {
-                result.push(s);
-            }
+        if path.extension().is_some_and(|ext| ext == "json") {
+            result.push((|| {
+                let s: Settings = read(&path)?.ok_or_else(unsafe_path)?;
+                let store = Store { id, name: &s.name };
+                s.validate(&s.name)?;
+                if store.path("json", false)? != path {
+                    return Err(unsafe_path());
+                }
+                Ok(s)
+            })());
         }
     }
     Ok(result)
+}
+
+pub fn all(id: &str) -> Result<Vec<Settings>> {
+    scan(id)?
+        .into_iter()
+        .filter(|item| item.as_ref().ok().is_none_or(Settings::retains_config))
+        .collect()
 }
 
 pub fn directories(path: &Path) -> Result<Vec<PathBuf>> {

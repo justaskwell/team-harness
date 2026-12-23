@@ -20,7 +20,7 @@ def render(cli):
         f"Generated from this checkout's `th {data['cli_version']}` build with `scripts/command_reference.py`. Installed releases may differ.",
         "Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.",
         "",
-        "Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget` and `operator` commands. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.",
+        "Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget`, `operator`, `daemon`, `agent` and user-wide readiness checks. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.",
         "",
         "For a paged result, pass the returned cursor to `--cursor` with the same query. Restart the inspection if its input changes.",
         "",

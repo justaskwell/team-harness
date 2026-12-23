@@ -52,6 +52,30 @@ fn pending(id: &str, op: &str) -> Error {
         "next_action":match op{"invite"|"revoke"=>"member.invitations","accept"|"leave"=>"whoami",_=>"member.list"}}))
 }
 
+// The mailbox verifies the caller through the Cell gateway on each request.
+// Idle checks can use the pinned session without a second identity round trip.
+pub(crate) fn mailbox_session(connection: &Value) -> Result<(String, String)> {
+    let target = Target::pinned(connection)?;
+    Ok((target.server, credentials::read(connection)?))
+}
+
+// A member's mailbox registration can outlive their team access. Check the
+// current Workspace directory before selecting or waking a remote endpoint.
+pub(crate) fn mailbox_members(connection: &Value) -> Result<std::collections::HashSet<String>> {
+    let token = credentials::read(connection)?;
+    let api = Api::verify(connection)?;
+    let membership = api.membership(&token)?;
+    let rows = members::directory(&api, &token, false, &membership["version"])?;
+    let ids = rows
+        .iter()
+        .map(|row| field(row, "account_id").map(str::to_owned))
+        .collect::<Result<std::collections::HashSet<_>>>()?;
+    if !ids.contains(field(connection, "account_id")?) {
+        return Err(login_required());
+    }
+    Ok(ids)
+}
+
 // One command may fetch several packs and query an earlier receipt. Verify the
 // destination before the first authenticated request. The service independently
 // checks the current session and role on every request, including after revocation.

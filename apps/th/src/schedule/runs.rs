@@ -1,7 +1,7 @@
 //! Persist the claim before starting the process. A crash never authorizes replay.
 use super::{
-    Scope, Store, Task, Workspace, changed, check_inputs, defined, effective, engine, fingerprint,
-    native, stamp, store::Runs, validate_name,
+    Scope, Store, Task, Workspace, calendar::Calendar, changed, check_inputs, defined, effective,
+    engine, fingerprint, stamp, store::Runs, validate_name,
 };
 use crate::{Error, Result, secrets, workspace};
 use serde_json::{Value, json};
@@ -23,7 +23,7 @@ fn result(record: Value) -> Result<Value> {
     .data(record))
 }
 
-fn pending(run: Value) -> Error {
+pub(super) fn pending(run: Value) -> Error {
     Error::new(
         5,
         "SCHEDULE_OUTCOME_UNKNOWN",
@@ -35,12 +35,12 @@ fn pending(run: Value) -> Error {
 #[derive(Clone, Copy)]
 pub(super) enum Trigger<'a> {
     Manual(Option<&'a str>),
-    Timer(&'a str),
+    Scheduled { due: &'a str, revision: &'a str },
 }
 
 impl Trigger<'_> {
     fn claim(self, claims: &mut Runs) -> Result<bool> {
-        if let Self::Timer(due) = self {
+        if let Self::Scheduled { due, .. } = self {
             if let Some(last) = &claims.occurrence
                 && parse(last)? >= parse(due)?
             {
@@ -52,7 +52,7 @@ impl Trigger<'_> {
     }
 
     fn failure(self, e: &Error) -> &'static str {
-        if matches!(self, Self::Timer(_)) && e.code == "SECRETS_KEYSTORE_LOCKED" {
+        if matches!(self, Self::Scheduled { .. }) && e.code == "SECRETS_KEYSTORE_LOCKED" {
             "skipped"
         } else if e.exit == 1 {
             "failed"
@@ -102,9 +102,9 @@ pub(super) fn start(
     trigger: Trigger<'_>,
     scope: Option<&Scope>,
 ) -> Result<Value> {
-    let (occurrence, token) = match trigger {
-        Trigger::Manual(token) => (None, token),
-        Trigger::Timer(due) => (Some(due), None),
+    let (occurrence, token, revision) = match trigger {
+        Trigger::Manual(token) => (None, token, store.settings()?.revision),
+        Trigger::Scheduled { due, revision } => (Some(due), None, revision.into()),
     };
     let mut claims = store.runs()?;
     if let Some(active) = claims.active {
@@ -115,13 +115,27 @@ pub(super) fn start(
     }
     let run_id = uuid::Uuid::new_v4().to_string();
     let mut record = json!({"local_id":store.id,"task":task.name,"run_id":run_id,
-        "started_at":stamp(),"scheduled_at":occurrence,"trigger":if occurrence.is_some(){"timer"}else{"manual"},
-        "outcome":"running","revision":store.settings()?.revision,"digest":inputs["digest"],"confirmation":token});
+        "started_at":stamp(),"scheduled_at":occurrence,"trigger":if occurrence.is_some(){"scheduled"}else{"manual"},
+        "outcome":"running","revision":revision,"digest":inputs["digest"],"confirmation":token});
     // Claim even an occurrence whose key store is locked. A repeated wake
     // for this same minute must not cause a late delivery after unlock.
     // Finish the potentially slow package copy before loading any plaintext.
     let prepared = engine::stage(&w.root, task, inputs).and_then(|stage| {
         let table = scope.map(|s| prepare(w, s, &mut record)).transpose()?;
+        if occurrence.is_some() {
+            // Team identity can change independently of the checkout lock.
+            // Recheck it and the saved grant after staging and key access.
+            let current = store.settings()?;
+            let grant = current.grant.as_ref().ok_or_else(changed)?;
+            let bound = workspace::by_id(store.id)?;
+            if current.revision != revision
+                || bound.root != w.root
+                || bound.binding != w.binding
+                || grant.fingerprint != fingerprint(&bound, task, inputs, scope)?
+            {
+                return Err(changed());
+            }
+        }
         Ok((stage, table))
     });
     claims.active = Some(record.clone());
@@ -184,9 +198,9 @@ fn parse(value: &str) -> Result<chrono::DateTime<chrono::FixedOffset>> {
     chrono::DateTime::parse_from_rfc3339(value).map_err(|_| changed())
 }
 
-fn trigger(store: &Store, revision: &str) -> Result<Value> {
+fn trigger(store: &Store, revision: &str, due: &str) -> Result<Value> {
     let w = workspace::by_id(store.id)?;
-    // User timers can wake unrelated tasks at the same minute. Give another
+    // Unrelated tasks can become due at the same minute. Give another
     // task time to verify and spawn, never wait on its execution lease.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let guard = loop {
@@ -199,7 +213,7 @@ fn trigger(store: &Store, revision: &str) -> Result<Value> {
     };
     let settings = store.settings()?;
     let grant = settings.grant.as_ref().ok_or_else(changed)?;
-    if settings.revision != revision || settings.timer_pending {
+    if settings.revision != revision {
         return Err(changed());
     }
     let task = effective(
@@ -210,12 +224,14 @@ fn trigger(store: &Store, revision: &str) -> Result<Value> {
     if fingerprint(&w, &task, &input, grant.secrets.as_ref())? != grant.fingerprint {
         return Err(changed());
     }
-    let due = native::occurrence(&grant.cron)?;
-    if native::inspect(store.id, store.name, revision, &grant.cron)? != "installed" {
+    let scheduled = parse(due)?;
+    let local = scheduled.with_timezone(&chrono::Local);
+    if task.cron != grant.cron
+        || scheduled > chrono::Utc::now()
+        || scheduled <= parse(&grant.activated)?
+        || Calendar::parse(&grant.cron)?.closest(&local, false)? != local
+    {
         return Err(changed());
-    }
-    if parse(&due)? < parse(&grant.activated)? {
-        return Ok(json!({"outcome":"skipped","reason":"before_enablement"}));
     }
     let _lease = store.claim()?;
     start(
@@ -224,31 +240,31 @@ fn trigger(store: &Store, revision: &str) -> Result<Value> {
         &task,
         &input,
         guard,
-        Trigger::Timer(&due),
+        Trigger::Scheduled { due, revision },
         grant.secrets.as_ref(),
     )
 }
 
-pub fn worker(id: &str, name: &str, revision: &str) -> Result<()> {
+pub fn worker(id: &str, name: &str, revision: &str, due: &str) -> Result<()> {
+    crate::daemon::worker_parent()?;
     validate_name(name)?;
     let store = Store { id, name };
+    parse(due)?;
     let s = store.settings()?;
-    let grant = s.grant.as_ref().ok_or_else(changed)?;
-    if s.revision != revision || s.timer_pending {
+    if s.revision != revision || s.grant.is_none() {
+        note(
+            &store,
+            revision,
+            due,
+            "skipped",
+            &json!("SCHEDULE_STALE_REVISION"),
+        );
         return Err(changed());
     }
-    // Activation can exec this worker. Do it before taking any locks or claiming the occurrence.
-    let check = crate::update::scheduled(|| {
-        native::legacy_pin(id, name, revision, &grant.cron).unwrap_or(false)
-    });
-    let result = trigger(&store, revision);
-    // A oneshot service may lose its remaining processes as soon as the worker exits.
-    if let Some(check) = check {
-        let _ = check.join();
-    }
+    let result = trigger(&store, revision, due);
     match result {
         Ok(v) if v["outcome"] == "skipped" && v.get("run_id").is_none() => {
-            note(&store, "skipped", &v["reason"]);
+            note(&store, revision, due, "skipped", &v["reason"]);
             Ok(())
         }
         Ok(_) => Ok(()),
@@ -256,6 +272,8 @@ pub fn worker(id: &str, name: &str, revision: &str) -> Result<()> {
             if e.data.get("run_id").is_none() {
                 note(
                     &store,
+                    revision,
+                    due,
                     if matches!(
                         e.code.as_str(),
                         "BUSY" | "SCHEDULE_BUSY" | "WORKSPACE_UNAVAILABLE"
@@ -271,10 +289,11 @@ pub fn worker(id: &str, name: &str, revision: &str) -> Result<()> {
         }
     }
 }
-fn note(store: &Store, outcome: &str, reason: &Value) {
+pub(super) fn note(store: &Store, revision: &str, due: &str, outcome: &str, reason: &Value) {
     let _ = store.log(
         &json!({"local_id":store.id,"task":store.name,"run_id":uuid::Uuid::new_v4().to_string(),
-        "trigger":"timer","outcome":outcome,"reason":reason,"finished_at":stamp()}),
+        "trigger":"scheduled","scheduled_at":due, "revision":revision, "started_at": null,
+        "outcome":outcome,"reason":reason,"finished_at":stamp()}),
     );
 }
 
@@ -283,9 +302,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn locked_timer_claim_prevents_replay_after_unlock() {
+    fn locked_scheduled_claim_prevents_replay_after_unlock() {
         let mut claims = Runs::default();
-        let wake = Trigger::Timer("2026-01-01T09:00:00Z");
+        let wake = Trigger::Scheduled {
+            due: "2026-01-01T09:00:00Z",
+            revision: "r1",
+        };
         assert!(wake.claim(&mut claims).unwrap());
         let error = Error::new(3, "SECRETS_KEYSTORE_LOCKED", "locked");
         assert_eq!(wake.failure(&error), "skipped");
@@ -293,7 +315,10 @@ mod tests {
         assert_eq!(wake.failure(&changed()), "blocked");
         let mut saved: Runs = serde_json::from_value(json!(claims)).unwrap();
         assert!(!wake.claim(&mut saved).unwrap());
-        let next = Trigger::Timer("2026-01-02T09:00:00Z");
+        let next = Trigger::Scheduled {
+            due: "2026-01-02T09:00:00Z",
+            revision: "r1",
+        };
         assert!(next.claim(&mut saved).unwrap());
         assert!(!next.claim(&mut saved).unwrap());
     }

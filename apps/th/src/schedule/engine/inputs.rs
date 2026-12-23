@@ -1,5 +1,5 @@
 //! Read a package through directory handles and fingerprint its exact execution inputs.
-use super::{SKILLS, Task, native, read_recipe};
+use super::{SKILLS, Task, read_recipe};
 use crate::{Error, Result};
 use rustix::fs::{self as at, Access, Dir, Mode, OFlags};
 use serde_json::{Value, json};
@@ -64,6 +64,26 @@ fn unavailable() -> Error {
         "SCHEDULE_PROGRAM_UNAVAILABLE",
         "Install the command or select an executable available to the scheduler",
     )
+}
+
+fn text(path: &Path) -> Result<&str> {
+    path.to_str()
+        .filter(|s| !s.chars().any(char::is_control))
+        .ok_or_else(|| Error::input("INVALID_PATH", "Use printable UTF-8 scheduler paths"))
+}
+
+fn execution_path() -> Result<String> {
+    let home = crate::workspace::home()?;
+    let home = text(&home)?;
+    if home.contains(':') {
+        return Err(Error::input(
+            "INVALID_PATH",
+            "HOME contains a PATH separator",
+        ));
+    }
+    Ok(format!(
+        "{home}/.th/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    ))
 }
 
 fn external(root: &Path, program: &str, path: &str) -> Result<PathBuf> {
@@ -248,7 +268,7 @@ pub(super) fn plan(root: &Path, task: &Task, stage: Option<&Path>) -> Result<Val
             ));
         }
     }
-    let path = native::execution_path()?;
+    let path = execution_path()?;
     let program = &task.run[0];
     let local = program.contains('/') && !Path::new(program).is_absolute();
     let resolved = if local {

@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+mod agents;
 mod schedule;
 mod secrets;
 mod terminal;
@@ -22,6 +23,7 @@ mod terminal;
 #[derive(Default)]
 struct State {
     tables: crate::tests::secrets::Memory,
+    mailbox: agents::Mailbox,
     drop_secret_receipt: AtomicBool,
     hold_delivery: AtomicBool,
     waiting: AtomicBool,
@@ -91,7 +93,20 @@ fn identity(headers: &Headers, state: &State) -> Option<(&'static str, &'static 
     }
 }
 
-fn respond(repo: &Fixture, mut conn: TcpStream, state: &State) {
+fn authenticate(headers: &mut Headers, state: &State) {
+    if let Some((user, role)) = identity(headers, state)
+        && headers.get("x-cell-workspace") == Some("team")
+    {
+        for (k, v) in member(role).iter_utf8() {
+            if !role.is_empty() || !k.starts_with("x-cell-workspace-") {
+                headers.set(k, v.as_bytes().to_vec());
+            }
+        }
+        headers.set("x-cell-user-id", user.as_bytes().to_vec());
+    }
+}
+
+fn respond(repo: &Fixture, conn: TcpStream, state: &State) {
     conn.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
     conn.set_write_timeout(Some(Duration::from_secs(4)))
         .unwrap();
@@ -118,21 +133,19 @@ fn respond(repo: &Fixture, mut conn: TcpStream, state: &State) {
     reader.read_exact(&mut body).unwrap();
     let account = identity(&headers, state);
     let response = if let Some(resource) = path.strip_prefix("/applications/demo/auth/") {
-        mock_auth(resource, account, state.renamed.load(Ordering::Acquire))
+        mock_auth(resource, account, state, &body)
     } else {
-        if let Some((user, role)) = account
-            && headers.get("x-cell-workspace") == Some("team")
-        {
-            for (k, v) in member(role).iter_utf8() {
-                if !role.is_empty() || !k.starts_with("x-cell-workspace-") {
-                    headers.set(k, v.as_bytes().to_vec());
-                }
-            }
-            headers.set("x-cell-user-id", user.as_bytes().to_vec());
-        }
+        authenticate(&mut headers, state);
         let route_path = path.strip_prefix("/service").unwrap();
         let request = Request::new(method.clone(), route_path, None, None, headers, body);
-        block_on(route_with_store(request, setting, repo, &state.tables)).unwrap_or_else(error)
+        if route_path == "/v1/mailbox" {
+            let Some(response) = state.mailbox.serve(request) else {
+                return;
+            };
+            response
+        } else {
+            block_on(route_with_store(request, setting, repo, &state.tables)).unwrap_or_else(error)
+        }
     };
     eprintln!("{} {}", path, response.status());
     if path == "/service/v1/secrets" && state.hold_delivery.load(Ordering::Acquire) {
@@ -168,8 +181,19 @@ fn respond(repo: &Fixture, mut conn: TcpStream, state: &State) {
         }
         return;
     }
-    let media = response.headers().get("content-type").unwrap();
-    write!(conn,"HTTP/1.1 {} Result\r\nContent-Type: {media}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+    transmit(conn, &response, state);
+}
+
+fn transmit(mut conn: TcpStream, response: &Response, state: &State) {
+    let media = response
+        .headers()
+        .get("content-type")
+        .unwrap_or("application/json");
+    let retry = response
+        .headers()
+        .get("retry-after")
+        .map_or_else(String::new, |s| format!("Retry-After: {s}\r\n"));
+    write!(conn,"HTTP/1.1 {} Result\r\n{retry}Content-Type: {media}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         response.status(),response.body().len()).unwrap();
     if response.body().windows(4).any(|part| part == b"PACK")
         && state.cut_pack.swap(false, Ordering::AcqRel)
@@ -181,7 +205,13 @@ fn respond(repo: &Fixture, mut conn: TcpStream, state: &State) {
     }
 }
 
-fn mock_auth(resource: &str, account: Option<(&str, &str)>, renamed: bool) -> Response {
+fn mock_auth(
+    resource: &str,
+    account: Option<(&str, &str)>,
+    state: &State,
+    body: &[u8],
+) -> Response {
+    let renamed = state.renamed.load(Ordering::Acquire);
     let data = match (resource, account) {
         ("applications", _) => {
             json!({"binding_id":"binding","items":[{"entry":"web","provider":"google","id":"app"}]})
@@ -195,7 +225,23 @@ fn mock_auth(resource: &str, account: Option<(&str, &str)>, renamed: bool) -> Re
             json!({"account":{"id":who,"display_name":name},"session":{"application_id":"app","account_id":who}})
         }
         ("workspace", Some((_, role))) if !role.is_empty() => {
-            json!({"status":"active","role":role,"workspace_id":"team","version":1})
+            let query: Value = serde_json::from_slice(body).unwrap();
+            if query["action"] == "members" {
+                let mut rows =
+                    vec![json!({"account_id":"chen","role":"owner","workspace_id":"team"})];
+                if !state.removed.load(Ordering::Acquire) {
+                    rows.push(json!({"account_id":"alex","role":"editor","workspace_id":"team"}));
+                }
+                if !state.revoked.load(Ordering::Acquire) {
+                    rows.push(json!({"account_id":"blair","role":"viewer","workspace_id":"team"}));
+                }
+                for row in &mut rows {
+                    row["joined_at"] = json!("2026-01-01T00:00:00Z");
+                }
+                json!({"page_index":0,"page_size":100,"total_pages":1,"total_items":rows.len(),"items":rows})
+            } else {
+                json!({"status":"active","role":role,"workspace_id":"team","version":1})
+            }
         }
         _ => return error(DENIED),
     };
@@ -251,6 +297,7 @@ impl Profile {
             .env("HOME", self.home.path())
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("TH_AUTO_UPDATE", "0")
+            .env("TH_TEST_MANAGER", "/usr/bin/false")
             .env("TH_TEST_CELL_API", &self.origin)
             .env("TH_TEST_SESSION", format!("binding.{}", self.user))
             .env("NO_PROXY", "127.0.0.1")
@@ -607,7 +654,7 @@ fn cli_to_service() {
         assert_eq!(task["task"], "task/check");
         assert_eq!(task["approval"], "none");
         assert_eq!(task["enabled"], false);
-        assert_eq!(task["timer_state"], "inactive");
+        assert_eq!(task["dispatch"], "disabled");
         assert_eq!(task["blockers"], json!([]));
         assert!(!who.home.path().join(".th/schedules").exists());
         assert!(!who.root.join(".git/task-ran").exists());

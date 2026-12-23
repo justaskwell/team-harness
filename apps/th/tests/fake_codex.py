@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Disposable Codex stdio host for the CLI tests. Never launches tools or a model."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import tempfile
+import uuid
+
+
+ROOT = Path(os.environ["TH_TEST_CODEX_DIR"])
+VERSION = os.environ.get("TH_TEST_CODEX_VERSION", "0.180.0-alpha.5")
+
+
+def emit(value):
+    print(json.dumps(value), flush=True)
+
+
+def failure(message):
+    return {"error": {"code": -32600, "message": message}}
+
+
+def result(value):
+    return {"result": value}
+
+
+def read_profile(thread):
+    p = ROOT / (thread + ".json")
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
+def save_profile(thread, profile):
+    with tempfile.NamedTemporaryFile("w", dir=ROOT, delete=False) as f:
+        json.dump(profile, f)
+    os.replace(f.name, ROOT / (thread + ".json"))
+
+
+def listing(rows, params, profile):
+    start = int(params.get("cursor") or 0)
+    stop = start + min(params.get("limit", 100), profile.get("page_size", 100))
+    return result({"data": rows[start:stop], "nextCursor": str(stop) if stop < len(rows) else None})
+
+
+def turn_for(item, status):
+    return {"id": str(uuid.uuid4()), "status": status,
+            "completedAt": 1 if status in ("interrupted", "completed") else None,
+            "itemsView": "full", "items": [{"type": "userMessage",
+                     "clientId": item["clientUserMessageId"], "content": item["input"]}]}
+
+
+class Host:
+    def __init__(self):
+        self.thread = None
+        self.owned = None
+        self.dormant = 0
+        self.pending = None
+
+    def process(self, method, params):
+        if method == "initialize":
+            self.experimental = params["capabilities"].get("experimentalApi")
+            return result({"userAgent": "th/" + VERSION + " (fixture)", "platformFamily": "unix",
+                           "platformOs": "macos", "codexHome": str(ROOT)})
+        if method == "account/read":
+            user = read_profile(self.thread).get("account", "test-user") if self.thread else "test-user"
+            return result({"account": {"type": "chatgpt"} if user else None, "userId": user,
+                           "requiresOpenaiAuth": True, "workspaceRouting": {"chatgptAccountId": "test"}})
+
+        tid = (params.get("includedThreadIds") or [params.get("threadId")])[0]
+        if not tid or Path(tid).name != tid or self.thread not in (None, tid):
+            return failure("unexpected thread")
+        self.thread = tid
+        p = read_profile(tid)
+        mode = p.get("mode", "cold")
+        with (ROOT / (tid + ".events.jsonl")).open("a") as log:
+            print(json.dumps({"method": method, "params": params, "pid": os.getpid()}), file=log)
+        if method == "thread/list":
+            assert params.get("includedThreadIds") == [tid] and params["currentAccountOnly"]
+            visible = p and (params["archived"] == (mode == "archived") or mode == "conflict")
+            return listing([{"id": tid}] if visible else [], params, p)
+        if not p:
+            return failure("thread not loaded")
+        queue = p.setdefault("queue", [])
+        turns = p.setdefault("turns", [])
+        if mode == "stop" and not turns:
+            turns.append({"id": "prior", "itemsView": "full", "items": [], "status": "interrupted", "completedAt": 1})
+        if mode == "busy" and not turns:
+            turns.append({"id": "prior", "itemsView": "full", "items": [], "status": "interrupted", "completedAt": None})
+        if mode == "backlog" and not queue:
+            queue.append(unrelated())
+        if self.owned == tid and mode == "lag" and method == "thread/read":
+            self.dormant += 1
+            if self.dormant >= 3 and self.pending is not None:
+                turns.append(turn_for(self.pending, "completed"))
+                self.pending = None
+                save_profile(tid, p)
+        status = {"type": "idle" if self.owned == tid else "notLoaded"}
+        if turns and turns[-1]["status"] == "inProgress":
+            status = {"type": "active", "activeFlags": ["waitingOnApproval"] if mode == "approval" else []}
+        info = {"id": tid, "cwd": p["cwd"], "status": status, "historyMode": "legacy",
+                "turns": turns if params.get("includeTurns") else []}
+        if method == "thread/read":
+            return result({"thread": info})
+        if method == "thread/turns/list":
+            return listing(list(reversed(turns)), params, p)
+        if method.startswith("thread/queue/") and not self.experimental:
+            return failure("experimentalApi required")
+        if method == "thread/queue/list":
+            return listing(queue, params, p)
+        if method == "thread/queue/add":
+            item = {"clientUserMessageId": params["clientUserMessageId"],
+                    "id": str(uuid.uuid4()), "input": params["input"]}
+            queue.append(item)
+            if mode == "interleave":
+                queue.append(unrelated())
+            if mode == "crash":
+                # Inject a lost worker only for the verified parent of this fixture.
+                path = ROOT / ".th/agents/requests" / (p["request"] + ".json")
+                claim = json.loads(path.read_text())["question"]
+                pid = os.getppid()
+                assert pid > 1 and claim["owner"] == pid and claim["id"] == item["clientUserMessageId"]
+                p["mode"] = "writer"
+                save_profile(tid, p)
+                os.kill(pid, signal.SIGKILL)
+                sys.exit(1)
+            save_profile(tid, p)
+            if mode == "lost":
+                sys.exit(1)
+            return result({"queuedSubmission": item})
+        if method == "thread/resume":
+            assert params == {"threadId": tid}, "must not override thread permissions"
+            if mode in ("writer", "unknown"):
+                name = tid if mode == "writer" else "other"
+                return failure("thread " + name + " already has an active writer")
+            self.owned = tid
+            while queue:
+                item = queue.pop(0)
+                if mode == "lag":
+                    self.pending = item
+                    break
+                running = mode in ("approval", "running")
+                turn = turn_for(item, "inProgress" if running else "completed")
+                if mode == "interrupted":
+                    turn.update(status="interrupted", completedAt=1)
+                if mode == "reuse":
+                    turn["id"] = turns[-1]["id"]
+                turns.append(turn)
+                emit({"method": "turn/started", "params": {"threadId": tid, "turn": turn}})
+                if running:
+                    if mode == "approval":
+                        emit({"method": "item/commandExecution/requestApproval", "id": "approve",
+                              "params": {"threadId": tid, "turnId": turn["id"], "itemId": "i"}})
+                    break
+                emit({"method": "turn/completed", "params": {"threadId": tid, "turn": turn}})
+            save_profile(tid, p)
+            return result({"thread": dict(info, turns=turns), "cwd": p["cwd"],
+                           "sandbox": {"type": "readOnly"}, "approvalPolicy": "on-request"})
+        if method == "turn/interrupt":
+            assert self.owned == tid and turns[-1]["id"] == params["turnId"]
+            turns[-1].update(status="interrupted", completedAt=1)
+            save_profile(tid, p)
+            return result({})
+        return failure("unexpected method")
+
+
+def unrelated():
+    return {"id": "unrelated", "clientUserMessageId": "other",
+            "input": [{"type": "text", "text": "draft", "text_elements": []}]}
+
+
+if sys.argv[1:] == ["--version"]:
+    print("codex-cli " + VERSION)
+    sys.exit(0)
+assert sys.argv[1:] == ["app-server", "--stdio"]
+host = Host()
+for line in sys.stdin:
+    request = json.loads(line)
+    if request.get("method") == "initialized":
+        continue
+    with (ROOT / ".fixture.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        response = host.process(request["method"], request.get("params") or {})
+    emit(dict(response, id=request["id"]))

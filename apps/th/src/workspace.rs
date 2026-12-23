@@ -51,7 +51,10 @@ fn lock_file(f: File) -> Result<File> {
     exclusive(f)
 }
 fn exclusive(f: File) -> Result<File> {
-    f.try_lock().map_err(|_| {
+    f.try_lock().map_err(|error| {
+        if let std::fs::TryLockError::Error(io) = error {
+            return io.into();
+        }
         Error::new(
             4,
             "BUSY",
@@ -369,7 +372,7 @@ pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
     // Never wait for a prompt or a remote service under the registry lock.
     // Acquire it before writing a new binding so a busy registry cannot leave
     // a replacement workspace paired with an old local ID.
-    let (_guard, b) = modify_config(|c| {
+    let (root_guard, b) = modify_config(|c| {
         if resolve(m)? != root {
             return Err(conflict());
         }
@@ -423,7 +426,7 @@ pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
         root: root.clone(),
         binding: b.clone(),
     };
-    let _lock = w.locked()?;
+    let operation = w.locked()?;
     let mut result = json!({"path":root,"local_id":b.local_id,"mode":b.mode,"created":fresh});
     if b.mode == "team" {
         let t = w.team()?;
@@ -432,6 +435,11 @@ pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
             result["secrets"] = report;
         }
         result["team"] = team;
+    }
+    if replace.is_some() {
+        drop(operation);
+        drop(root_guard);
+        let _ = crate::daemon::query("reload");
     }
     Ok(result)
 }

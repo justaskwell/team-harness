@@ -1,4 +1,5 @@
 mod contracts;
+mod resident;
 use crate::{Error, Result};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::{Value, json};
@@ -230,17 +231,17 @@ fn schedule() -> Command {
             direct(command("add","Save a disabled personal command").arg(arg("task", "Personal task name (unqualified)")).arg(cron().required(true)).arg(timeout())
                 .arg(arg("program","After -- pass a program and literal arguments, including any child options").num_args(1..).last(true))),
             reviewed(command("enable","Enable a recurring task or update its timing").arg(cron().conflicts_with("confirm")).arg(timeout().conflicts_with("confirm"))),
-            direct(command("disable","Revoke future starts and remove this timer").arg(name())),
+            direct(command("disable","Revoke future starts of this task").arg(name())),
             direct(command("remove","Retire local settings while keeping Skill files").arg(name())),
             reviewed(command("run","Run once without changing the schedule")),
-            paged(command("status","Compare actual timers with approved tasks and inspect results").arg(name().required(false))),
+            paged(command("status","Compare saved and loaded revisions, daemon readiness and run results").arg(name().required(false))),
             paged(command("logs","Inspect recent run summaries, newest first")
                 .arg(arg("task", "Personal name or skill/task. Required unless --failed is set")
                     .required(false).required_unless_present("failed"))
                 .arg(opt("run","Filter by one run ID"))
                 .arg(flag("failed", "Only failed or timed-out runs. Omit the task to search this workspace"))),
         ])
-        .after_help("Example: th schedule add health --cron '0 9 * * *' -- th doctor --json\nAdding a task leaves it disabled. Check th schedule status for timing, last results and any steps needed to resume.")
+        .after_help("Example: th schedule add health --cron '0 9 * * *' -- th doctor --json\nAdding a task leaves it disabled. Enablement saves approval. Start dispatch separately with th daemon start or th daemon enable. Check th schedule status for timing, last results and any steps needed to resume.")
 }
 fn publish() -> Command {
     let confirmation =
@@ -355,7 +356,7 @@ pub fn cli() -> Command {
         "New or existing root. A stale registration requires separate confirmation",
     ));
     let init = init.before_help("Personal workspace: th init ~/my-harness\nTeam workspace:     th init ~/atlas --team atlas (use the name from th login)")
-        .after_help("Use th workspace fill --dry-run to check for missing template files in an existing workspace.\nOn STALE_REGISTRATION check the path, team and mode. Resume a moved checkout in place. For an authorized fresh start, use the returned forget_args including --stale, then retry_args. Forget retires timers and removes the registration.");
+        .after_help("Use th workspace fill --dry-run to check for missing template files in an existing workspace.\nOn STALE_REGISTRATION check the path, team and mode. Resume a moved checkout in place. For an authorized fresh start, use the returned forget_args including --stale, then retry_args. Forget retires schedules and removes the registration.");
     let diff = paged(command("diff", "Compare local layers or incoming changes"))
         .arg(flag(
             "incoming",
@@ -382,6 +383,8 @@ pub fn cli() -> Command {
         secret(),
         run(),
         schedule(),
+        resident::daemon(),
+        resident::agent(),
         command(
             "cleanup",
             "Reclaim expired local data, keeping workspaces and pending operations",
@@ -434,6 +437,19 @@ pub fn authority(op: &str) -> &'static str {
 }
 fn effect(op: &str) -> &'static str {
     match op {
+        "daemon.enable" => "start now and at login for this OS user",
+        "daemon.disable" => "stop the user service and turn off automatic startup",
+        "daemon.start" | "daemon.restart" => {
+            "start or restart the user service with the current startup policy"
+        }
+        "daemon.stop" => "stop scheduled dispatch and agent delivery for this session",
+        "agent.register" => "authorize discovery and automatic turns locally or for one team",
+        "agent.unregister" => "withdraw local or team participation",
+        "agent.ask" | "agent.tell" | "agent.reply" => {
+            "save an exchange and notify the daemon for delivery"
+        }
+        "agent.cancel" => "withdraw the exchange and retain evidence",
+        "agent.recover" => "reconcile the original exchange through the daemon",
         "operator.seed" => "write the workspace template locally",
         "workspace.fill" => "add missing template files locally",
         "operator.bootstrap" => "verify or create a Workspace and print deployment instructions",
@@ -443,9 +459,9 @@ fn effect(op: &str) -> &'static str {
         "secret.delete" => "remove a variable for the whole team",
         "run" => "execute a program with the team table filling gaps in the current environment",
         "schedule.add" => "save a disabled local task",
-        "schedule.enable" => "authorize a recurring command and install a user timer",
-        "schedule.disable" => "revoke recurring approval and disable the timer",
-        "schedule.remove" => "retire the local task and timer, keeping shared files",
+        "schedule.enable" => "save recurring authorization for the user service",
+        "schedule.disable" => "revoke recurring approval",
+        "schedule.remove" => "retire the local task and grant, keeping shared files",
         "schedule.run" => "execute the approved command once as this user",
         "publish" => "publish selected file versions as one team commit",
         "sync" => "download or adopt a team version",
@@ -515,10 +531,12 @@ pub fn argument_conflict(error: &clap::Error) -> Error {
         .data(json!({"conflicts":flags}))
 }
 pub fn allows_workspace(id: &str) -> bool {
-    !matches!(
-        id,
-        "init" | "workspace.forget" | "operator.seed" | "operator.bootstrap"
-    )
+    !id.starts_with("agent.")
+        && !id.starts_with("daemon.")
+        && !matches!(
+            id,
+            "init" | "workspace.forget" | "operator.seed" | "operator.bootstrap"
+        )
 }
 
 fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
@@ -579,6 +597,19 @@ fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
             _ => {}
         }
     }
+    if id.starts_with("agent.") || id.starts_with("daemon.") {
+        v["workspace_required"] = json!(false);
+        v["scope"] = json!("os_user");
+        if id.starts_with("agent.") {
+            v["team_scope"] = json!(
+                "explicit --team on registration, discovery or send. Other operations retain the original route"
+            );
+            v["max_text_bytes"] = json!(th_mailbox::MAX_TEXT);
+            if id == "agent.recover" {
+                v["terminal_only"] = json!(["retry-stopped"]);
+            }
+        }
+    }
     if id.starts_with("schedule.") {
         v["workspace_required"] = json!(true);
         if matches!(id, "schedule.run" | "schedule.enable") {
@@ -605,6 +636,8 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     let reviewed = c.get_arguments().any(|arg| arg.get_id() == "review");
     let mut v = json!({"action_kind":if reviewed {"reviewed"}else{"direct"},"id":id,"group":if id.starts_with("operator.") {"operator"} else {"member"},"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
     "interaction":match id {
+    "agent.status"|"agent.cancel"|"agent.recover"|"agent.unregister"=>"verified participant or one attended owner decision",
+    "agent.register"|"agent.ask"|"agent.tell"|"agent.reply"|"agent.inbox"=>"verified Codex conversation",
     "login"=>"browser authorization may be required",
     "skill.install"=>"optional terminal selection, explicit names or --all for automation",
     "init"=>"may prompt to replace a stale registration in a terminal",
@@ -626,6 +659,10 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 "Check the current team and revision with th sync and th secret list before retrying a write.",
             "run" | "secret.get" | "secret.list" =>
                 "Check the registered team and th sync. If a program already started, verify its effects before retrying.",
+            id if id.starts_with("daemon.") =>
+                "Check th daemon status before changing startup policy.",
+            id if id.starts_with("agent.") =>
+                "Inspect the original exchange with th agent status ID. Reconcile uncertain effects before any retry.",
             id if id.starts_with("schedule.") =>
                 "Inspect schedule status and logs before retrying. Check changed inputs before authorizing the task again.",
             "skill.install" =>
@@ -663,7 +700,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             id if id.starts_with("schedule.") && effect(id) != "inspect" =>
                 "review_id and plan for reviewed actions, applied task state, or run_id, outcome and child exit_code",
             "schedule.show" =>
-                "launch inputs, approval, timer_state, next_run_at, last_run and blockers",
+                "launch inputs, approval, dispatch, daemon_ready, next_run_at, last_run and blockers",
             "schedule.logs" =>
                 "items with task, run_id, outcome and available report fields, total_items and next_cursor. --failed includes failed and timeout only.",
             "skill.install" | "skill.uninstall" =>

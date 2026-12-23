@@ -1,4 +1,4 @@
-//! A single calendar model for previews, occurrence identity and both OS formats.
+//! A single calendar model for previews, occurrence identity and daemon dispatch.
 use crate::{Error, Result};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, SecondsFormat, TimeZone};
 
@@ -71,27 +71,20 @@ impl Calendar {
         {
             return Err(invalid());
         }
-        // launchd represents a union of dictionaries. Bound the Cartesian
-        // product before allocation, even for recipes parsed on Linux.
-        let count: usize = (0..5)
-            .map(|i| calendar.restricted(i).map_or(1, <[u32]>::len))
-            .product();
-        if count > 2048 {
-            return Err(Error::input(
-                "INVALID_CRON",
-                "Simplify the timing to at most 2048 native calendar entries",
-            ));
-        }
         Ok(calendar)
     }
 
-    pub(super) fn restricted(&self, index: usize) -> Option<&[u32]> {
+    fn restricted(&self, index: usize) -> Option<&[u32]> {
         let (lo, hi) = FIELDS[index];
         let values = &self.0[index];
         (values.len() != (hi + 1 - lo) as usize).then_some(values)
     }
 
-    fn closest<T: TimeZone>(&self, now: &DateTime<T>, future: bool) -> Result<DateTime<T>> {
+    pub(super) fn closest<T: TimeZone>(
+        &self,
+        now: &DateTime<T>,
+        future: bool,
+    ) -> Result<DateTime<T>> {
         let zone = now.timezone();
         let day = now.date_naive();
         // Leap days can be eight years apart across a non-leap century.
@@ -174,12 +167,6 @@ pub fn next(cron: &str) -> Result<String> {
         .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, false))
 }
 
-pub fn occurrence(cron: &str) -> Result<String> {
-    Calendar::parse(cron)?
-        .closest(&Local::now(), false)
-        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, false))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +186,7 @@ mod tests {
         for s in [
             "* * * * *",
             "00 09 * * 1-5",
+            "0-50 0-20 * 1-10 1-5",
             "*/30 9-18/3 1,15 * *",
             "59 23 29 2 *",
         ] {
@@ -220,7 +208,6 @@ mod tests {
             "1 3-2 * * *",
             "0 0 30 2 *",
             "* * * * *\n",
-            "0-50 0-20 * 1-10 1-5",
         ] {
             assert!(validate(s).is_err(), "{s}");
         }

@@ -11,8 +11,8 @@ const RECEIPT: &str = "preview_id:string request_id:string status:string base:st
 const MEMBER: &str = "operation_id:string workspace_id:string target:string role:string? verified:boolean rotation_recommended?:boolean potentially_exposed?:array";
 const DOCTOR: &str = "cli_version:string executable:string managed:boolean git:string? guidance:object agent_entries:array instructions:array workspace:string? mode:string? connections:integer official_skill:array skill_summary:object skills:array warnings:array storage:object schedules:array repository?:object";
 const SKILL_DIAGNOSTICS: &str = "name:string workspace:string? skills:array warnings:array schedule:object secret_requirements?:object";
-const TASK: &str = "task:string source:string local_id:string enabled:boolean timer_state:string backend:string next_run_at:string? catch_up:string overrides?:object recommended_cron?:string recommended_timeout?:integer description?:string cron?:string timeout?:integer inputs?:object active_run?:object last_run:object? active_run_id:string? approval:string blockers:array secrets?:object";
-const PLAN: &str = "operation:string local_id:string task:string source:string backend:string blockers:array workspace:string user_id:integer plan:object timer_state?:string next_run_at?:string";
+const TASK: &str = "task:string source:string local_id:string enabled:boolean saved_revision:string? loaded_revision:string? autostart_enabled:boolean? service_state:string daemon_ready:boolean dispatch:string backend:string next_run_at:string? catch_up:string overrides?:object recommended_cron?:string recommended_timeout?:integer description?:string cron?:string timeout?:integer inputs?:object active_run?:object last_run:object? active_run_id:string? approval:string blockers:array secrets?:object";
+const PLAN: &str = "operation:string local_id:string task:string source:string backend:string blockers:array workspace:string user_id:integer plan:object daemon?:object next_run_at?:string";
 const RUN: &str = "local_id:string task:string run_id:string started_at:string scheduled_at:string? trigger:string outcome:string revision:string digest:string confirmation:string? process_group?:integer? finished_at:string duration_ms:integer exit_code:integer? signal:integer? findings:integer? summary?:string cleanup_incomplete:boolean log_warning?:string secrets?:object";
 const LAUNCH: &str = "team:string revision:string checked_at:string freshness:string names:array collisions:array stage:string started:boolean";
 
@@ -84,7 +84,27 @@ pub(super) fn output_schema(id: &str) -> Value {
         }
         "publish" | "status" | "diff" | "sync" => checkout_variants(id),
         id if crate::secret_commands::handles(id) => secret_variants(id),
-        "schedule.show" => one(TASK),
+        id if id.starts_with("daemon.") || id.starts_with("agent.") => resident_variants(id),
+        id if id.starts_with("schedule.") && id != "schedule.logs" => schedule_variants(id),
+        "schedule.logs" | "repo.list" | "repo.search" | "repo.status" | "member.list"
+        | "member.invitations" => one(PAGE),
+        _ => unreachable!("Missing data contract for {id}"),
+    };
+    if matches!(id, "publish" | "schedule.run" | "schedule.enable") {
+        let mut apply = variants
+            .iter()
+            .find(|v| v["form"] == "confirm")
+            .unwrap()
+            .clone();
+        apply["form"] = json!("apply");
+        variants.push(apply);
+    }
+    json!({"variants":variants})
+}
+
+fn schedule_variants(id: &str) -> Vec<Value> {
+    match id {
+        "schedule.show" => vec![variant("result", &[TASK])],
         "schedule.list" | "schedule.status" => {
             let mut forms = vec![variant("page", &[PAGE, "warnings:array local_id:string"])];
             if id == "schedule.status" {
@@ -108,24 +128,28 @@ pub(super) fn output_schema(id: &str) -> Value {
                 &[if id == "schedule.run" {
                     RUN
                 } else {
-                    "local_id:string task:string enabled:boolean removed:boolean active_run:object? revision:string operation:string next_run_at?:string secrets?:object"
+                    "local_id:string task:string enabled:boolean removed:boolean active_run:object? revision:string operation:string next_run_at:string? secrets?:object saved_revision:string loaded_revision:string? autostart_enabled:boolean? service_state:string daemon_ready:boolean dispatch:string blockers:array"
                 }],
             ),
         ],
-        "schedule.logs" | "repo.list" | "repo.search" | "repo.status" | "member.list"
-        | "member.invitations" => one(PAGE),
-        _ => unreachable!("Missing data contract for {id}"),
-    };
-    if matches!(id, "publish" | "schedule.run" | "schedule.enable") {
-        let mut apply = variants
-            .iter()
-            .find(|v| v["form"] == "confirm")
-            .unwrap()
-            .clone();
-        apply["form"] = json!("apply");
-        variants.push(apply);
+        _ => unreachable!("Missing schedule output contract for {id}"),
     }
-    json!({"variants":variants})
+}
+
+fn resident_variants(id: &str) -> Vec<Value> {
+    let one = |fields: &str| vec![variant("result", &[fields])];
+    match id {
+        id if id.starts_with("daemon.") => one(
+            "scope:string backend:string installed_version:string running_version:string? service_state:string autostart_enabled:boolean? pid:integer? daemon_ready:boolean scheduler_ready:boolean listener_ready:boolean active_workers:integer workers_before?:integer? unfinished_workers?:integer? tasks:array routes:array gap:object? blockers:array next_action:string?",
+        ),
+        "agent.find" | "agent.inbox" => one(PAGE),
+        "agent.register" | "agent.unregister" => one(
+            "peer:object registered:boolean scope:string team:string? listener_ready:boolean wake_up:string pending_removals:integer in_flight:integer",
+        ),
+        _ => one(
+            "request_id:string kind:string stage:string sender:object recipient:object issued_at:integer text:string cancelled:boolean reply:object? question_attempt:object? reply_attempt:object? prior_attempts:array team:string? remote:object? listener_ready:boolean next_action:string current_input:boolean authorized:boolean blocker:string?",
+        ),
+    }
 }
 
 fn secret_variants(id: &str) -> Vec<Value> {

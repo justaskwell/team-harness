@@ -12,6 +12,7 @@ impl Profile {
             .env("HOME", self.home.path())
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("TH_AUTO_UPDATE", "0")
+            .env("TH_TEST_MANAGER", "/usr/bin/false")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("NO_PROXY", "127.0.0.1")
             .env("TH_TEST_SESSION", format!("binding.{}", self.user))

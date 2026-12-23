@@ -219,6 +219,9 @@ pub(in crate::schedule) fn run(
                 .flatten();
         }
         while !gone(group) && Instant::now() < deadline {
+            // A descendant forking as the leader exits can miss the first
+            // signal. Keep cleanup bounded by the original deadline.
+            let _ = kill_process_group(group, Signal::KILL);
             thread::sleep(Duration::from_millis(10));
         }
     }

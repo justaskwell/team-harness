@@ -6,7 +6,7 @@ pub(super) use process::run;
 #[cfg(test)]
 mod tests;
 
-use super::native;
+use super::calendar;
 use crate::{
     Error, Result,
     resources::{links::valid_name, valid_metadata},
@@ -122,7 +122,7 @@ fn validate(task: &Task) -> Result<()> {
         )
         .data(json!({"field":"run"})));
     }
-    native::validate(&task.cron)
+    calendar::validate(&task.cron)
 }
 
 fn read_text(file: File, field: &str) -> Result<String> {

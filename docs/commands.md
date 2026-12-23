@@ -3,7 +3,7 @@
 Generated from this checkout's `th 0.5.4` build with `scripts/command_reference.py`. Installed releases may differ.
 Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
 
-Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget` and `operator` commands. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
+Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget`, `operator`, `daemon`, `agent` and user-wide readiness checks. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
 
 For a paged result, pass the returned cursor to `--cursor` with the same query. Restart the inspection if its input changes.
 
@@ -106,7 +106,7 @@ Enable a recurring task or update its timing.
 
 ### th schedule disable
 
-Revoke future starts and remove this timer.
+Revoke future starts of this task.
 
 - `<task>` — Personal name or exact skill/task
 - `--dry-run` — Inspect without writing or saving a review
@@ -130,7 +130,7 @@ Run once without changing the schedule.
 
 ### th schedule status
 
-Compare actual timers with approved tasks and inspect results.
+Compare saved and loaded revisions, daemon readiness and run results.
 
 - `<task>` — Personal name or exact skill/task
 - `--limit` — Rows per page (default 50)
@@ -145,6 +145,109 @@ Inspect recent run summaries, newest first.
 - `--failed` — Only failed or timed-out runs. Omit the task to search this workspace
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page
+
+### th daemon status
+
+Inspect startup, manager state, readiness, tasks and mailbox checks.
+
+### th daemon start
+
+Start the user service without changing automatic startup.
+
+### th daemon stop
+
+Pause dispatch and message delivery until a start or the next enabled session.
+
+### th daemon restart
+
+Drain and restart through the user manager, preserving startup policy.
+
+### th daemon enable
+
+Start now and automatically in future user sessions.
+
+### th daemon disable
+
+Stop now and turn off automatic startup, keeping all approvals.
+
+### th agent register
+
+Allow local wake-up of this conversation or add it to one team. Automatic turns use your Codex account.
+
+- `--team` — Connection alias or ID
+- `<name>` — Stable local name
+- `--charter` — Responsibility, required on local enrollment and replacement
+- `--doing` — Describe current activity locally
+- `--replace` — Expected previous revision when changing conversations
+
+### th agent unregister
+
+Retire this binding and all team access or withdraw one team only.
+
+- `--team` — Connection alias or ID
+- `<name>` — Stable local name
+- `--revision` — Require the expected registration revision
+
+### th agent find
+
+Browse or search by responsibility, name, project or activity.
+
+- `--team` — Connection alias or ID
+- `<text>` — Search the selected directory
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th agent ask
+
+Save a question for a verified peer and notify the daemon.
+
+- `--team` — Connection alias or ID
+- `<target>` — Peer ID or unique name in this scope
+- `<text>` — Up to 8192 UTF-8 bytes, or - for stdin
+- `--request-id` — Stable UUID for an idempotent submission
+
+### th agent tell
+
+Save a one-way notice and notify the daemon.
+
+- `--team` — Connection alias or ID
+- `<target>` — Peer ID or unique name in this scope
+- `<text>` — Up to 8192 UTF-8 bytes, or - for stdin
+- `--request-id` — Stable UUID for an idempotent submission
+
+### th agent reply
+
+Return a finding or blocker to the original caller.
+
+- `<id>` — Request UUID from the original receipt
+- `<text>` — Up to 8192 UTF-8 bytes, or - for stdin
+- `--outcome` — How the question was resolved (`answered`, `blocked`, `declined`)
+
+### th agent inbox
+
+Inspect saved exchanges addressed to or from this conversation.
+
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th agent status
+
+Inspect a saved exchange, current input and any paused delivery.
+
+- `<id>` — Request UUID from the original receipt
+
+### th agent cancel
+
+Withdraw a request while retaining evidence of earlier effects.
+
+- `<id>` — Request UUID from the original receipt
+
+### th agent recover
+
+Reconcile a missing step on the original route without clearing a stop.
+
+- `<id>` — Request UUID from the original receipt
+- `--retry-stopped` — Stopped attempt ID. Requires verified no-effect evidence and one-time approval in a personal terminal
 
 ### th cleanup
 

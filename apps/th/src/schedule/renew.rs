@@ -1,5 +1,5 @@
 //! Offer one local decision after adoption. A completed sync stays successful
-//! even when a timer cannot be renewed.
+//! even when a grant cannot be renewed.
 use super::{
     Grant, Plan, Request, Settings, Task, changed, enable, plan, snapshot, store, unknown,
 };
@@ -13,7 +13,7 @@ use std::fs::File;
 fn candidate(s: &Settings) -> Option<&Grant> {
     s.grant
         .as_ref()
-        .filter(|g| s.name.contains('/') && !s.timer_pending && g.secrets.is_none())
+        .filter(|g| s.name.contains('/') && g.secrets.is_none())
 }
 
 // Only include approvals that were current before this sync. A previous
@@ -100,9 +100,18 @@ pub(crate) fn after_sync(
             for (index, name, revision, fp) in offers {
                 let row = &mut rows[index];
                 match renew(w, name, &revision, &fp) {
-                    Ok(next) => {
+                    Ok(saved) => {
                         row["status"] = json!("renewed");
-                        row["next_run_at"] = next;
+                        for key in [
+                            "dispatch",
+                            "saved_revision",
+                            "loaded_revision",
+                            "daemon_ready",
+                            "next_run_at",
+                            "blockers",
+                        ] {
+                            row[key] = saved[key].clone();
+                        }
                         row.as_object_mut().unwrap().remove("next_command");
                     }
                     Err(e) => {
@@ -117,7 +126,7 @@ pub(crate) fn after_sync(
 }
 
 fn renew(w: &Workspace, name: String, revision: &str, fp: &str) -> Result<Value> {
-    let _guard = w.locked()?;
+    let guard = w.locked()?;
     let request = Request {
         name,
         cron: None,
@@ -143,7 +152,12 @@ fn renew(w: &Workspace, name: String, revision: &str, fp: &str) -> Result<Value>
         fp,
         None,
     )?;
-    Ok(body["next_run_at"].clone())
+    drop(guard);
+    super::outcome(
+        &request.store(&w.binding.local_id),
+        &state,
+        "schedule.enable",
+    )
 }
 
 #[test]

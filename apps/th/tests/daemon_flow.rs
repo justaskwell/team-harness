@@ -1,0 +1,36 @@
+//! Neither fixture contacts the actual login manager.
+#![cfg(debug_assertions)]
+
+fn lifecycle(mode: &str) {
+    let status = std::process::Command::new("python3")
+        .args([
+            "-IB",
+            "tests/daemon_fixture.py",
+            env!("CARGO_BIN_EXE_th"),
+            mode,
+        ])
+        .status()
+        .expect("run the disposable manager fixture");
+    assert!(status.success());
+}
+
+#[test]
+fn user_service_lifecycle() {
+    lifecycle("lifecycle");
+}
+
+#[test]
+#[ignore = "waits for a real minute boundary"]
+fn automatic_dispatch() {
+    lifecycle("minute");
+}
+
+#[test]
+#[ignore = "measures the actual per-route read intervals on loopback"]
+fn shared_mailbox_read_intervals() {
+    let status = std::process::Command::new("python3")
+        .args(["-IB", "tests/polling_fixture.py", env!("CARGO_BIN_EXE_th")])
+        .status()
+        .expect("run the scripted mailbox");
+    assert!(status.success());
+}

@@ -1,5 +1,5 @@
 //! Use the real CLI, authenticated service and disposable key store. Never
-//! install a `LaunchAgent` or a systemd timer in the test user's session.
+//! start a daemon in the test user's session.
 use super::*;
 
 const MARKER: &str = "papaya sorbet";
@@ -22,8 +22,7 @@ fn check(user: &Profile, args: &[&str]) -> Value {
     reply["data"].clone()
 }
 
-// Seed only the private approval record for a verified empty table. There is
-// deliberately no OS timer. Inspection and sync must not install one.
+// Grant access to a verified empty table, with the user daemon stopped.
 fn empty_grant(user: &Profile) {
     let task = check(
         user,
@@ -47,31 +46,19 @@ fn empty_grant(user: &Profile) {
         .map(|e| e.unwrap().path())
         .find(|p| p.extension().is_some_and(|ext| ext == "json"))
         .unwrap();
-    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let review = check(
+    let grant = check(
         user,
-        &["schedule", "run", "timer", "--with-secrets", "--review"],
+        &["schedule", "enable", "timer", "--with-secrets", "--apply"],
     );
-    let plan = &review["plan"];
-    assert_eq!(plan["secrets"]["names"], json!([]));
-    let marker = user
-        .secret_cli()
-        .args(["run", "--", "printenv", "TH_SECRETS_CONTEXT"])
-        .output()
-        .unwrap();
-    assert!(marker.status.success());
-    let binding = String::from_utf8(marker.stdout).unwrap();
-    saved["grant"] = json!({
-        "activated":"2026-01-01T00:00:00Z","cron":plan["cron"],"fingerprint":plan["fingerprint"],
-        "secrets":{"binding":binding.trim(),"revision":plan["secrets"]["revision"],"entries":{}}
-    });
-    fs::write(&path, saved.to_string()).unwrap();
+    assert_eq!(grant["secrets"]["names"], json!([]));
+    assert_eq!(grant["enabled"], true);
+    let saved = fs::read_to_string(&path).unwrap();
     let status = check(user, &["schedule", "status", "timer"]);
     assert_eq!(status["approval"], "current");
-    assert_eq!(status["timer_state"], "missing");
+    assert_eq!(status["dispatch"], "pending");
     let sync = check(user, &["sync"]);
     assert_eq!(sync["secrets"]["schedules"][0]["status"], "current");
-    assert_eq!(fs::read_to_string(path).unwrap(), saved.to_string());
+    assert_eq!(fs::read_to_string(path).unwrap(), saved);
 }
 
 fn check_paused(user: &Profile) {
@@ -93,7 +80,7 @@ fn check_paused(user: &Profile) {
     );
     let status = check(user, &["schedule", "status", "timer"]);
     assert_eq!(status["approval"], "stale");
-    assert_eq!(status["timer_state"], "missing");
+    assert_eq!(status["dispatch"], "blocked");
 }
 
 fn check_run(user: &Profile) {

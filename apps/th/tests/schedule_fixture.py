@@ -1,14 +1,17 @@
-"""Local schedules in an isolated HOME. Never register a native timer."""
+"""Local schedules in an isolated HOME with a disposable user manager."""
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
 import pty
 import select
-import shutil
+import socketserver
 import subprocess as sp
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -60,7 +63,7 @@ def apply(*args, **kwargs):
 
 
 def cancel(*args):
-    # Exercise an actual tty prompt without a human, network or installed timer.
+    # Exercise an actual tty prompt without a human, network or daemon.
     master, slave = pty.openpty()
     try:
         attach = ("import fcntl,os,sys,termios;"
@@ -108,8 +111,7 @@ def commands():
         needs = th("status", "--for", schema["id"], cwd=home)
         assert needs["blockers"][0]["code"] == "WORKSPACE_REQUIRED"
         ready = th("status", "--for", schema["id"])
-        if name != "enable":
-            assert ready["prerequisites_met"], ready
+        assert ready["prerequisites_met"], ready
     assert job("list")["total_items"] == 0
     logs = th("schema", "schedule.logs")["operations"][0]
     assert {tuple(v["required"]) for v in logs["unattended_forms"]} == {("task",), ("failed",)}
@@ -201,13 +203,11 @@ echo '{"findings": 2, "detail": "private-schedule-fixture"}'
     assert logs["total_items"] == 1 and logs["items"][0]["findings"] == 2
     assert job("logs", "check", "--failed")["total_items"] == 0
     assert review("run", "check")["review_id"] != token
-    can_enable = th("status", "--for", "schedule.enable")["prerequisites_met"]
-    if can_enable:
-        recurring = review("enable", "check", "--cron", "45 8 * * *", "--timeout", "42")
-        assert recurring["plan"]["overrides"] == {"cron": "45 8 * * *", "timeout": 42}
-        assert not job("show", "check")["enabled"]
-        assert not (home / "Library/LaunchAgents").exists()
-        assert not (home / ".config/systemd").exists()
+    recurring = review("enable", "check", "--cron", "45 8 * * *", "--timeout", "42")
+    assert recurring["plan"]["overrides"] == {"cron": "45 8 * * *", "timeout": 42}
+    assert not job("show", "check")["enabled"]
+    assert not (home / "Library/LaunchAgents").exists()
+    assert not (home / ".config/systemd").exists()
     stale = review("run", "check")["review_id"]
     direct = job("run", "check", "--apply")
     assert (home / "child_id").read_text() == direct["run_id"] != result["run_id"]
@@ -218,9 +218,8 @@ echo '{"findings": 2, "detail": "private-schedule-fixture"}'
     stale = review("run", "check")["review_id"]
     script.write_text("printf stale >> \"$HOME/count\"\n")
     review("run", "check", confirm=stale, code=4, error="SCHEDULE_REVIEW_REQUIRED")
-    if can_enable:
-        job("enable", "--confirm", recurring["review_id"], code=4, error="SCHEDULE_REVIEW_REQUIRED")
-        assert not job("show", "check")["enabled"]
+    job("enable", "--confirm", recurring["review_id"], code=4, error="SCHEDULE_REVIEW_REQUIRED")
+    assert not job("show", "check")["enabled"]
     assert (home / "count").read_text() == "xx"
     assert not apply("disable", "check")["enabled"]
     assert apply("remove", "check")["removed"]
@@ -280,7 +279,7 @@ cat helper >> "$TH_WORKSPACE_ROOT/observed"
     state = snapshot()
     report = th("doctor", "--skill", "audit")["schedule"]
     assert report["declaration"] == "valid" and report["recipe"] == str(recipe)
-    assert report["available"] or report["error"]["code"] == "SCHEDULE_UNAVAILABLE"
+    assert not report["available"] and report["backend"] == "daemon"
     row, = report["tasks"]
     assert row["task"] == task and not row["enabled"] and not row["blockers"]
     assert row["last_run"] is None and snapshot() == state
@@ -307,6 +306,7 @@ cat helper >> "$TH_WORKSPACE_ROOT/observed"
     assert latest["run_id"] == run["run_id"] and latest["findings"] is None
     assert (root / "observed").read_text() == "two"
     assert job("show", task)["approval"] == "none"
+    assert apply("disable", task)["saved_revision"]
     assert apply("remove", task)["removed"] and recipe.is_file()
     assert job("show", task)["source"] == "skill"
 
@@ -381,6 +381,8 @@ def failed_logs():
     for field in ("task", "local_id"):
         forged = {**record, field: "other", "outcome": "failed", "summary": SECRET}
         (directory / f"1600000000000010-{uuid.uuid4()}.json").write_text(json.dumps(forged))
+    for entry in directory.iterdir():
+        entry.chmod(0o600)
     state = snapshot()
     runs = job("logs", "--failed")
     assert [r["task"] for r in runs["items"]] == ["signal", "failure", "timeout", "example", task]
@@ -420,6 +422,7 @@ done
 touch "$1.done"
 """)
     apply("add", name, "--cron", CRON, "--timeout", "10", "--", "sh", script.name, name)
+    recurring = job("enable", name, "--apply")
     token = review("run", name)["review_id"]
     cmd = [CLI, "--json", "schedule", "run", "--confirm", token]
     with sp.Popen(cmd, cwd=root, env=env, stdout=sp.PIPE, stderr=sp.PIPE, stdin=sp.DEVNULL) as proc:
@@ -431,11 +434,16 @@ touch "$1.done"
             if crash:
                 proc.kill()
                 proc.wait(timeout=5)
-                apply("remove", name, code=4, error="SCHEDULE_BUSY")
-                assert job("show", name)["active_run_id"] == active
+                effect = apply("remove", name, code=4, error="SCHEDULE_BUSY")
+                assert not effect["enabled"] and not effect["removed"]
+                assert effect["active_run"]["run_id"] == active
             else:
+                effect = job("disable", name)
+                assert effect["active_run"]["run_id"] == active
                 apply("remove", name, code=4, error="SCHEDULE_BUSY")
-                assert job("show", name)["active_run_id"] == active
+            status = job("show", name)
+            assert status["active_run_id"] == active and not status["enabled"]
+            assert status["saved_revision"] != recurring["saved_revision"]
             job("run", "--confirm", token, code=4)
             assert job("status", name)["active_run_id"] == active
         finally:
@@ -444,6 +452,7 @@ touch "$1.done"
         stdout, stderr = proc.communicate(timeout=5)
     if crash:
         job("run", "--confirm", token, code=4)
+        job("enable", name, "--apply", code=5, error="SCHEDULE_OUTCOME_UNKNOWN")
         assert job("status", name)["active_run_id"] == active
         assert apply("remove", name)["removed"]
         job("show", name, code=2, error="UNKNOWN_TASK")
@@ -456,85 +465,277 @@ touch "$1.done"
     assert count.read_text() == "x"
 
 
-def scheduled_update(name, revision):
-    # Only a matching worker may switch versions. Supply a local candidate
-    # and a fresh check stamp so the fixture never contacts a release host.
-    test_home = home / "upgrade"
-    install = test_home / ".th"
-    shutil.copytree(home / ".th/schedules", install / "schedules")
-    version = invoke(CLI, "--version").split()[1]
-    active = Path("releases") / version
-    (install / active).mkdir(parents=True)
-    shutil.copy2(CLI, install / active / "th")
-    (install / "current").symlink_to(active)
-    client = install / "bin/th"
-    client.parent.mkdir(exist_ok=True)
-    client.symlink_to("../current/th")
-    (install / "last-check").touch()
-    candidate = install / "releases/99.0.0"
-    (candidate / "skills/th").mkdir(parents=True)
-    (candidate / "VERSION").write_text("99.0.0")
-    (candidate / "skills/th/SKILL.md").write_text("test")
-    (candidate / "th").write_text(
-        '#!/bin/sh\nif [ "$1" = --version ]; then echo "th 99.0.0"; exit 0; fi\n'
-        'echo "$@" > "$HOME/resumed"\n')
-    (candidate / "th").chmod(0o700)
-    manifest = "".join(f"{hashlib.sha256((candidate / f).read_bytes()).hexdigest()}  {f}\n"
-                       for f in ["th", "VERSION", "skills/th/SKILL.md"])
-    (install / "pending").symlink_to("releases/99.0.0")
-    args = ["__schedule-worker", local_id, name, revision]
-    clean = {k: v for k, v in env.items() if k != "TH_AUTO_UPDATE"}
+@contextmanager
+def worker_parent():
+    # Inject old deliveries from this process. Only the worker's parent
+    # identity is simulated. No manager or daemon runs in this fixture.
+    sock = home / ".th/daemon/control.sock"
+    sock.parent.mkdir(mode=0o700, exist_ok=True)
 
-    def launch(argv, **extra):
-        return sp.run([client, *argv], cwd=root, env={**clean, "HOME": str(test_home), **extra},
-                      stdin=sp.DEVNULL, timeout=15).returncode
+    class Parent(socketserver.StreamRequestHandler):
+        pid = os.getpid()
 
-    assert launch(args) != 0 and "Activation failed" in (install / "update.log").read_text()
-    (candidate / "manifest").write_text(manifest)
-    assert launch(["__schedule-exec"]) == 125
-    assert launch([*args[:-1], str(uuid.uuid4())]) != 0
-    assert launch(args, TH_AUTO_UPDATE="0") != 0
-    assert launch(args, CI="1") != 0
-    assert os.readlink(install / "current") == str(active)
-    assert launch(args) == 0
-    assert (test_home / "resumed").read_text().strip() == " ".join(args)
-    assert os.readlink(install / "current") == "releases/99.0.0"
+        def handle(self):
+            assert self.rfile.read() in (b"status", b"reload")
+            self.wfile.write(json.dumps(dict(pid=self.pid, protocol=1)).encode())
+
+    with socketserver.UnixStreamServer(str(sock), Parent) as listener:
+        sock.chmod(0o600)
+        thread = threading.Thread(target=listener.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        try:
+            yield Parent
+        finally:
+            listener.shutdown()
+            thread.join(timeout=2)
+            sock.unlink()
 
 
-def existing_grant():
-    # Construct the v0.2.0 grant independently of the current review ID.
-    # A missing timer must not be installed by inspection or a one-time review.
-    name = "existing"
-    task = dict(name=name, description="Personal task existing", cron=CRON,
-                timeout=300, run=["true"])
-    binding = json.loads((root / ".git/th/workspace.json").read_text())
-    plan = review("add", name, "--cron", CRON, "--", "true")
-    inputs = plan["plan"]["inputs"]
+def activate_before(identifier, name, start):
+    digest = hashlib.sha256(json.dumps(name).encode()).hexdigest()
+    path = home / ".th/schedules" / identifier / (digest + ".json")
+    # Keep the CLI grant fingerprint intact. Backdate only when permission started.
+    state = json.loads(path.read_text())
+    state["grant"]["activated"] = start.isoformat()
+    path.write_text(json.dumps(state))
+    return path
 
-    def digest(value):
-        return hashlib.sha256(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
-    fingerprint = digest([dict(sorted(binding.items())), None, task, inputs])
-    grant = dict(fingerprint=fingerprint, activated="2026-12-01T00:00:00Z", cron=CRON)
-    original = json.dumps(dict(name=name, revision=str(uuid.uuid4()), personal=task,
-                               cron=None, timeout=None, grant=grant, timer_pending=False))
-    path = home / ".th/schedules" / local_id / f"{digest(name)}.json"
-    path.write_text(original)
-    path.chmod(0o600)
-    status = job("show", name)
-    assert status["enabled"] and status["approval"] == "current", status
-    assert status["timer_state"] == "missing"
-    assert review("run", name)["plan"]["previously_approved"] == fingerprint
-    assert path.read_text() == original
-    scheduled_update(name, json.loads(original)["revision"])
-    grant["fingerprint"] = "0" * 64
-    path.write_text(json.dumps({**json.loads(original), "grant": grant}))
+def recurring(parent):
+    # Save approvals without a service. The current user manager is unavailable.
+    name = "recurring"
+    script = root / "repeat.sh"
+    marker = root / "recurring-effects"
+    script.write_text('echo "$TH_RUN_ID" >> recurring-effects\n')
+    apply("add", name, "--cron", "* * * * *", "--", "sh", script.name)
+    preview = review("enable", name)
+    assert preview["daemon"]["daemon_ready"] is False and preview["next_run_at"]
+    enabled = job("enable", "--confirm", preview["review_id"])
+    revision = enabled["saved_revision"]
+    assert revision == enabled["revision"] and enabled["enabled"]
+    assert enabled["dispatch"] == "pending" and enabled["loaded_revision"] is None
+    assert enabled["service_state"] == "unknown"
+    assert enabled["blockers"][0]["next_command"] == ["th", "daemon", "status"]
+    assert job("enable", name, "--apply")["saved_revision"] == revision
+    assert not marker.exists()
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    path = activate_before(local_id, name, now - timedelta(minutes=4))
+    before = path.read_bytes()
     status = job("status", name)
-    assert status["approval"] == "stale"
-    blocker = next(x for x in status["blockers"] if x["code"] == "SCHEDULE_REVIEW_REQUIRED")
-    assert blocker["next_command"] == ["th", "--workspace", str(root), "schedule", "enable", name]
+    assert status["approval"] == "current" and not status["daemon_ready"]
+    assert status["dispatch"] == "pending" and status["next_run_at"] is None
+    assert path.read_bytes() == before
+    # A corrupt unrelated state file cannot hide this task's status.
+    broken = path.with_name("broken.json")
+    broken.write_text("{")
+    try:
+        assert job("status", name)["saved_revision"] == revision
+    finally:
+        broken.unlink()
+    worker = [CLI, "__schedule-worker", local_id, name, revision]
+    due = (now - timedelta(minutes=2)).isoformat()
+    invoke(*worker, code=2)
+    parent.pid = -1
+    invoke(*worker, due, code=3)
+    parent.pid = os.getpid()
+    invoke(*worker, (now + timedelta(hours=1)).isoformat(), code=4)
+    invoke(*worker, (now - timedelta(seconds=93)).isoformat(), code=4)
+    assert not marker.exists()
+    invoke(*worker, due)
+    first = job("status",name)["last_run"]
+    assert first["trigger"] == "scheduled" and first["scheduled_at"] == due
+    assert first["revision"] == revision and first["outcome"] == "success"
+    invoke(*worker, due)
+    assert job("logs", name)["items"][0]["reason"] == "already_claimed"
+    assert marker.read_text().splitlines() == [first["run_id"]]
+    script.write_text("echo unexpected >> recurring-effects\n")
+    assert job("show",name)["dispatch"] == "blocked"
     assert f"schedule enable {name}" in invoke(CLI, "schedule", "status", name)
-    path.write_text(original)
+    invoke(*worker, now.isoformat(), code=4)
+    assert marker.read_text().splitlines() == [first["run_id"]]
+    new = job("enable", name, "--cron","*/2 * * * *", "--apply")
+    assert new["saved_revision"] != revision and new["dispatch"] == "pending"
+    invoke(*worker, now.isoformat(), code=4)
+    disabled = apply("disable", name)
+    assert not disabled["enabled"] and disabled["dispatch"] == "disabled"
+    invoke(*worker[:-1], new["revision"], now.isoformat(), code=4)
+    assert job("logs", name)["items"][0]["reason"] == "SCHEDULE_STALE_REVISION"
+    assert apply("remove", name)["removed"]
+    assert marker.read_text().splitlines() == [first["run_id"]]
+    assert job("logs", name, "--run", first["run_id"])["items"] == [first]
+
+
+def coexistence():
+    # Two offline connection fixtures. Real local registrations, grants and workers.
+    name = "daily-check"
+    roots = {"P": home / "P", "A1": home / "A1", "A2": home / "A2", "B1": home / "B1"}
+    ids = {key: th("init", path, cwd=home)["local_id"] for key, path in roots.items()}
+    registry = home / ".th/workspaces/index.json"
+    settings = home / ".th/config.json"
+    teams = {key: dict(server="https://example.invalid", workspace_id=f"workspace-{key}",
+                       connection_id=key, space=key, account_id=f"member-{key}",
+                       binding_id=f"binding-{key}", application_id="test", role="editor")
+             for key in ("A", "B")}
+    index = json.loads(registry.read_bytes())
+    for key in ("A1", "A2", "B1"):
+        patch = dict(mode="team", connection_id=key[0])
+        binding = roots[key] / ".git/th/workspace.json"
+        binding.write_text(json.dumps({**json.loads(binding.read_bytes()), **patch}))
+        index[ids[key]].update(patch)
+    registry.write_text(json.dumps(index))
+    settings.write_text(json.dumps({"teams": teams}))
+
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    revisions = {}
+
+    def enable(key):
+        grant = job("enable", name, "--apply", cwd=roots[key])
+        revisions[key] = grant["saved_revision"]
+        activate_before(ids[key], name, now - timedelta(minutes=10))
+
+    def worker(key, minutes):
+        due = (now - timedelta(minutes=minutes)).isoformat()
+        return [CLI, "__schedule-worker", ids[key], name, revisions[key], due]
+
+    for key, path in roots.items():
+        (path / "task.sh").write_text("""set -eu
+test "$PWD" = "$TH_WORKSPACE_ROOT"
+test -z "${GH_TOKEN-}"
+printf '%s %s\\n' "$1" "$TH_RUN_ID" >> starts
+while test -f hold; do sleep 0.05; done
+""")
+        job("add", name, "--cron", "* * * * *", "--timeout", "12", "--", "sh", "task.sh", key, cwd=path)
+        if key != "A2":
+            enable(key)
+    assert len(set(revisions.values())) == 3
+    assert not job("status", name, cwd=roots["A2"])["enabled"]
+    hold = roots["A1"] / "hold"
+    hold.touch()
+    with sp.Popen(worker("A1", 7), cwd=home, env=env, stdin=sp.DEVNULL) as proc:
+        try:
+            wait_for(roots["A1"] / "starts")
+            # The same task's manual and recurring starts contend for one lease.
+            job("run", name, "--apply", cwd=roots["A1"], code=4, error="SCHEDULE_BUSY")
+            invoke(*worker("A1", 6), code=4)
+            invoke(*worker("B1", 7), cwd=home)
+            invoke(*worker("P", 7), cwd=roots["B1"])
+            assert proc.poll() is None and not (roots["A2"] / "starts").exists()
+        finally:
+            hold.unlink()
+            assert proc.wait(timeout=10) == 0
+
+    # A changed account blocks only A. B and the relocated personal checkout proceed.
+    original = settings.read_bytes()
+    teams["A"]["account_id"] = "another-account"
+    settings.write_text(json.dumps({"teams": teams}))
+    assert job("status", name, cwd=roots["A1"])["approval"] == "stale"
+    invoke(*worker("A1", 5), code=4)
+    invoke(*worker("B1", 5))
+    roots["P"] = roots["P"].rename(home / "relocated")
+    invoke(*worker("P", 5), code=4)
+    assert th("init", roots["P"], cwd=home)["local_id"] == ids["P"]
+    invoke(*worker("P", 4))
+    settings.write_bytes(original)
+    assert job("status", name, cwd=roots["A1"])["approval"] == "current"
+
+    enable("A2")
+    job("disable", name, cwd=roots["A1"])
+    invoke(*worker("A1", 3), code=4)
+    offline = roots["A2"].rename(home / "detached-A2")
+    invoke(*worker("A2", 3), code=4)
+    invoke(*worker("B1", 3))
+    offline.rename(roots["A2"])
+    invoke(*worker("A2", 2))
+    observed = set()
+    for key, expected in (("P", 2), ("A1", 1), ("A2", 1), ("B1", 3)):
+        runs = (roots[key] / "starts").read_text().splitlines()
+        assert len(runs) == expected, (key, runs)
+        for line in runs:
+            prefix, run_id = line.split()
+            assert prefix == key and run_id not in observed
+            observed.add(run_id)
+            row, = job("logs", name, "--run", run_id, cwd=roots[key])["items"]
+            assert row["local_id"] == ids[key] and row["revision"] == revisions[key]
+    assert th("workspace", "forget", roots["A2"], cwd=home)["forgotten"]
+    invoke(*worker("A2", 1), code=4)
+    assert len((roots["A2"] / "starts").read_text().splitlines()) == 1
+    invoke(*worker("B1", 1))
+    assert job("status", name, cwd=roots["B1"])["saved_revision"] == revisions["B1"]
+
+
+def adopt_worker():
+    # A supervised replacement can inherit a live claim from a previous owner.
+    task = "survivor"
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    script = root / "survive.sh"
+    script.write_text("""set -eu
+printf '%s' "$TH_RUN_ID" > running
+while ! test -f finish; do sleep 0.05; done
+""")
+    job("add", task, "--cron", "* * * * *", "--timeout", "20", "--", "sh", script.name)
+    grant = job("enable", task, "--apply")
+    assert grant["service_state"] == "stopped" and grant["dispatch"] == "pending"
+    assert grant["blockers"][0]["next_command"] == ["th", "daemon", "start"]
+    activate_before(local_id, task, now - timedelta(minutes=5))
+    cmd = [CLI, "__schedule-worker", local_id, task, grant["saved_revision"], now.isoformat()]
+    with worker_parent():
+        proc = sp.Popen(cmd, cwd=home, env=env, stdin=sp.DEVNULL)
+        wait_for(root / "running")
+    try:
+        service = th("daemon", "start", cwd=home)
+        run_id = (root / "running").read_text()
+        row, = [row for row in service["tasks"] if row["task"] == task]
+        assert row["active_run_id"] == run_id and service["active_workers"] == 1
+        assert job("disable", task)["active_run"]["run_id"] == run_id
+    finally:
+        (root / "finish").touch()
+        assert proc.wait(timeout=5) == 0
+    assert job("status", task)["last_run"]["run_id"] == run_id
+    return service
+
+
+def rescan():
+    manager = str(Path(__file__).resolve().with_name("fake_manager.py"))
+    # Require a debug CLI using our double before any service mutation.
+    backend = "systemd" if sys.platform == "darwin" else "launchd"
+    env.update(TH_TEST_BACKEND=backend, TH_TEST_MANAGER=manager)
+    assert th("daemon", "status", cwd=home)["backend"] == backend
+    task = "reconcile"
+    job("add", task, "--cron", "0 9 29 2 *", "--", "true")
+    try:
+        service = adopt_worker()
+        assert service["scheduler_ready"] and service["daemon_ready"]
+        loaded = job("enable", task, "--apply")
+        assert loaded["dispatch"] == "loaded" and loaded["next_run_at"]
+        assert loaded["saved_revision"] == loaded["loaded_revision"]
+
+        # The write succeeds but the sender cannot reach the manager.
+        env["TH_TEST_MANAGER"] = "/usr/bin/false"
+        changed = job("enable", task, "--cron", "10 5 29 2 *", "--apply")
+        assert changed["dispatch"] == "pending" and not changed["loaded_revision"]
+        assert changed["saved_revision"] != loaded["saved_revision"]
+        env["TH_TEST_MANAGER"] = manager
+        broken = home / ".th/schedules" / local_id / "broken.json"
+        broken.write_text("{")
+        deadline = time.monotonic() + 22
+        while time.monotonic() < deadline:
+            current = job("status", task)
+            if current["dispatch"] == "loaded":
+                break
+            assert current["dispatch"] == "pending"
+            time.sleep(0.5)
+        assert current["loaded_revision"] == changed["saved_revision"]
+        assert current["next_run_at"] != loaded["next_run_at"]
+        observed = th("daemon", "status", cwd=home)
+        assert observed["pid"] == service["pid"] and observed["scheduler_ready"]
+        assert observed["active_workers"] == 0
+        assert any(b.get("local_id") == local_id for b in observed["blockers"] if isinstance(b, dict))
+        broken.unlink()
+        assert th("workspace", "forget", root, cwd=home)["forgotten"]
+        assert not th("daemon", "status", cwd=home)["tasks"]
+    finally:
+        env["TH_TEST_MANAGER"] = manager
+        th("daemon", "disable", cwd=home)
 
 
 def findings_reports():
@@ -606,14 +807,17 @@ def log_retention():
             assert SECRET.encode() not in path.read_bytes()
 
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
     home = Path(tmp).resolve()
     root = home / "workspace with spaces"
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(home), "TMPDIR": str(home),
            "GIT_CONFIG_NOSYSTEM": "1", "GH_TOKEN": SECRET, "LANG": "C", "TH_AUTO_UPDATE": "0",
-           "TH_RUN_ID": "ignore-inherited-id"}
+           "TH_TEST_MANAGER":"/usr/bin/false", "TH_RUN_ID": "ignore-inherited-id"}
     (home / ".gitconfig").write_text("[user]\n\tname = Test\n\temail = test@example.invalid\n")
     local_id = th("init", root, cwd=home)["local_id"]
+    if sys.argv[2:] == ["--rescan"]:
+        rescan()
+        sys.exit(0)
     commands()
     personal()
     shared()
@@ -622,7 +826,9 @@ with tempfile.TemporaryDirectory() as tmp:
     interrupt(crash=False)
     interrupt(crash=True)
     failed_logs()
-    existing_grant()
+    with worker_parent() as parent:
+        recurring(parent)
+        coexistence()
     findings_reports()
     log_retention()
     assert not (root / "leaked").exists()

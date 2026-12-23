@@ -1,5 +1,7 @@
+mod agent;
 mod cleanup;
 mod cli;
+mod daemon;
 mod guidance;
 mod identity;
 mod output;
@@ -23,6 +25,20 @@ use std::{
 };
 use workspace::{Workspace, config, connection, modify_config};
 
+fn doctor(m: &ArgMatches, found: Option<&Workspace>) -> Result<Value> {
+    let mut data = resources::inspect("doctor", m, found)?;
+    if let Some(name) = m.get_one::<String>("skill") {
+        data["schedule"] = schedule::skill_diagnostics(found, name);
+        if let Some(w) = found.filter(|w| w.binding.mode == "team") {
+            data["secret_requirements"] = secrets::requirements(w, name);
+        }
+        return Ok(data);
+    }
+    data["storage"] = workspace::diagnostics()?;
+    data["schedules"] = schedule::diagnostics(found)?;
+    Ok(data)
+}
+
 fn execute(m: &ArgMatches) -> Result<Value> {
     let (op, m) = cli::leaf(m);
     let op = op.as_str();
@@ -34,8 +50,26 @@ fn execute(m: &ArgMatches) -> Result<Value> {
     if explicit.is_some() && !cli::allows_workspace(op) {
         return Err(Error::input(
             "INVALID_TARGET",
-            "Pass the directory as an argument without --workspace",
+            "This command does not accept --workspace",
         ));
+    }
+    if op.starts_with("daemon.") {
+        return daemon::control(op);
+    }
+    if op.starts_with("agent.") {
+        return agent::execute(op, m, interactive);
+    }
+    if op == "status"
+        && let Some(id) = m.get_one::<String>("for")
+        && (id.starts_with("agent.") || id.starts_with("daemon."))
+    {
+        if explicit.is_some() {
+            return Err(Error::input(
+                "INVALID_TARGET",
+                "User services and agent operations do not take --workspace",
+            ));
+        }
+        return readiness(id, None);
     }
     if let Some(root) = explicit {
         workspace::find(Some(root))?;
@@ -54,17 +88,7 @@ fn execute(m: &ArgMatches) -> Result<Value> {
     }
     let found = workspace::find(explicit)?;
     if op == "doctor" {
-        let mut data = resources::inspect(op, m, found.as_ref())?;
-        if let Some(name) = m.get_one::<String>("skill") {
-            data["schedule"] = schedule::skill_diagnostics(found.as_ref(), name);
-            if let Some(w) = found.as_ref().filter(|w| w.binding.mode == "team") {
-                data["secret_requirements"] = secrets::requirements(w, name);
-            }
-            return Ok(data);
-        }
-        data["storage"] = workspace::diagnostics()?;
-        data["schedules"] = schedule::diagnostics(found.as_ref())?;
-        return Ok(data);
+        return doctor(m, found.as_ref());
     }
     if matches!(op, "skill.list" | "skill.search" | "skill.show") {
         return resources::inspect(op, m, found.as_ref());
@@ -302,10 +326,16 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
     {
         report.add("ALIGNMENT_REQUIRED", false, Some("sync"), true);
     }
-    if id == "schedule.enable"
-        && let Err(e) = schedule::readiness()
+    if id.starts_with("agent.")
+        && let Err(e) = agent::readiness(id)
     {
-        report.add(&e.code, true, Some("doctor"), true);
+        report.add(&e.code, true, Some("agent.find"), true);
+    }
+    if id.starts_with("daemon.")
+        && id != "daemon.status"
+        && let Err(e) = daemon::available()
+    {
+        report.add(&e.code, true, Some("daemon.status"), true);
     }
     if id == "update" && !update::managed() {
         report.add("UNMANAGED_INSTALL", false, Some("doctor"), true);
@@ -319,23 +349,31 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
         json!({"operation":id,"prerequisites_met":(blocked || blockers.is_empty()).then_some(!blocked),"blockers":blockers,"next_action":action,"authority":auth}),
     )
 }
+fn internal(args: &[std::ffi::OsString]) -> ExitCode {
+    let finish = |r: Result<()>| r.map_or_else(|e| ExitCode::from(e.exit), |()| ExitCode::SUCCESS);
+    match args {
+        [_, op] if op == "__daemon" => finish(daemon::serve()),
+        [_, op, id, attempt] if op == "__agent-worker" => finish(agent::worker(
+            &id.to_string_lossy(),
+            &attempt.to_string_lossy(),
+        )),
+        [_, op, rest @ ..] if op == "__schedule-exec" => schedule::launch(rest),
+        [_, op, id, task, revision, due] if op == "__schedule-worker" => finish(schedule::worker(
+            &id.to_string_lossy(),
+            &task.to_string_lossy(),
+            &revision.to_string_lossy(),
+            &due.to_string_lossy(),
+        )),
+        _ => ExitCode::from(2),
+    }
+}
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().collect();
-    if args.get(1).is_some_and(|a| a == "__schedule-exec") {
-        return schedule::launch(&args[2..]);
-    }
-    if args.get(1).is_some_and(|a| a == "__schedule-worker") {
-        if let [_, _, id, task, revision] = &args[..] {
-            return match schedule::worker(
-                &id.to_string_lossy(),
-                &task.to_string_lossy(),
-                &revision.to_string_lossy(),
-            ) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => ExitCode::from(e.exit),
-            };
-        }
-        return ExitCode::from(2);
+    if args
+        .get(1)
+        .is_some_and(|s| s != "__prepare-update" && s.as_encoded_bytes().starts_with(b"__"))
+    {
+        return internal(&args);
     }
     let machine = args
         .iter()

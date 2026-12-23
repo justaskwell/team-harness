@@ -1,4 +1,4 @@
-//! A timer approves named entries across value rotations, never a future set of names.
+//! A recurring grant approves named entries across value rotations, never a future set of names.
 use super::{Settings, Workspace, digest, snapshot, store};
 use crate::{Result, secrets::Table, workspace};
 use serde::{Deserialize, Serialize};
@@ -208,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn timer_scope_uses_identity_across_rotations_and_missed_revisions() {
+    fn recurring_scope_uses_identity_across_rotations_and_missed_revisions() {
         let mut table = Table {
             team: "team".into(),
             checked_at: "now".into(),

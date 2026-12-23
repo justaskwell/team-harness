@@ -1,0 +1,620 @@
+//! A mailbox route multiplexes all of a user's registered conversations.
+//! Read and write work have independent slots, deadlines and failures.
+use super::{
+    directory, mailbox,
+    store::{Attempt, Grant, Record, Registry, Route, denied, lock, now, stale},
+};
+use crate::{Error, Result, identity};
+use mailbox::{MAX_KNOWN, TTL_SECS};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use th_mailbox::Exchange;
+use uuid::Uuid;
+
+pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
+    let _guard = lock("registry")?;
+    let _request = lock(&entry.request_id)?;
+    let reg = Registry::load()?;
+    if reg.device != route.device || entry.expires_at <= now() {
+        return Ok(false);
+    }
+    route.resolve()?;
+    let sender = reg.team_peer(route, &entry.sender);
+    let recipient = reg.team_peer(route, &entry.recipient);
+    let prior = Record::load(&entry.request_id)?;
+    let own_withdrawal = entry.cancelled
+        && prior.as_ref().is_some_and(|r| {
+            r.withdrawn && r.sender.is_some() && entry.sender.device_id == route.device
+        });
+    if !own_withdrawal
+        && ((entry.recipient.device_id == route.device && recipient.is_none())
+            || (entry.sender.device_id == route.device && sender.is_none())
+            || sender.is_none() && recipient.is_none())
+    {
+        return Ok(false);
+    }
+    let mut fresh = false;
+    let mut r = if let Some(mut r) = prior {
+        if r.route.as_ref() != Some(route) || !entry.same_request(&r.exchange) {
+            return Err(stale());
+        }
+        if entry.version < r.exchange.version || r.exchange == entry {
+            return Ok(false);
+        }
+        if entry.version == r.exchange.version && r.exchange != entry {
+            return Err(stale());
+        }
+        if let Some(answer) = &entry.reply {
+            if r.answer.as_ref().is_some_and(|a| a != answer) {
+                return Err(stale());
+            }
+            fresh = r.answer.is_none();
+            r.answer = Some(answer.clone());
+        }
+        r
+    } else {
+        let Some(peer) = recipient else {
+            return Err(denied());
+        };
+        fresh = true;
+        Record {
+            format: 1,
+            issued: entry.expires_at.saturating_sub(TTL_SECS),
+            sender: sender.map(|p| p.binding.clone()),
+            recipient: Some(peer.binding.clone()),
+            route: Some(route.clone()),
+            target: entry.recipient.peer_id.clone(),
+            answer: entry.reply.clone(),
+            withdrawn: false,
+            question: None,
+            response: None,
+            prior_attempts: Vec::new(),
+            transfer_error: None,
+            sending: false,
+            exchange: entry.clone(),
+        }
+    };
+    r.sending = false;
+    r.transfer_error = None;
+    r.withdrawn |= entry.cancelled;
+    r.exchange = entry;
+    r.save()?;
+    Ok(fresh && !r.withdrawn)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Withdraw,
+    Send,
+    Answer,
+    Ack(bool),
+}
+fn pending(r: &Record) -> Option<Action> {
+    if r.expired() || r.route.is_none() {
+        return None;
+    }
+    let e = &r.exchange;
+    if r.withdrawn || e.cancelled {
+        return (r.sender.is_some() && !e.cancelled && (e.version > 0 || r.sending))
+            .then_some(Action::Withdraw);
+    }
+    if e.version == 0 && r.sender.is_some() {
+        return Some(Action::Send);
+    }
+    if r.recipient.is_some() {
+        if !e.received {
+            return Some(Action::Ack(false));
+        }
+        if r.answer.is_some() && e.reply.is_none() {
+            return Some(Action::Answer);
+        }
+    }
+    if r.sender.is_some() && e.reply.is_some() && !e.reply_received {
+        return Some(Action::Ack(true));
+    }
+    None
+}
+fn transfer(route: &Route, id: &str) -> Result<Event> {
+    let r = {
+        let _reg = lock("registry")?;
+        let _guard = lock(id)?;
+        let mut r = Record::get(id)?;
+        if r.route.as_ref() != Some(route) {
+            return Err(stale());
+        }
+        if pending(&r) != Some(Action::Withdraw) && !Registry::load()?.authorized(&r) {
+            return Err(denied());
+        }
+        if pending(&r) == Some(Action::Send) {
+            r.sending = true;
+            r.save()?;
+        }
+        r
+    };
+    let c = route.resolve()?;
+    let e = &r.exchange;
+    let action = pending(&r);
+    let result = match action {
+        Some(Action::Withdraw) => mailbox::cancel(&c, e),
+        Some(Action::Answer) => mailbox::reply(&c, e, r.answer.as_ref().ok_or_else(stale)?),
+        Some(Action::Send) => mailbox::send(&c, e),
+        Some(Action::Ack(reply)) => mailbox::ack(&c, e, reply),
+        None => return Ok(Event::Quiet),
+    };
+    match result {
+        Ok(next) => {
+            let changed = import(route, next)?;
+            if changed || action == Some(Action::Answer) {
+                Ok(Event::Active)
+            } else if action == Some(Action::Send) && e.kind == "ask" {
+                Ok(Event::Waiting)
+            } else {
+                Ok(Event::Quiet)
+            }
+        }
+        Err(err) => {
+            let _guard = lock(id)?;
+            let mut fresh = Record::get(id)?;
+            if fresh.exchange.version == e.version && fresh.withdrawn == r.withdrawn {
+                fresh.transfer_error = Some(err.code.clone());
+                fresh.save()?;
+            }
+            if terminal(&err.code) {
+                Ok(Event::Quiet)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+fn terminal(code: &str) -> bool {
+    matches!(
+        code,
+        "MAILBOX_RETIRED" | "MAILBOX_CONFLICT" | "MAILBOX_EXPIRED" | "MAILBOX_INPUT"
+    )
+}
+enum Event {
+    Active,
+    Waiting,
+    Quiet,
+    Page(bool, Option<String>),
+}
+type Work = JoinHandle<Result<Event>>;
+fn read(
+    route: &Route,
+    known: &[Exchange],
+    cursor: Option<&str>,
+    stop: &AtomicBool,
+) -> Result<Event> {
+    let page = mailbox::read(&route.resolve()?, &route.device, known, cursor)?;
+    let mut active = false;
+    for change in page.items {
+        if stop.load(Ordering::Acquire) {
+            return Err(stale());
+        }
+        active |= import(route, change)?;
+    }
+    Ok(Event::Page(active, page.next_cursor))
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Cadence {
+    Idle,
+    Active,
+    Waiting,
+    Cooling,
+}
+impl Cadence {
+    const fn seconds(self) -> u64 {
+        match self {
+            Self::Active => 2,
+            Self::Waiting | Self::Cooling => 5,
+            Self::Idle => 10,
+        }
+    }
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Waiting => "waiting",
+            Self::Cooling => "cooldown",
+            Self::Idle => "idle",
+        }
+    }
+    const fn complete(self, fresh: bool, waiting: bool) -> Self {
+        if fresh {
+            Self::Active
+        } else if waiting {
+            Self::Waiting
+        } else if matches!(self, Self::Active | Self::Waiting) {
+            Self::Cooling
+        } else {
+            Self::Idle
+        }
+    }
+}
+fn deadline(delay: u64) -> Instant {
+    Instant::now() + Duration::from_secs(delay)
+}
+fn retry_delay(failures: u32, noise: u64, requested: u64) -> u64 {
+    let base = (2u64 << failures.saturating_sub(1).min(6)).min(120);
+    (base + noise % (base / 2 + 1)).min(120).max(requested)
+}
+fn credentials(route: &Route) -> Option<[u8; 32]> {
+    let c = route.resolve().ok()?;
+    let (_, token) = identity::mailbox_session(&c.record).ok()?;
+    let mut hash = Sha256::new();
+    hash.update(token.as_bytes());
+    for grant in Registry::load().ok()?.peers.iter().flat_map(|p| &p.teams) {
+        if &grant.route == route
+            && let Some(id) = &grant.verified
+        {
+            hash.update(id.as_bytes());
+        }
+    }
+    Some(hash.finalize().into())
+}
+struct RouteState {
+    cadence: Cadence,
+    next: Instant,
+    last: Option<u64>,
+    cursor: Option<String>,
+    fresh: bool,
+    failures: u32,
+    retry_at: Option<Instant>,
+    blocker: Option<String>,
+    suspended: Option<[u8; 32]>,
+    read: Option<Work>,
+    write: Option<Work>,
+    registered: bool,
+    offset: usize,
+}
+impl RouteState {
+    fn new(route: &Route) -> Self {
+        let delay = route.retry_after();
+        let retry_at = match delay {
+            Ok(0) => None,
+            Ok(seconds) => Some(deadline(seconds.min(31_536_000))),
+            Err(_) => Some(deadline(120)),
+        };
+        Self {
+            cadence: Cadence::Idle,
+            next: Instant::now(),
+            last: None,
+            cursor: None,
+            fresh: false,
+            failures: u32::from(retry_at.is_some()),
+            retry_at,
+            blocker: retry_at.map(|_| {
+                if delay.is_err() {
+                    "AGENT_RECORD_INVALID".into()
+                } else {
+                    "MAILBOX_RETRY_AFTER".into()
+                }
+            }),
+            suspended: None,
+            read: None,
+            write: None,
+            registered: false,
+            offset: 0,
+        }
+    }
+    fn failed(&mut self, route: &Route, e: &Error) {
+        self.blocker = Some(e.code.clone());
+        if e.exit == 3 {
+            self.suspended = Some(credentials(route).unwrap_or_default());
+            return;
+        }
+        self.failures = self.failures.saturating_add(1);
+        let requested = e.data["retry_after"].as_u64().unwrap_or_default();
+        let delay = retry_delay(
+            self.failures,
+            u64::from(Uuid::new_v4().as_bytes()[0]),
+            requested,
+        );
+        if requested > 0 && route.defer(requested).is_err() {
+            self.blocker = Some("AGENT_BACKOFF_WRITE_FAILED".into());
+        }
+        let retry = deadline(delay.min(31_536_000));
+        self.retry_at = Some(self.retry_at.map_or(retry, |t| t.max(retry)));
+    }
+    fn finish(&mut self, route: &Route, waiting: bool) {
+        for reading in [true, false] {
+            let slot = if reading {
+                &mut self.read
+            } else {
+                &mut self.write
+            };
+            if !slot.as_ref().is_some_and(JoinHandle::is_finished) {
+                continue;
+            }
+            let outcome = slot.take().unwrap().join().unwrap_or_else(|_| Err(stale()));
+            let event = match outcome {
+                Ok(e) => e,
+                Err(e) => {
+                    self.failed(route, &e);
+                    continue;
+                }
+            };
+            match event {
+                Event::Page(activity, cursor) => {
+                    self.last = Some(now());
+                    self.failures = 0;
+                    if self.suspended.is_none() && self.retry_at.is_none() {
+                        self.blocker = None;
+                    }
+                    self.cursor = cursor;
+                    self.fresh |= activity;
+                    if self.cursor.is_some() {
+                        self.next = Instant::now();
+                    } else {
+                        self.cadence = self.cadence.complete(self.fresh, waiting);
+                        self.next = deadline(self.cadence.seconds());
+                        self.fresh = false;
+                        self.offset = self.offset.wrapping_add(MAX_KNOWN);
+                    }
+                }
+                Event::Active | Event::Waiting => {
+                    if matches!(event, Event::Active) {
+                        self.cadence = Cadence::Active;
+                    } else if self.cadence != Cadence::Active {
+                        self.cadence = Cadence::Waiting;
+                    }
+                    self.next = self.next.min(deadline(self.cadence.seconds()));
+                }
+                Event::Quiet => (),
+            }
+        }
+    }
+    fn resume(&mut self, r: &Route) -> bool {
+        if let Some(previous) = self.suspended {
+            let current = credentials(r);
+            if current.is_none() || current == Some(previous) {
+                return false;
+            }
+            self.suspended = None;
+            self.blocker = None;
+            self.next = Instant::now();
+        }
+        if let Some(t) = self.retry_at {
+            if Instant::now() < t {
+                return false;
+            }
+            self.retry_at = None;
+        }
+        true
+    }
+    fn report(&self, r: &Route) -> Value {
+        let delay = self
+            .retry_at
+            .unwrap_or(self.next)
+            .saturating_duration_since(Instant::now())
+            .as_secs();
+        let reason = if self.suspended.is_some() {
+            "access_required"
+        } else if self.retry_at.is_some() || self.failures > 0 {
+            "backoff"
+        } else if !self.registered {
+            "retiring"
+        } else if self.cursor.is_some() {
+            "continuation"
+        } else {
+            self.cadence.reason()
+        };
+        json!({"connection_id":r.connection,"last_contact":self.last,"reason":reason,"interval_seconds":self.cadence.seconds(),
+            "next_check":(self.registered&&self.suspended.is_none()).then_some(now()+delay),"retry_at":self.retry_at.map(|_|now()+delay),
+            "in_flight":self.read.is_some(),"blocker":self.blocker,"next_action":self.suspended.map(|_|"Verify the connection and sign in again.")})
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Poller {
+    routes: BTreeMap<Route, RouteState>,
+    previous: Option<u64>,
+}
+impl Poller {
+    pub fn reconnected(&self, r: &Record, a: &Attempt) -> bool {
+        let Some(route) = r.route.as_ref().and_then(|route| self.routes.get(route)) else {
+            return false;
+        };
+        !a.submitted
+            && route.blocker.is_none()
+            && route.last.is_some_and(|contact| contact > a.updated)
+            && matches!(
+                a.error.as_deref(),
+                Some(
+                    "MAILBOX_UNAVAILABLE"
+                        | "MAILBOX_CHANGED"
+                        | "MAILBOX_ACCESS_DENIED"
+                        | "MAILBOX_THROTTLED"
+                        | "LOGIN_REQUIRED"
+                        | "TEAM_REQUIRED"
+                )
+            )
+    }
+    pub fn active(&self) -> usize {
+        self.routes
+            .values()
+            .map(|s| {
+                usize::from(
+                    s.read.is_some() && !s.read.as_ref().is_some_and(JoinHandle::is_finished),
+                ) + usize::from(
+                    s.write.is_some() && !s.write.as_ref().is_some_and(JoinHandle::is_finished),
+                )
+            })
+            .sum()
+    }
+    pub fn due(&self) -> bool {
+        self.routes.values().any(|s| {
+            s.read.as_ref().is_some_and(JoinHandle::is_finished)
+                || s.write.as_ref().is_some_and(JoinHandle::is_finished)
+                || (s.registered
+                    && s.suspended.is_none()
+                    && s.read.is_none()
+                    && s.retry_at.unwrap_or(s.next) <= Instant::now())
+        })
+    }
+    pub fn status(&self) -> Value {
+        Value::Array(self.routes.iter().map(|(r, s)| s.report(r)).collect())
+    }
+    fn reconcile_routes(&mut self, reg: &Registry, rows: &[Record]) {
+        for state in self.routes.values_mut() {
+            state.registered = false;
+        }
+        for grant in reg
+            .peers
+            .iter()
+            .flat_map(|p| &p.teams)
+            .filter(|g| g.published)
+        {
+            self.routes
+                .entry(grant.route.clone())
+                .or_insert_with(|| RouteState::new(&grant.route))
+                .registered = true;
+        }
+        for grant in &reg.removals {
+            self.routes
+                .entry(grant.route.clone())
+                .or_insert_with(|| RouteState::new(&grant.route));
+        }
+        for r in rows.iter().filter(|r| pending(r) == Some(Action::Withdraw)) {
+            if let Some(route) = &r.route {
+                self.routes
+                    .entry(route.clone())
+                    .or_insert_with(|| RouteState::new(route));
+            }
+        }
+    }
+    pub fn step(&mut self, reg: &Registry, rows: &[Record], stop: &Arc<AtomicBool>) {
+        let wake = self
+            .previous
+            .replace(now())
+            .is_some_and(|t| now().saturating_sub(t) > 4);
+        self.reconcile_routes(reg, rows);
+        let mut capacity = 8usize.saturating_sub(self.active());
+        for (route, state) in &mut self.routes {
+            let here = |r: &&Record| r.route.as_ref() == Some(route) && !r.expired();
+            let waiting = rows.iter().filter(here).any(|r| {
+                r.sender.is_some()
+                    && r.exchange.kind == "ask"
+                    && r.exchange.version > 0
+                    && r.answer.is_none()
+                    && reg.authorized(r)
+            });
+            state.finish(route, waiting);
+            if stop.load(Ordering::Acquire) || capacity == 0 || !state.resume(route) {
+                continue;
+            }
+            if wake {
+                state.next = Instant::now();
+            }
+            if state.write.is_none() {
+                let removal = reg.removals.iter().find(|g| &g.route == route);
+                state.write = Self::outgoing(route, removal, rows, reg);
+                capacity -= usize::from(state.write.is_some());
+            }
+            if !state.registered
+                || capacity == 0
+                || state.read.is_some()
+                || state.next > Instant::now()
+            {
+                continue;
+            }
+            let mut known = rows
+                .iter()
+                .filter(here)
+                .filter(|r| r.exchange.version > 0)
+                .map(|r| r.exchange.clone())
+                .collect::<Vec<_>>();
+            known.sort_by(|a, b| a.request_id.cmp(&b.request_id));
+            if known.len() > MAX_KNOWN {
+                let n = state.offset % known.len();
+                known.rotate_left(n);
+                known.truncate(MAX_KNOWN);
+            }
+            let r = route.clone();
+            let pos = state.cursor.clone();
+            let closing = stop.clone();
+            state.read = Some(thread::spawn(move || {
+                read(&r, &known, pos.as_deref(), &closing)
+            }));
+            capacity -= 1;
+        }
+        self.routes.retain(|r, s| {
+            s.registered
+                || s.write.is_some()
+                || s.read.is_some()
+                || reg.removals.iter().any(|g| g.route == *r)
+                || rows.iter().any(|row| {
+                    row.route.as_ref() == Some(r) && pending(row) == Some(Action::Withdraw)
+                })
+        });
+    }
+    fn outgoing(
+        route: &Route,
+        removal: Option<&Grant>,
+        rows: &[Record],
+        reg: &Registry,
+    ) -> Option<Work> {
+        let candidate = rows
+            .iter()
+            .filter(|r| r.route.as_ref() == Some(route))
+            .filter_map(|r| {
+                let action = pending(r)?;
+                if action != Action::Withdraw && !reg.authorized(r) {
+                    return None;
+                }
+                if r.transfer_error.as_deref().is_some_and(terminal) {
+                    return None;
+                }
+                Some((u8::from(action != Action::Withdraw), r))
+            })
+            .min_by_key(|row| row.0);
+        if let Some(g) = removal
+            && !matches!(candidate, Some((0, _)))
+        {
+            let g = g.clone();
+            return Some(thread::spawn(move || {
+                directory::remove_grant(&g).map(|()| Event::Quiet)
+            }));
+        }
+        let id = candidate?.1.id().to_owned();
+        let route = route.clone();
+        Some(thread::spawn(move || transfer(&route, &id)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn intervals_follow_activity_across_pages_and_quiet_checks() {
+        let mut s = Cadence::Idle;
+        assert_eq!(s.complete(false, false).seconds(), 10);
+        s = s.complete(true, true);
+        assert_eq!(s.seconds(), 2);
+        s = s.complete(false, true);
+        assert_eq!(s.seconds(), 5);
+        s = s.complete(false, false);
+        assert_eq!(s, Cadence::Cooling);
+        assert_eq!(s.complete(false, false), Cadence::Idle);
+        assert_eq!(Cadence::Active.complete(false, false), Cadence::Cooling);
+    }
+    #[test]
+    fn temporary_failures_back_off_and_obey_the_server() {
+        assert_eq!(
+            (1..=5).map(|n| retry_delay(n, 0, 0)).collect::<Vec<_>>(),
+            [2, 4, 8, 16, 32]
+        );
+        assert_eq!(retry_delay(100, 99, 0), 120);
+        assert_eq!(retry_delay(2, 0, 180), 180);
+    }
+}

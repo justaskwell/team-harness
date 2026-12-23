@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Team Harness workspace CLI"
 
 [dependencies]
+th-mailbox = { path = "../../crates/th-mailbox" }
 unicode-width = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { workspace = true, features = ["string"] }
@@ -22,7 +23,7 @@ base64 = "0.22"
 url = "2"
 th-resources.workspace = true
 wait-timeout = "0.2"
-rustix = { version = "1", features = ["termios","process","fs"] }
+rustix = { version = "1", features = ["termios","process","fs","net","event"] }
 th-secrets = { path = "../../crates/th-secrets" }
 zeroize = { version = "1", features = ["std"] }
 nix = { version = "0.31.3", features = ["signal", "process", "feature"] }

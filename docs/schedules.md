@@ -13,13 +13,30 @@ th schedule run worktree
 
 The task starts disabled. The one-time run checks whether Git completed successfully. The CLI discards raw child output. A successful check can return a findings count and a short local summary as described below.
 
-To repeat the check at 09:00 on weekdays, run `th schedule enable worktree`. Check the next run and last result with `th schedule status worktree`. Stop future runs with `th schedule disable worktree`.
+To authorize the check for 09:00 on weekdays, run `th schedule enable worktree`. This saves the task even while the daemon is stopped. Check `th daemon status` and, if needed, run `th daemon start` to start the service for this user session. Starting it can resume eligible tasks **in all your registered workspaces**. Use `th schedule status worktree` to check the next run and last result. Stop future runs of just this task with `th schedule disable worktree`.
 
 To change timing or timeout, enable it again with a local override such as `th schedule enable worktree --cron '30 8 * * 1-5' --timeout 60`.
 
-A user LaunchAgent on macOS or a systemd user timer on Linux starts a short-lived worker. No editor session is required. The user scheduler must be available. Expect at most one catch-up when the system supplies a wake event. Powered-off and logged-out machines can miss runs. A scheduled occurrence is claimed once. A task already in progress prevents another instance in that checkout.
+## Manage the user service
 
-Use five local-time fields in order, minute, hour, day of month, month and weekday. Sunday is 0. Use numbers, `*`, lists, ranges and positive steps on a range or wildcard. Leave at least one of the two day fields unrestricted. The client rejects expressions requiring more than 2,048 native calendar entries. Timeouts range from 1 to 86,400 seconds and default to 300.
+One daemon serves your personal workspaces, teams and separate checkouts on this computer. It runs under your OS account, supervised by launchd on macOS or systemd's user manager on Linux. You can close the editor and terminal. Each task still needs its own approval in the checkout where it runs.
+
+This scheduler assumes clean local schedule state. It leaves older OS jobs untouched and starts with fresh approvals.
+
+| Command | Effect for this OS user |
+| --- | --- |
+| `th daemon status` | Inspect automatic startup, the observed service, running version, readiness, loaded tasks and blockers from any directory |
+| `th daemon start` | Start now and preserve the automatic startup setting |
+| `th daemon enable` | Start now and enable automatic startup in future user sessions |
+| `th daemon stop` | Stop the service for now and preserve the automatic startup setting |
+| `th daemon disable` | Stop the service and turn off automatic startup |
+| `th daemon restart` | Restart now and preserve the automatic startup setting |
+
+The same service listens for agent messages. Stopping it suspends both activities and keeps task approvals. You can still inspect, review, run once, enable, disable or remove tasks while the service is stopped. The OS manager can restart the daemon after a crash. After an interruption, check task status and logs for any unfinished run before trying again.
+
+The daemon checks for saved changes on startup, after a notification and periodically. If it stays running during sleep, it can run the most recent missed occurrence once on wake. A fresh start schedules the next future occurrence. Check the service's reported gap for possible missed work. Each checkout and task has its own run lock. A one-time run and a scheduled start of the same task cannot overlap.
+
+Use five local-time fields in order, minute, hour, day of month, month and weekday. Sunday is 0. Use numbers, `*`, lists, ranges and positive steps on a range or wildcard. Leave at least one of the two day fields unrestricted. The next due time includes the UTC offset. A skipped local minute has no run. A repeated local minute counts once, at its earlier instant. Timeouts range from 1 to 86,400 seconds and default to 300.
 
 ## Share a check with a Skill
 
@@ -66,7 +83,7 @@ th schedule enable issue-watch/check --with-secrets
 th schedule status issue-watch/check
 ```
 
-Use the variables directly in the program. The scheduler starts with its usual restricted environment and keeps its existing values, including empty strings. The verified team table supplies missing names. Nested `th run` cannot fetch a new table inside the task. A plain one-time run omits Secrets even if the timer has access. To keep access when changing the timing, include `--with-secrets` again. Enabling without that option replaces the recurring approval with an ordinary one.
+Use the variables directly in the program. The scheduler starts with its usual restricted environment and keeps its existing values, including empty strings. The verified team table supplies missing names. Nested `th run` cannot fetch a new table inside the task. A plain one-time run omits Secrets even if the recurring task has access. To keep access when changing the timing, include `--with-secrets` again. Enabling without that option replaces the recurring approval with an ordinary one.
 
 The review shows the team, local revision and names. Use `--review --json` to inspect `plan.secrets` before a separate confirmation. The approval binds this registration, account, team, reviewed inputs and stable entry identities. Neither a recipe nor a login can enable this access.
 
@@ -84,9 +101,7 @@ Enabling checks that the current session can access the key without prompting. V
 
 ## Client updates
 
-On a managed installation, recurring tasks and interactive commands share one automatic version check per hour. The worker runs the task while preparing a release. A later launch can activate the verified CLI and linked Skill before starting work. A failed update leaves the existing version available. Check `~/.th/update.log` for errors. Task scripts inherit `TH_AUTO_UPDATE=0` so nested commands leave updates to the worker. Team files still require `th sync`.
-
-Clients through v0.4.0 need one upgrade through ordinary CLI use or `th update` before scheduled updates can start. Existing timers keep their approvals. Older registrations set `TH_AUTO_UPDATE=0` themselves. To opt out for those tasks, disable and re-enable them with the new client and set `TH_AUTO_UPDATE=0` in the scheduler's environment. A shell setting alone affects only commands launched from that shell.
+On a managed installation the running daemon and interactive commands share an automatic version check at most once an hour. The daemon can hand over to a verified release through the user service manager. Updating the CLI while the service is stopped keeps it stopped. Inspect installed and running versions with `th daemon status`. Check `~/.th/update.log` for errors. Task scripts inherit `TH_AUTO_UPDATE=0` to keep updates out of nested commands. Team files still require `th sync`.
 
 ## After a team update
 
@@ -98,7 +113,7 @@ New, disabled and previously stale tasks stay out of the offer. Tasks using Secr
 
 ## Run with an agent
 
-Check the installed command help for `--apply`. To run a task once with permission, use `th schedule run catalog-review/check --apply --json`. To authorize recurring execution, use `th schedule enable catalog-review/check --apply --json`. Repeating enablement with the same settings keeps a single timer. A one-time run leaves the recurring schedule unchanged.
+Check the installed command help for `--apply`. To run a task once with permission, use `th schedule run catalog-review/check --apply --json`. To authorize recurring execution, use `th schedule enable catalog-review/check --apply --json`. Repeating enablement with the same settings keeps one schedule. A one-time run leaves the recurring schedule unchanged.
 
 For a decision later, save a review and confirm it in the same workspace after approval.
 
@@ -114,7 +129,7 @@ Add, disable and remove are direct actions. Add always saves a disabled personal
 
 A saved review binds the workspace, command, inputs, timeout and timing. Use only the operation and review ID with `--confirm`. Saving a review grants no permission. If inputs or the package change, check `th schedule status` and authorize the updated task again if appropriate. After an interruption, check the last outcome before requesting another run.
 
-A healthy recurring task has `enabled: true`, `approval: current`, `timer_state: installed` and no blockers. Check logs for execution evidence.
+For recurring work, check `enabled`, `approval`, `dispatch` and `blockers` separately. For a ready task, look for a current approval, matching `saved_revision` and `loaded_revision`, a `loaded` dispatch state and a time in `next_run_at`. A `pending` dispatch means the CLI cannot yet verify that the daemon loaded this revision. Check `th daemon status` before retrying a change. If dispatch is `blocked`, inspect the reported causes and any active run. Disabling revokes future starts while a command already running can finish. Check the logs for evidence of actual execution.
 
 ## Read a check result
 
@@ -150,4 +165,4 @@ Commands run with your OS account's permissions and can change files and use net
 
 Personal commands start in the workspace. A personal script's entry file is reviewed and staged. Package helpers in a Skill to cover them too. A Skill runs from a verified temporary copy of its package. Use `TH_WORKSPACE_ROOT` to reach the registered workspace. Changes to files inside the temporary copy are discarded. The client checks the resolved host program and stages the approved workspace inputs. Installed software, external imports and mutable data still depend on your host environment. The worker uses a limited PATH and closed standard input. Verify required tools with `schedule show`.
 
-For missing timers, interrupted runs or changed inputs, see [troubleshooting](troubleshooting.md#local-tasks).
+For pending schedules, interrupted runs or changed inputs, see [troubleshooting](troubleshooting.md#local-tasks).

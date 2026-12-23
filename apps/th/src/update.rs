@@ -34,8 +34,8 @@ fn root() -> Option<PathBuf> {
         .then_some(root)
 }
 
-// Another worker can advance current while this one verifies its timer.
-pub fn timer_executable() -> io::Result<PathBuf> {
+// Service definitions follow the stable entry across a managed upgrade.
+pub fn service_executable() -> io::Result<PathBuf> {
     if let Some(root) = release_root() {
         let bin = root.join("bin/th");
         if env::args_os().next().is_some_and(|arg| arg == bin) || managed() {
@@ -44,13 +44,16 @@ pub fn timer_executable() -> io::Result<PathBuf> {
     }
     env::current_exe()
 }
+pub fn installed() -> bool {
+    release_root().is_some()
+}
 pub fn managed() -> bool {
     root().is_some()
 }
-fn auto(legacy_pin: impl FnOnce() -> bool) -> bool {
+fn auto() -> bool {
     env::var_os("CI").is_none()
         && env::var_os("GITHUB_ACTIONS").is_none()
-        && (env::var_os("TH_AUTO_UPDATE").is_none_or(|s| s != "0") || legacy_pin())
+        && env::var_os("TH_AUTO_UPDATE").is_none_or(|s| s != "0")
 }
 pub(crate) fn parts(s: &str) -> Option<[u32; 3]> {
     let mut fields = s.split('.');
@@ -216,22 +219,45 @@ fn activate_pending(root: &Path, args: &[OsString]) {
     }
 }
 
-pub fn scheduled(legacy_pin: impl FnOnce() -> bool) -> Option<std::thread::JoinHandle<()>> {
-    let root = root()?;
-    if !auto(legacy_pin) {
+/// Keep update work off the dispatch path. Only a verified, activated
+/// installation can replace the running service, never a prepared archive.
+pub fn handoff() -> Option<PathBuf> {
+    let root = release_root()?;
+    if managed() && auto() {
+        if root.join("pending").is_symlink() {
+            if activate(&root, None).is_err() {
+                let _ = workspace::write(
+                    &root.join("update.log"),
+                    b"Daemon activation failed. Use th update.\n",
+                );
+                return None;
+            }
+        } else {
+            schedule("daemon");
+        }
+    }
+    let path = fs::read_link(root.join("current")).ok()?;
+    if path.parent() != Some(Path::new("releases")) || path.file_name()? == VERSION {
         return None;
     }
-    activate_pending(&root, &env::args_os().collect::<Vec<_>>());
-    if !due(&root) {
-        return None;
-    }
-    std::thread::Builder::new()
-        .spawn(move || worker(&root))
-        .ok()
+    verify_release(&root.join(path)).ok()?;
+    Some(root.join("bin/th"))
 }
 
 pub fn startup(args: &[OsString]) -> bool {
-    if !auto(|| false) {
+    let mut words = args.iter().skip(1);
+    while let Some(word) = words.next() {
+        match word.to_str() {
+            Some("--workspace") => {
+                words.next();
+            }
+            Some("--non-interactive" | "--json") => {}
+            Some(flag) if flag.starts_with("--workspace=") => {}
+            Some("agent" | "daemon" | "schema") => return false,
+            _ => break,
+        }
+    }
+    if !auto() {
         return false;
     }
     if args.len() == 2 && args[1] == "__prepare-update" {
@@ -253,8 +279,10 @@ pub fn startup(args: &[OsString]) -> bool {
     false
 }
 pub fn schedule(op: &str) {
-    if !auto(|| false)
+    if !auto()
         || op.starts_with("schedule.")
+        || op.starts_with("agent.")
+        || op.starts_with("daemon.")
         || op == "cleanup"
         || matches!(
             op,

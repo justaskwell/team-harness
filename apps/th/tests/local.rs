@@ -20,7 +20,7 @@ fn discovery_is_offline_and_covers_the_parser() {
     let home = dir.path();
     let doc = check(home, &["schema"], 0);
     let entries = doc["data"]["operations"].as_array().unwrap();
-    assert_eq!(entries.len(), 51);
+    assert_eq!(entries.len(), 67);
     for id in [
         "run",
         "secret.list",
@@ -138,10 +138,12 @@ fn operations_describe_actual_targets_and_symmetric_conflicts() {
         }
         assert_eq!(
             args.iter().any(|a| a["id"] == "workspace"),
-            !matches!(
-                id,
-                "init" | "workspace.forget" | "operator.seed" | "operator.bootstrap"
-            )
+            !id.starts_with("agent.")
+                && !id.starts_with("daemon.")
+                && !matches!(
+                    id,
+                    "init" | "workspace.forget" | "operator.seed" | "operator.bootstrap"
+                )
         );
         if id == "schedule.add" {
             assert_eq!(

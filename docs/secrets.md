@@ -65,7 +65,7 @@ Ordinary schedules receive no team entries. Approved jobs fill missing names in 
 
 ## Offline access and recovery
 
-The client keeps one encrypted table outside Git under `~/.th/secrets/` and the matching key in macOS Keychain or Linux Secret Service. Linux needs `/usr/bin/secret-tool` from libsecret tools and an accessible user D-Bus session. Keep the key store unlocked for background checks. A timer skips a locked occurrence without a dialog or catch-up. Confirm that the user session and key store remain accessible after restarting or upgrading.
+The client keeps one encrypted table outside Git under `~/.th/secrets/` and the matching key in macOS Keychain or Linux Secret Service. Linux needs `/usr/bin/secret-tool` from libsecret tools and an accessible user D-Bus session. Keep the key store unlocked for background checks. The scheduler skips a locked occurrence without a dialog or catch-up. Confirm that the user session and key store remain accessible after restarting or upgrading.
 
 | Observation | Action |
 | --- | --- |
