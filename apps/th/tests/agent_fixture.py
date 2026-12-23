@@ -286,6 +286,46 @@ def answer_before_observation(sender):
     agent(peer, "reply", rid, "Finished")
     received = wait(sender, rid, "reply_attempt", "completed")
     assert received["reply"]["text"] == "Finished" and len(submissions(peer)) == 1
+    # Desktop can consume both entries before its observer sees completion.
+    # A timeout must not strand that receipt or make another native write.
+    path, record = settled_question(rid)
+    until = time.monotonic() + 5
+    while record["response"]["owner"] is not None:
+        assert time.monotonic() < until
+        time.sleep(.05)
+        record = json.loads(path.read_text())
+    original = record["response"]["turn_id"]
+    record["response"].update(stage="queued", error="AGENT_HOST_TIMEOUT", turn_id=None)
+    for key in ("question", "response"):
+        record[key]["updated"] -= 60
+    def writes(tid):
+        return [e["method"] for e in events(tid)
+                if e["method"] in ("thread/queue/add", "thread/resume", "thread/queue/start")]
+
+    before = [writes(peer), writes(sender)]
+    replace_receipt(path, record)
+    done = wait(sender, rid, "reply_attempt", "completed")
+    assert done["reply_attempt"]["turn_id"] == original
+    done = wait(sender, rid, "question_attempt", "completed")
+    assert done["question_attempt"]["turn_id"] == "finished"
+    assert [writes(peer), writes(sender)] == before
+
+    # A queue ID alone cannot establish a turn. Lack of a match leaves
+    # the original entry alone, even when a new writer could take over.
+    other = thread("no-confirmation", "writer")
+    agent(other, "register", "no-confirmation", "--charter", "Check missing evidence")
+    pending = agent(sender, "tell", "no-confirmation", "Never replay this")["request_id"]
+    wait(sender, pending, "question_attempt", "queued")
+    path, receipt = settled_question(pending)
+    state = native(other)
+    before = writes(other)
+    save(other, dict(state, mode="cold"))
+    receipt["question"]["error"] = "AGENT_HOST_TIMEOUT"
+    receipt["question"]["updated"] -= 60
+    replace_receipt(path, receipt)
+    wait(sender, pending, "question_attempt", "AGENT_OUTCOME_UNCERTAIN", "blocker")
+    assert native(other)["queue"] == state["queue"] and writes(other) == before
+    agent(sender, "cancel", pending)
 
 
 def exercise():

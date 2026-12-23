@@ -373,6 +373,14 @@ impl Attempt {
     pub fn lease(&self) -> Result<File> {
         workspace::lock(&child("locks", true)?.join(format!("attempt-{}", parse(&self.id)?)))
     }
+    pub fn has_receipt(&self) -> bool {
+        self.submitted
+            && (self.native_id.is_some() || self.turn_id.is_some())
+            && matches!(self.stage.as_str(), "queued" | "running")
+    }
+    pub fn timed_out(&self) -> bool {
+        self.has_receipt() && self.error.as_deref() == Some("AGENT_HOST_TIMEOUT")
+    }
     pub fn stopped(&self) -> bool {
         matches!(
             self.stage.as_str(),
@@ -521,8 +529,11 @@ impl Record {
                 .is_some_and(|a| a.uncertain_shutdown() || a.abandoned())
         })
     }
+    fn inactive(&self) -> bool {
+        self.expired() || self.withdrawn || self.exchange.cancelled || self.exchange.retired
+    }
     pub fn direction(&self) -> Option<bool> {
-        if self.expired() || self.withdrawn || self.exchange.cancelled || self.exchange.retired {
+        if self.inactive() {
             return None;
         }
         let reply = self.answer.is_some();
@@ -532,6 +543,24 @@ impl Record {
             return None;
         }
         self.endpoint(reply).map(|_| reply)
+    }
+    // A reply can arrive before the original turn's final notification.
+    // Give the return trip priority. A later check of the question may
+    // only read history, never make it an eligible input again.
+    pub fn work_direction(&self) -> Option<bool> {
+        if self.answer.is_some()
+            && self.recipient.is_some()
+            && (self.sender.is_none()
+                || self
+                    .response
+                    .as_ref()
+                    .is_some_and(|a| a.stage == "completed"))
+            && self.question.as_ref().is_some_and(Attempt::has_receipt)
+            && !self.inactive()
+        {
+            return Some(false);
+        }
+        self.direction()
     }
     pub fn body(&self, reply: bool) -> String {
         let e = &self.exchange;

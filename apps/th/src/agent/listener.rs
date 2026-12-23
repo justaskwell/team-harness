@@ -100,7 +100,7 @@ impl Inbox {
                             .any(|a| a.owner.is_some() || a.uncertain_shutdown());
                         if outstanding
                             || r.route.is_some() && !r.expired()
-                            || r.direction()
+                            || r.work_direction()
                                 .is_some_and(|side| r.attempt(side).is_none_or(|a| !a.stopped()))
                         {
                             self.rows.push(r);
@@ -173,7 +173,7 @@ fn listen(
                         if stop.load(Ordering::Acquire) {
                             break;
                         }
-                        if r.direction().is_some()
+                        if r.work_direction().is_some()
                             && let Err(e) = workers.admit(r, rows, &network)
                         {
                             problems.push(e.code);

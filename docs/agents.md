@@ -1,6 +1,6 @@
 # Connect two Codex conversations
 
-This build recognizes the experimental macOS Codex queue in versions `0.179.0-alpha.5.1` and `0.180.0-alpha.5`. Check `th agent --help` and `th daemon status` on the installed client. An unsupported host, missing account or unavailable project can leave a request pending. The Linux user service supports [schedules](schedules.md). Codex wake-up currently requires macOS.
+This build recognizes the experimental macOS Codex queue in versions `0.179.0-alpha.5.1`, `0.180.0-alpha.5` and `0.180.0-alpha.5.1`. Check `th agent --help` and `th daemon status` on the installed client. An unsupported host, missing account or unavailable project can leave a request pending. The Linux user service supports [schedules](schedules.md). Codex wake-up currently requires macOS.
 
 ## Choose who can wake a conversation
 

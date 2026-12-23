@@ -281,6 +281,32 @@ fn a_late_reply_must_match_the_original_finished_turn() {
 }
 
 #[test]
+fn queue_support_is_limited_to_verified_host_builds() {
+    let fixture = Fixture::new("cold");
+    for (version, supported) in [
+        ("0.179.0-alpha.5.1", true),
+        ("0.180.0-alpha.5", true),
+        ("0.180.0-alpha.5.1", true),
+        ("0.180.0-alpha.5.2", false),
+    ] {
+        let result = Server::open(
+            fixture.command().env("TH_TEST_CODEX_VERSION", version),
+            Duration::from_secs(3),
+            Duration::from_secs(1),
+            Arc::default(),
+            true,
+        );
+        match result {
+            Ok(_) => assert!(supported, "unverified host {version} accepted"),
+            Err(e) => {
+                assert_eq!(e.code, "AGENT_HOST_UNSUPPORTED");
+                assert!(!supported, "verified host {version} rejected");
+            }
+        }
+    }
+}
+
+#[test]
 fn protocol_and_destination_guards_precede_submission() {
     let f = Fixture::new("cold");
     let Err(e) = Server::open(

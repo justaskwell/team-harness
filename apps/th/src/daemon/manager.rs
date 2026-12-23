@@ -3,6 +3,7 @@ use super::{dir, private_file};
 use crate::{Error, Result, runtime, update, workspace};
 use std::{
     env, fs,
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
@@ -270,7 +271,10 @@ impl Manager {
     fn install(&self, file: &Path) -> Result<()> {
         if !self.managed(file)? {
             let parent = file.parent().ok_or_else(conflict)?;
-            fs::create_dir_all(parent)?;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
             workspace::directory(parent, false)?;
             workspace::write(file, self.expected.as_bytes())?;
         }

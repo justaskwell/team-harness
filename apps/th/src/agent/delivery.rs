@@ -33,7 +33,8 @@ impl Job {
         let _directory = lock("registry")?;
         let _request = lock(&self.id)?;
         let mut r = Record::get(&self.id)?;
-        if require_live && (r.direction() != Some(self.reply) || !Registry::load()?.authorized(&r))
+        if require_live
+            && (r.work_direction() != Some(self.reply) || !Registry::load()?.authorized(&r))
         {
             return Err(denied());
         }
@@ -53,7 +54,7 @@ impl Job {
         if a.id != self.attempt
             || a.owner != Some(std::process::id())
             || a.stopped()
-            || r.direction() != Some(self.reply)
+            || r.work_direction() != Some(self.reply)
             || !Registry::load()?.authorized(&r)
         {
             return Err(denied());
@@ -143,24 +144,31 @@ impl Job {
     }
 }
 fn run_job(job: &Job) -> Result<()> {
-    let r = job.live()?;
-    if let Some(route) = &r.route {
+    let mut r = job.live()?;
+    let history_only = |r: &Record| {
+        !job.reply && r.answer.is_some() || r.attempt(job.reply).is_some_and(Attempt::timed_out)
+    };
+    if !history_only(&r)
+        && let Some(route) = &r.route
+    {
         let refreshed = mailbox::check(&route.resolve()?, &r.exchange, &route.device)?;
         polling::import(route, refreshed)?;
+        r = job.live()?;
     }
-    let r = job.live()?;
     let target = r.endpoint(job.reply).ok_or_else(stale)?;
-    host::deliver(
-        host::Delivery {
-            thread: &target.thread,
-            cwd: &target.cwd,
-            account: &target.account,
-            attempt: &job.attempt,
-            body: &r.body(job.reply),
-            submitted: r.attempt(job.reply).is_some_and(|a| a.submitted),
-        },
-        job,
-    )
+    let delivery = host::Delivery {
+        thread: &target.thread,
+        cwd: &target.cwd,
+        account: &target.account,
+        attempt: &job.attempt,
+        body: &r.body(job.reply),
+        submitted: r.attempt(job.reply).is_some_and(|a| a.submitted),
+    };
+    if history_only(&r) {
+        host::check_receipt(&delivery, job)
+    } else {
+        host::deliver(delivery, job)
+    }
 }
 pub fn worker(id: &str, attempt: &str) -> Result<()> {
     let id = parse(id)?;
@@ -171,7 +179,7 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
     }
     let _lease = lock(&format!("attempt-{attempt}"))?;
     let r = Record::get(&id)?;
-    let reply = r.direction().ok_or_else(stale)?;
+    let reply = r.work_direction().ok_or_else(stale)?;
     let thread = r.endpoint(reply).ok_or_else(stale)?.thread.clone();
     let job = Job {
         id,
@@ -308,7 +316,7 @@ impl Workers {
         if self.running.len() >= 4 {
             return Ok(());
         }
-        let Some(reply) = r.direction() else {
+        let Some(reply) = r.work_direction() else {
             return Ok(());
         };
         let target = r.endpoint(reply).ok_or_else(stale)?;
@@ -329,7 +337,7 @@ impl Workers {
                             a.error.as_deref(),
                             Some("AGENT_WORKER_FAILED" | "AGENT_HOST_PAUSED")
                         ));
-                let observing = a.error.is_none()
+                let observing = (a.error.is_none() || a.timed_out())
                     && matches!(a.stage.as_str(), "queued" | "running")
                     && now().saturating_sub(a.updated) >= 30;
                 if !startup && !observing && !network.reconnected(r, a) {
@@ -360,8 +368,11 @@ impl Workers {
             let a = fresh.slot(reply).get_or_insert_with(Attempt::new);
             a.owner = Some(owner);
             a.updated = now();
+            // Preserve the timeout until the worker chooses read-only recovery.
+            if a.retry || !a.timed_out() {
+                a.error = None;
+            }
             a.retry = false;
-            a.error = None;
             let id = a.id.clone();
             fresh.save()?;
             id

@@ -94,9 +94,9 @@ def exercise(home, backend):
                TH_AUTO_UPDATE="0", GIT_CONFIG_NOSYSTEM="1")
     (home / ".gitconfig").write_text("[user]\nname = Test\nemail = test@example.invalid\n")
 
-    def call(*args, code=0):
+    def call(*args, code=0, umask=-1):
         p = subprocess.run([cli, "--non-interactive", "--json", *args], env=env, text=True,
-                           cwd=root if root.exists() else home, timeout=25,
+                           cwd=root if root.exists() else home, timeout=25, umask=umask,
                            stdin=subprocess.DEVNULL, capture_output=True)
         assert p.returncode == code, (args, p.returncode, p.stdout[:1400], p.stderr[:500])
         data = json.loads(p.stdout)["data"]
@@ -129,7 +129,8 @@ def exercise(home, backend):
     failure = home / "fail-start"
     unavailable = home / "manager-unavailable"
     try:
-        started = daemon("start")
+        # A group-friendly shell must not create an unsafe manager directory.
+        started = daemon("start", umask=0o002)
         assert started["daemon_ready"] and not started["autostart_enabled"]
         pid = started["pid"]
         assert daemon("start")["pid"] == pid
@@ -146,9 +147,10 @@ def exercise(home, backend):
             sock.shutdown(socket.SHUT_WR)
             with sock.makefile("rb") as stream:
                 assert json.load(stream)["pid"] == pid
-        assert daemon("enable")["pid"] == daemon("enable")["pid"] == pid
+        assert daemon("enable", umask=0o002)["pid"] == daemon("enable")["pid"] == pid
         path = home / ("Library/LaunchAgents/io.teamharness.daemon.plist" if backend == "launchd"
                        else ".config/systemd/user/io.teamharness.daemon.service")
+        assert path.parent.stat().st_mode & 0o077 == 0
         definition = path.read_text()
         assert "__daemon" in definition and "pulse" not in definition and "record.sh" not in definition
         effects = root / "effects"
@@ -176,6 +178,15 @@ def exercise(home, backend):
         assert not daemon("disable")["autostart_enabled"]
         assert not daemon("disable")["autostart_enabled"]
         assert schedule("status")["saved_revision"] == revision
+        # Leave a pre-existing group-writable directory alone. Never relax
+        # the ownership checks or chmod a user's shared configuration.
+        if backend == "launchd":
+            assert not path.exists()
+            path.parent.chmod(0o770)
+            daemon("enable", code=6)
+            assert stat.S_IMODE(path.parent.stat().st_mode) == 0o770
+            assert not path.exists()
+            path.parent.chmod(0o700)
         failure.touch()
         partial = daemon("enable", code=6)
         assert partial["autostart_enabled"] and not partial["daemon_ready"]

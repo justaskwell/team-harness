@@ -694,6 +694,21 @@ fn dispatch(server: &mut Server, d: &Delivery<'_>, journal: &impl Journal) -> Re
     result
 }
 
+/// Only inspect an existing receipt. A second timeout must not create
+/// an unbounded loop or authorize another queue write.
+pub(super) fn check_receipt(d: &Delivery<'_>, journal: &impl Journal) -> Result<()> {
+    journal.check()?;
+    open(true)
+        .and_then(|mut server| reconcile(&mut server, d, journal))
+        .map_err(|err| {
+            if err.code == "AGENT_HOST_TIMEOUT" {
+                uncertain()
+            } else {
+                err
+            }
+        })
+}
+
 pub(super) fn deliver(d: Delivery<'_>, journal: &impl Journal) -> Result<()> {
     dispatch(&mut open(true)?, &d, journal)
 }

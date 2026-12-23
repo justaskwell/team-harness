@@ -141,7 +141,10 @@ impl Server {
             .and_then(|s| s.split_whitespace().next());
         if hello["platformFamily"] != "unix"
             || hello["platformOs"] != "macos"
-            || !matches!(version, Some("th/0.179.0-alpha.5.1" | "th/0.180.0-alpha.5"))
+            || !matches!(
+                version,
+                Some("th/0.179.0-alpha.5.1" | "th/0.180.0-alpha.5" | "th/0.180.0-alpha.5.1")
+            )
         {
             return Err(protocol());
         }
