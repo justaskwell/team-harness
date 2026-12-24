@@ -135,19 +135,19 @@ fn respond(repo: &Fixture, mut conn: TcpStream, state: &State) {
         block_on(route_with_store(request, setting, repo, &state.tables)).unwrap_or_else(error)
     };
     eprintln!("{} {}", path, response.status());
-    if path == "/service/v1/secrets"
-        && method == Method::Post
-        && response.status() == 200
-        && state.drop_secret_receipt.swap(false, Ordering::AcqRel)
-    {
-        return;
-    }
     if path == "/service/v1/secrets" && state.hold_delivery.load(Ordering::Acquire) {
         state.waiting.store(true, Ordering::Release);
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
         while state.hold_delivery.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
+    }
+    if path == "/service/v1/secrets"
+        && method == Method::Post
+        && response.status() == 200
+        && state.drop_secret_receipt.swap(false, Ordering::AcqRel)
+    {
+        return;
     }
     if path == "/service/v1/checkpoints" && response.status() == 200 {
         state.checkpoints.fetch_add(1, Ordering::Relaxed);

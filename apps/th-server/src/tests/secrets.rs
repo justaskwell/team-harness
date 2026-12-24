@@ -32,7 +32,7 @@ impl Store for Memory {
     }
 }
 
-fn call_store(
+pub(super) fn call_store(
     store: &impl Store,
     headers: Headers,
     path: &str,

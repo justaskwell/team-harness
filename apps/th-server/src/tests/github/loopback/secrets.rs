@@ -398,6 +398,48 @@ fn wait_until(ready: impl Fn() -> bool) {
 
 #[test]
 #[ignore = "requires debug CLI and disposable loopback server"]
+fn cli_to_service_superseded_receipt() {
+    let (origin, state, worker) = start_server();
+    let editor = Profile::new("alex", &origin);
+    editor.init_team();
+    state.hold_delivery.store(true, Ordering::Release);
+    state.drop_secret_receipt.store(true, Ordering::Release);
+    thread::scope(|scope| {
+        let writer = scope.spawn(|| editor.set_entry("SERVICE_TOKEN", TOKEN, 5));
+        wait_until(|| state.waiting.load(Ordering::Acquire));
+
+        // Before the client learns of the lost reply, another device edits
+        // twice and reuses the original request ID at a later revision.
+        let request = |change: Option<&Value>| {
+            let (status, data) = crate::tests::secrets::call_store(
+                &state.tables,
+                member("editor"),
+                "/v1/secrets",
+                change,
+            );
+            assert_eq!(status, 200);
+            data
+        };
+        let first = request(None);
+        let id = first["last_request_id"].as_str().unwrap();
+        for (base, operation) in [("1", "another"), ("2", id)] {
+            request(Some(&json!({
+                "expected_revision":base, "operation_id":operation, "action":"set",
+                "name":"SERVICE_TOKEN", "value":"replacement",
+            })));
+        }
+        state.hold_delivery.store(false, Ordering::Release);
+        let reply = writer.join().unwrap();
+        assert_eq!(reply["code"], "SECRETS_WRITE_UNKNOWN");
+        assert_eq!(reply["data"]["operation_id"], id);
+    });
+    assert_eq!(editor.dry_run(0)["data"]["revision"], "0");
+    assert_eq!(editor.sync_team()["revision"], "3");
+    stop_server(&origin, &state, worker);
+}
+
+#[test]
+#[ignore = "requires debug CLI and disposable loopback server"]
 fn cli_to_service_inflight_logout() {
     check_inflight_logout(false);
 }

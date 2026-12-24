@@ -243,6 +243,14 @@ pub fn change(w: &Workspace, revision: &str, name: &str, value: Option<&str>) ->
             "The local revision changed. Review it before retrying.",
         ));
     }
+    // Only the next revision can acknowledge an edit based on this one.
+    // The service keeps only the latest receipt. An ID can recur later.
+    let successor = revision
+        .parse::<u64>()
+        .ok()
+        .and_then(|base| base.checked_add(1))
+        .ok_or_else(invalid)?
+        .to_string();
     let id = uuid::Uuid::new_v4().simple().to_string();
     let action = if value.is_some() { "set" } else { "delete" };
     let edit = wire::Edit {
@@ -257,6 +265,7 @@ pub fn change(w: &Workspace, revision: &str, name: &str, value: Option<&str>) ->
     let result = wire::request(c, &token, Some(&edit));
     let matches = |reply: &wire::Delivery| {
         reply.last_request_id.as_deref() == Some(&id)
+            && reply.revision == successor
             && matches!(reply.role.as_str(), "owner" | "editor")
     };
     let reply =

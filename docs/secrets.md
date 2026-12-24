@@ -42,7 +42,7 @@ Authorized automation can pipe exact UTF-8 bytes to `th secret set ISSUES_TOKEN 
 
 The service accepts up to 128 entries, 32 KiB per value and 36 KiB for the serialized table including entry metadata and JSON escaping. An oversized edit leaves the old revision intact. The operating system can also limit the total size of arguments and environment.
 
-A write requires verified online access and the revision that you reviewed. On conflict, sync and review the latest table before making a fresh decision. After an interrupted response, the CLI checks the original operation once. If the outcome remains unknown, inspect the team state before repeating anything. If a write succeeded but the local update failed, fix local storage and sync. Do not repeat the write.
+A write requires verified online access and the revision that you reviewed. On conflict, sync and review the latest table before making a fresh decision. After an interrupted response, the CLI checks the original operation once. Only a matching operation ID on the next revision confirms the write. If the outcome remains unknown, sync and inspect the team state before repeating anything. If a write succeeded but the local update failed, fix local storage and sync. Do not repeat the write.
 
 ## Skills and scheduled checks
 
