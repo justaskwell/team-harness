@@ -2,6 +2,27 @@ use super::*;
 use cell_sdk::Headers;
 use serde_json::Value;
 
+#[test]
+fn only_a_missing_kv_key_is_an_empty_record() {
+    for (status, name, absent) in [
+        (404, "not_found", true),
+        (404, "NOT_FOUND", true),
+        (404, "WORKSPACE_NOT_FOUND", false),
+        (404, "OUTCOME_UNKNOWN", false),
+        (403, "NOT_FOUND", false),
+        (503, "not_found", false),
+    ] {
+        let error = cell_sdk::resources::Error {
+            status,
+            name: name.into(),
+            message: String::new(),
+            data: Value::Null,
+            request_id: String::new(),
+        };
+        assert_eq!(missing_key(&error), absent, "{status} {name}");
+    }
+}
+
 fn call(method: Method, path: &str) -> Response {
     futures::executor::block_on(handle(Request::new(
         method,

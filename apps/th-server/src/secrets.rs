@@ -38,10 +38,7 @@ pub(super) struct WorkspaceKv;
 
 impl Store for WorkspaceKv {
     async fn load(&self) -> Result<Option<resources::Entry<Record>>> {
-        resources::workspace()
-            .map_err(|_| UNAVAILABLE)?
-            .kv()
-            .get_entry(KV_KEY)
+        crate::workspace_entry(KV_KEY)
             .await
             .map_err(|_| UNAVAILABLE)
     }
@@ -59,7 +56,9 @@ impl Store for WorkspaceKv {
             .await
             .map(|_| ())
             .map_err(|error| match error.status {
-                _ if error.name == "outcome_unknown" => UNKNOWN,
+                _ if matches!(error.name.as_str(), "outcome_unknown" | "OUTCOME_UNKNOWN") => {
+                    UNKNOWN
+                }
                 409 | 412 => CONFLICT,
                 413 => LIMIT,
                 _ => UNKNOWN,

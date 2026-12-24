@@ -7,6 +7,23 @@ use serde_json::json;
 mod mailbox;
 mod secrets;
 
+// SDK 0.13 converts a lowercase key-not-found response to None. The hosted
+// runtime uses NOT_FOUND. Normalize only the result of an individual KV get,
+// never a failed Workspace lookup or an arbitrary 404.
+async fn workspace_entry<T: serde::de::DeserializeOwned>(
+    key: &str,
+) -> cell_sdk::resources::Result<Option<cell_sdk::resources::Entry<T>>> {
+    let kv = cell_sdk::resources::workspace()?.kv();
+    match kv.get_entry(key).await {
+        Err(e) if missing_key(&e) => Ok(None),
+        other => other,
+    }
+}
+
+fn missing_key(e: &cell_sdk::resources::Error) -> bool {
+    e.status == 404 && matches!(e.name.as_str(), "NOT_FOUND" | "not_found")
+}
+
 const SIGN_IN: Error = Error::new(401, "login_required", "Sign in to this team.");
 const DENIED: Error = Error::new(403, "access_denied", "Verify the team membership and role.");
 

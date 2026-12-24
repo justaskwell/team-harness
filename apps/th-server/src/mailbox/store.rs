@@ -28,7 +28,7 @@ fn kv() -> Result<resources::Kv> {
 
 fn failure(error: &resources::Error) -> Error {
     match error.status {
-        _ if error.name == "outcome_unknown" => UNAVAILABLE,
+        _ if matches!(error.name.as_str(), "outcome_unknown" | "OUTCOME_UNKNOWN") => UNAVAILABLE,
         401 | 403 => DENIED,
         409 | 412 => Error::new(
             409,
@@ -47,7 +47,9 @@ fn failure(error: &resources::Error) -> Error {
 
 impl Store for WorkspaceKv {
     async fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<Entry<T>>> {
-        kv()?.get_entry(key).await.map_err(|err| failure(&err))
+        crate::workspace_entry(key)
+            .await
+            .map_err(|err| failure(&err))
     }
 
     async fn put<T: Serialize>(
@@ -73,7 +75,7 @@ impl Store for WorkspaceKv {
     async fn remove(&self, key: &str, version: &str) -> Result<()> {
         match kv()?.delete_if_version(key, version).await {
             Ok(_) => Ok(()),
-            Err(e) if e.status == 404 => Ok(()),
+            Err(e) if crate::missing_key(&e) => Ok(()),
             Err(e) => Err(failure(&e)),
         }
     }
