@@ -58,6 +58,13 @@ class Host:
         self.owned = None
         self.dormant = 0
         self.pending = None
+        self.notified = False
+
+    def notify(self, profile):
+        self.notified = True
+        emit({"method": "account/updated", "params": {
+            "authMode": profile.get("auth_mode", "chatgpt"),
+            "reason": profile.get("reason", "workspaceRoutingReady")}})
 
     def process(self, method, params):
         if method == "initialize":
@@ -75,8 +82,23 @@ class Host:
                 save_profile(self.thread, profile)
                 return {"error": {"code": -32603, "message": "private host detail"}}
             user = profile.get("account", "test-user")
+            route = {"chatgptAccountId": "test", "backendOrigin": "https://example.org"}
+            if profile.get("missing_routes", 0):
+                profile["missing_routes"] -= 1
+                save_profile(self.thread, profile)
+                route = None
+            elif self.notified:
+                changed = profile.get("changed")
+                if changed == "user":
+                    user = "different"
+                elif changed in route:
+                    route[changed] = "different"
+                elif changed == "error":
+                    return failure("sensitive detail")
+                elif changed == "repeat":
+                    self.notify(profile)
             return result({"account": {"type": "chatgpt"} if user else None, "userId": user,
-                           "requiresOpenaiAuth": True, "workspaceRouting": {"chatgptAccountId": "test"}})
+                           "requiresOpenaiAuth": True, "workspaceRouting": route})
 
         tid = (params.get("includedThreadIds") or [params.get("threadId")])[0]
         if not tid or Path(tid).name != tid or self.thread not in (None, tid):
@@ -87,6 +109,8 @@ class Host:
         with (ROOT / (tid + ".events.jsonl")).open("a") as log:
             print(json.dumps({"method": method, "params": params, "pid": os.getpid(),
                               "parent": os.getppid(), "group": os.getpgrp()}), file=log)
+        if not self.notified and p.get("notify") == method:
+            self.notify(p)
         if method == "thread/list":
             assert params.get("includedThreadIds") == [tid] and params["currentAccountOnly"]
             visible = p and (params["archived"] == (mode == "archived") or mode == "conflict")

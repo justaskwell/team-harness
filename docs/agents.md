@@ -6,6 +6,8 @@ This build recognizes the experimental macOS Codex queue in versions `0.179.0-al
 
 Even read-only checks start a private Codex App Server. It needs writable local Codex state. If the tool sandbox prevents this, request approval for the exact `th agent` command through Codex. `AGENT_HOST_PERMISSION_REQUIRED` indicates a blocked verification. Repeating it with unchanged permissions cannot resolve the problem. For `AGENT_HOST_STATE_UNAVAILABLE`, check that the original profile can open its database. Keep the same profile and leave sandbox policy intact. After a real disconnect, inspect the request and any effects before retrying.
 
+Codex can finish discovering the workspace after the first account check. On that notification, th verifies the user, workspace and backend again before trusting the result. `AGENT_HOST_ROUTING_UNAVAILABLE` means the workspace details were incomplete. Restore connectivity and inspect status from the original conversation. For `AGENT_HOST_MISMATCH`, check the selected account and project. A failed check gives no permission to act or to resend a message.
+
 Run registration from the intended Codex thread in its project. Choose a short name and describe the work that future callers should bring to it. A registered peer under the same OS user on this computer can discover it and start a turn. This can consume the recipient's model allowance. Each conversation keeps its own project, execution permissions and approval policy.
 
 In the identity project, ask the agent to run

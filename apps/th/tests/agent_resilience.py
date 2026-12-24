@@ -126,6 +126,36 @@ def access(d, state):
     state.items = [notice(d.enroll(), rid, "Check the current access")]
     d.cli("daemon", "start")
     d.wait(rid, "live", lambda r: r.get("current_input") and r["authorized"])
+    # A fresh reader can get routing discovery just after account/read.
+    # The original native turn and team authorization must still match.
+    profile = json.loads(d.profile.read_text())
+    def update(**fields):
+        tmp = d.profile.with_suffix(".next")
+        tmp.write_text(json.dumps(dict(profile, **fields)))
+        tmp.replace(d.profile)
+    for phase in ("thread/list", "thread/read", "thread/turns/list"):
+        update(notify=phase)
+        same = d.cli("agent", "status", rid)
+        assert same["current_input"] and same["authorized"], phase
+    for changed in ("user", "chatgptAccountId", "backendOrigin", "repeat"):
+        update(notify="thread/read", changed=changed)
+        d.cli("agent", "status", rid, denied="AGENT_HOST_MISMATCH")
+        d.cli("agent", "reply", rid, "Do not reply", denied="AGENT_HOST_MISMATCH")
+    update(notify="thread/read", changed="error")
+    d.cli("agent", "status", rid, denied="AGENT_HOST_RPC_FAILED")
+    for fields in (dict(reason="unknown"), dict(auth_mode=None), dict(reason=None)):
+        update(notify="thread/read", **fields)
+        d.cli("agent", "status", rid, denied="AGENT_HOST_MISMATCH")
+    update(notify="thread/turns/list", changed="user")
+    changed = d.cli("agent", "status", rid)
+    assert not changed["current_input"] and changed["blocker"] == "AGENT_HOST_MISMATCH"
+    for fields, code in ((dict(mode="archived"), "AGENT_HOST_ARCHIVED"),
+                         (dict(account=None), "AGENT_HOST_LOGIN_REQUIRED"),
+                         (dict(account="another"), "AGENT_ACCESS_REQUIRED")):
+        update(**fields)
+        d.cli("agent", "status", rid, denied=code)
+    update()
+    assert len(d.turns()) == 1 and not state.items[0]["reply"]
     # Loopback sessions are injected per process. Model the same local
     # credential lookup as after logout without touching the native store.
     signed_out = copy(d)

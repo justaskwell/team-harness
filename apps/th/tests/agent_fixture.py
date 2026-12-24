@@ -460,7 +460,10 @@ def exercise():
     save(identity, original)
     assert agent(identity, "status", rid)["current_input"]
     result = "Revision 42, test the callback."
+    # Route discovery while verifying native input must not duplicate a reply.
+    save(identity, dict(original, notify="thread/turns/list"))
     agent(identity, "reply", rid, result)
+    assert len(submissions(identity)) == 1
     owner = native(identity)
     owner["turns"][-1].update(status="completed", completedAt=1)
     save(identity, owner)

@@ -135,7 +135,8 @@ pub(super) struct Server {
     last_progress: Instant,
     pub(super) pending: Option<(String, String)>,
     pub(super) reaped: bool,
-    pub(super) account_verified: bool,
+    pub(super) account: Option<String>,
+    routing_ready: bool,
 }
 
 impl Server {
@@ -197,7 +198,8 @@ impl Server {
             last_progress: Instant::now(),
             pending: None,
             reaped: false,
-            account_verified: false,
+            account: None,
+            routing_ready: false,
         };
         let hello = server.call("initialize", json!({
             "clientInfo":{"name":"th","title":"Team Harness","version":env!("CARGO_PKG_VERSION")},
@@ -295,8 +297,18 @@ impl Server {
         let Some(method) = message["method"].as_str() else {
             return Ok(false);
         };
-        if self.account_verified && method == "account/updated" {
-            return Err(super::mismatch());
+        if self.account.is_some() && method == "account/updated" {
+            // Initial route discovery can finish after account/read. It is
+            // the only same-owner notification defined by this protocol.
+            let params = &message["params"];
+            if self.routing_ready
+                || message.get("id").is_some()
+                || params["authMode"] != "chatgpt"
+                || params["reason"] != "workspaceRoutingReady"
+            {
+                return Err(super::mismatch());
+            }
+            self.routing_ready = true;
         }
         if let Some((thread, turn)) = &self.watching
             && (method.starts_with("item/") || method == "thread/tokenUsage/updated")
@@ -346,10 +358,29 @@ impl Server {
                 break;
             }
         }
+        self.check_routing()
+    }
+
+    // Finish the outstanding RPC before reading again on the same stream.
+    // Keep the flag set until verified so a second update fails closed.
+    fn check_routing(&mut self) -> Result<()> {
+        if self.routing_ready {
+            let current = self.exchange("account/read", json!({"refreshToken":false}))?;
+            if self.account.as_ref() != Some(&super::account_key(&current)?) {
+                return Err(super::mismatch());
+            }
+            self.routing_ready = false;
+        }
         Ok(())
     }
 
     pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        let result = self.exchange(method, params)?;
+        self.check_routing()?;
+        Ok(result)
+    }
+
+    fn exchange(&mut self, method: &str, params: Value) -> Result<Value> {
         if Instant::now() >= self.deadline {
             return Err(timeout());
         }

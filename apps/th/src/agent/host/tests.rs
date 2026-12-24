@@ -224,6 +224,48 @@ fn a_transient_account_read_is_bounded_and_never_repeats_a_write() {
 }
 
 #[test]
+fn incomplete_routing_shares_the_account_retry_budget() {
+    let f = Fixture::new("cold");
+    let mut profile = f.profile();
+    let expected = identity(&mut f.server(), "thread").unwrap();
+    profile["missing_routes"] = json!(1);
+    f.save(&profile);
+    assert_eq!(identity(&mut f.server(), "thread").unwrap(), expected);
+    for errors in [0, 1] {
+        profile["missing_routes"] = json!(3);
+        profile["transient_reads"] = json!(errors);
+        f.save(&profile);
+        let mut server = f.server();
+        let err = identity(&mut server, "thread").unwrap_err();
+        assert_eq!(err.code, "AGENT_HOST_ROUTING_UNAVAILABLE");
+        assert!(server.account.is_none());
+        assert_eq!(f.profile()["missing_routes"], 1 + errors);
+    }
+}
+
+#[test]
+fn late_route_discovery_rechecks_without_replaying_queue_writes() {
+    for changed in [false, true] {
+        let f = Fixture::new("cold");
+        let mut profile = f.profile();
+        profile["notify"] = json!("thread/queue/add");
+        if changed {
+            profile["changed"] = json!("chatgptAccountId");
+        }
+        f.save(&profile);
+        let result = f.dispatch(false);
+        if changed {
+            assert_eq!(result.unwrap_err().code, "AGENT_HOST_MISMATCH");
+            assert_eq!(f.events("thread/resume"), 0);
+        } else {
+            result.unwrap();
+            assert_eq!(f.events("thread/resume"), 1);
+        }
+        assert_eq!(f.events("thread/queue/add"), 1);
+    }
+}
+
+#[test]
 fn cold_delivery_waits_past_idle_and_reconciles_the_exact_turn() {
     let fixture = Fixture::new("lag");
     fixture.dispatch(false).unwrap();

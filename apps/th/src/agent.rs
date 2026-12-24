@@ -532,26 +532,13 @@ fn reconcile_shutdown(
     Ok(r)
 }
 
-// A transport failure cannot establish that the current conversation
-// lacks access. Only an attended non-reply command can ask its owner.
+// Only an attended non-reply command can fall back to owner approval.
+// Preserve the verification failure for an unattended caller.
 fn receipt_caller(allow_owner: bool) -> Result<Option<(Binding, host::Reader)>> {
     match directory::caller_with_reader() {
         Ok(binding) => Ok(Some(binding)),
-        Err(e)
-            if !allow_owner
-                && matches!(
-                    e.code.as_str(),
-                    "AGENT_HOST_RPC_FAILED"
-                        | "AGENT_HOST_TIMEOUT"
-                        | "AGENT_HOST_DISCONNECTED"
-                        | "AGENT_HOST_PERMISSION_REQUIRED"
-                        | "AGENT_HOST_STATE_UNAVAILABLE"
-                        | "AGENT_HOST_UNAVAILABLE"
-                ) =>
-        {
-            Err(e)
-        }
-        Err(_) => Ok(None),
+        Err(_) if allow_owner => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

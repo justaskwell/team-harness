@@ -241,15 +241,23 @@ fn visible(server: &mut Server, thread: &str) -> Result<()> {
 
 fn identity(server: &mut Server, thread: &str) -> Result<String> {
     visible(server, thread)?;
-    // Retry only the read-only internal error, within the same host deadline.
-    // An explicit denial, a disconnect or an uncertain write never gets replayed.
-    let read = |s: &mut Server| s.call("account/read", json!({"refreshToken":false}));
-    let account = match read(server) {
-        Err(e) if e.code == "AGENT_HOST_RPC_FAILED" && e.data["rpc_code"] == -32603 => {
+    // Both transient conditions share one retry and the original deadline.
+    let read =
+        |s: &mut Server| account_key(&s.call("account/read", json!({"refreshToken":false}))?);
+    let key = match read(server) {
+        Err(e)
+            if e.code == "AGENT_HOST_ROUTING_UNAVAILABLE"
+                || e.code == "AGENT_HOST_RPC_FAILED" && e.data["rpc_code"] == -32603 =>
+        {
             read(server)?
         }
         result => result?,
     };
+    server.account = Some(key.clone());
+    Ok(key)
+}
+
+fn account_key(account: &Value) -> Result<String> {
     let Some(user) = account["userId"]
         .as_str()
         .filter(|v| !v.is_empty() && account["account"]["type"] == "chatgpt")
@@ -260,12 +268,17 @@ fn identity(server: &mut Server, thread: &str) -> Result<String> {
             "Sign in to Codex in the original account",
         ));
     };
-    let identity = json!([
-        user,
-        account["workspaceRouting"]["chatgptAccountId"],
-        account["workspaceRouting"]["backendOrigin"]
-    ]);
-    server.account_verified = true;
+    let route = &account["workspaceRouting"];
+    if ["chatgptAccountId", "backendOrigin"]
+        .iter()
+        .any(|field| route[field].as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return Err(blocked(
+            "AGENT_HOST_ROUTING_UNAVAILABLE",
+            "Check the Codex workspace connection and verify the original conversation again",
+        ));
+    }
+    let identity = json!([user, route["chatgptAccountId"], route["backendOrigin"]]);
     Ok(format!(
         "{:x}",
         Sha256::digest(identity.to_string().as_bytes())
@@ -466,7 +479,7 @@ fn mismatch() -> Error {
 }
 
 // One private server per attempt. The provider lookup can take longer than
-// the destination lock budget. Reject account updates on this connection.
+// the destination lock budget. Pin the full identity for this connection.
 fn verify_account(server: &mut Server, d: &Delivery<'_>) -> Result<()> {
     if identity(server, d.thread)? != d.account {
         return Err(mismatch());
