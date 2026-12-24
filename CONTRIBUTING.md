@@ -44,6 +44,7 @@ Run `make verify` at the repository root. It checks the dependency graph, format
 | `make test` | Run the workspace tests, including real Git, loopback servers and private terminals |
 | `make build` | Build both release targets |
 | `make integration` | Run CLI to service tests with local Git, isolated accounts, terminal and Secrets fixtures |
+| `python3 -B scripts/secrets_cell.py` | With the Cargo cache populated and Cell CLI available, check Secrets permissions, concurrent writes and backup recovery in two disposable local environments with synthetic keys |
 | `make package-cli` | Write a platform archive, checksums and standalone Skill under `target/distribution/` |
 | `TH_TEST_LARGE_HISTORY=1 cargo test -p th --locked --test git_flow -- --nocapture` | Exercise 100 and 256 MiB synthetic Git histories locally. Allow several GiB of free space. |
 

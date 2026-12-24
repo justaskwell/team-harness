@@ -20,12 +20,14 @@ def check(condition, stage):
 
 
 class Sandbox:
-    def __init__(self, root, cell):
+    def __init__(self, root, cell, *, source=None):
         self.root = root
         self.cell = cell
-        self.realm, self.team, self.other, self.user, self.peer = (
-            str(uuid.uuid4()) for _ in range(5)
-        )
+        if source is None:
+            self.realm, self.team, self.user = (str(uuid.uuid4()) for _ in range(3))
+        else:
+            self.realm, self.team, self.user = source.realm, source.team, source.user
+        self.other, self.peer = (str(uuid.uuid4()) for _ in range(2))
         self.env = {
             "PATH": os.environ["PATH"],
             "HOME": str(root),
@@ -53,10 +55,10 @@ class Sandbox:
             stream.write("TH_SECRETS_KEK=" + base64.b64encode(os.urandom(32)).decode() + "\n")
 
     @contextmanager
-    def role(self, role):
+    def role(self, role, *, config=None):
         args = [self.cell, "dev", "--no-watch", "--realm", self.realm,
                 "--user", self.user, "--user", self.peer, "--workspace", self.team,
-                "--workspace", self.other, "--workspace-role", role, "--env-file", self.config]
+                "--workspace", self.other, "--workspace-role", role, "--env-file", config or self.config]
         dev = subprocess.Popen(args, cwd=self.app, env=self.env, start_new_session=True,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -93,16 +95,36 @@ class Sandbox:
         check(actual in (status if isinstance(status, tuple) else (status,)), "HTTP status")
         return reply["body"]
 
-    def stored(self):
-        row = self.call("resource", "kv", "get", "--realm", self.realm,
-                        "--workspace", self.team, "--input", "-",
-                        body={"key": "team-harness/secrets/v1", "data_scope": "workspace"})
-        return row["value"]
+    def record(self, action, **options):
+        return self.call("resource", "kv", action, "--realm", self.realm,
+                         "--workspace", self.team, "--input", "-",
+                         body={"key": "team-harness/secrets/v1", "data_scope": "workspace", **options})
 
 
 def write(revision, value, name="UNLISTED"):
     return {"expected_revision": revision, "operation_id": uuid.uuid4().hex,
             "name": name, "value": value, "action": "set"}
+
+
+def verify_restore(source, backup, expected):
+    # Start with empty local storage and an independent wrapping key.
+    with tempfile.TemporaryDirectory(prefix="th-restore-") as home:
+        restored = Sandbox(Path(home), source.cell, source=source)
+        with restored.role("editor"):
+            restored.record("set", value=backup, if_absent=True)
+            for change in (None, write(expected["revision"], "rejected")):
+                error = restored.request(change, status=503)
+                check(error.get("name") == "secrets_unavailable"
+                      and "snapshot" not in error and "key" not in error, "mismatched key")
+            check(restored.record("get")["value"] == backup, "preserved backup")
+
+        with restored.role("editor", config=source.config):
+            check(restored.request() == expected, "restored team revision and data key")
+            updated = restored.request(write(expected["revision"], secrets.token_urlsafe()))
+            check(int(updated["revision"]) == int(expected["revision"]) + 1
+                  and updated["key"] != expected["key"] and restored.request() == updated,
+                  "conditional update after restore")
+        print("Isolated backup restore, mismatched key rejection and next update passed.")
 
 
 def exercise(local):
@@ -132,7 +154,7 @@ def exercise(local):
         check(latest in replies and latest["revision"] == "2", "conditional write")
         copy = local.request(peer=True)
         check(copy["key"] == latest["key"] and copy["last_request_id"] is None, "peer sync")
-        stored = local.stored()
+        stored = local.record("get")["value"]
         serialized = json.dumps(stored)
         check(stored["snapshot"] == latest["snapshot"]
               and all(c["value"] not in serialized for c in candidates)
@@ -149,6 +171,8 @@ def exercise(local):
         local.request(write("2", "forbidden"), status=403)
         check(local.request() == viewer, "viewer write denial")
         print("Viewer report and write denial passed.")
+
+    verify_restore(local, stored, latest)
 
 
 if __name__ == "__main__":
