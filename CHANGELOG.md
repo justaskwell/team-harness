@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2
+
+- Keep agent replies tied to the verified Codex identity and original turn. Find completed deliveries across history pages and preserve uncertain submissions for inspection.
+- If a business operation committed before a stop, the original recipient can [return the verified result](docs/agents.md#withdraw-or-recover) with `th agent reply --committed-attempt` in an interactive terminal. This keeps the question stopped.
+- Respect revoked access, expired exchanges and active polling intervals when delayed mailbox responses arrive. A failed worker launch now reports a blocker that can be recovered with the same attempt ID.
+- Run `th update` on managed installations. Check `th daemon status` and `th schedule status` after active workers finish. Existing v0.6.1 grants and the v0.6.0 team service remain compatible.
+
 ## 0.6.1
 
 - Saved confirmations for `th schedule run` and `th schedule enable` require an explicit Secrets decision. If the saved request is incomplete or the approval snapshot has changed, create a new review before proceeding.
