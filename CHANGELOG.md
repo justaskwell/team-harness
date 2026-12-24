@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1
+
+- Saved confirmations for `th schedule run` and `th schedule enable` require an explicit Secrets decision. If the saved request is incomplete or the approval snapshot has changed, create a new review before proceeding.
+- Ordinary recurring approvals now record `secrets: null`. Existing 0.6.0 approvals and run history remain usable. Access to an empty Secrets table still requires a separate approval.
+- Upgrade managed installations with `th update`. Check `th daemon status` and `th schedule status` after active jobs finish. This client works with the v0.6.0 service.
+
 ## 0.6.0
 
 - Run approved schedules through [one service per OS user](docs/schedules.md#manage-the-user-service) on macOS and Linux. Before upgrading, [disable previous task timers](docs/schedules.md#upgrade-from-per-task-timers) with the older client. Review each schedule again after the upgrade.

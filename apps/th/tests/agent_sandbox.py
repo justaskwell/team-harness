@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
                     child.wait(timeout=3)
 
     hello = dict(id=1, method="initialize",
-                 params=dict(clientInfo=dict(name="th", version="0.6.0"),
+                 params=dict(clientInfo=dict(name="th", version="0.6.1"),
                              capabilities=dict(experimentalApi=True)))
     host = [codex, "app-server", "--stdio"]
     assert '"userAgent"' in initialize(host).stdout
