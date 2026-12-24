@@ -108,7 +108,10 @@ def collision(d, state):
     assert state.reads[:2] == [None, "next"]
     inbox = d.cli("agent", "inbox")["items"]
     assert len(inbox) == 4 and len({r["request_id"] for r in inbox}) == 4
-    assert d.cli("agent", "status", rid)["text"] == "0"
+    first = d.cli("agent", "status", rid)
+    assert first["text"] == "0"
+    assert first["team"] == "demo" and first["remote"]["connection_id"] == "connection"
+    assert all(row["team"] == "demo" for row in inbox)
     d.cli("daemon", "restart")
     time.sleep(1)
     assert len(d.cli("agent", "inbox")["items"]) == 4 and not d.turns()

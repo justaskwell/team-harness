@@ -107,7 +107,9 @@ fn open(delivery: bool) -> Result<Server> {
             signal_hook::flag::register(sig, stop.clone())?;
         }
     }
-    let (seconds, cleanup) = if delivery { (117, 3) } else { (4, 1) };
+    // Account verification may contact the provider even without a token
+    // refresh. Keep its budget outside the shorter delivery admission lock.
+    let (seconds, cleanup) = if delivery { (117, 3) } else { (16, 1) };
     Server::open(
         &mut command,
         Duration::from_secs(seconds),
@@ -129,6 +131,7 @@ pub(super) fn current(
     account: &str,
     attempt: &str,
     body: &str,
+    pinned_turn: Option<&str>,
 ) -> Result<bool> {
     let mut server = open(false)?;
     let (verified, info) = inspect(&mut server, thread)?;
@@ -136,7 +139,9 @@ pub(super) fn current(
         return Ok(false);
     }
     let (turns, _) = history(&mut server, thread, None)?;
-    Ok(server.pending.is_none() && is_current(&info, &turns, attempt, body))
+    Ok(server.pending.is_none()
+        && pinned_turn.is_none_or(|id| turns.first().is_some_and(|turn| turn["id"] == id))
+        && is_current(&info, &turns, attempt, body))
 }
 
 /// A recipient may submit a late answer before the daemon observes

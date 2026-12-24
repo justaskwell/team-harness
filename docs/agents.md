@@ -57,6 +57,8 @@ Team registration shares a profile including the account, device and peer identi
 
 `th daemon status --json` shows the last successful check, current interval, reason and next check for each route. Conversations on the same connection, Workspace, account and device share a read. An idle route checks every 10 seconds, an active exchange after 2 seconds and an outstanding question after 5 seconds. Quiet routes return through 5 seconds to 10 seconds. Sending and withdrawing can proceed during a read. Empty checks start no Codex turns. Offline recipients can collect saved messages until the exchange expires seven days after creation. Check `remote` on the receipt for the service version, device acknowledgements, withdrawal and expiry.
 
+For team requests, `agent status` and `agent inbox` show the local team alias in `team` and the original connection ID in `remote.connection_id`. If the alias can no longer be verified, `team` falls back to that ID. A failed check of the current Codex input leaves `current_input` false. Inspect the blocker before trying again.
+
 A known denial suspends the affected route across daemon restarts. The local status check reads that denial and the current session. It cannot discover a new server-side revocation while disconnected. Restore access and sign in again or explicitly revalidate the team registration. A saved answer remains local until the service acknowledges it. A `retired` receipt can show a withdrawal or an earlier answer without waking a replacement.
 
 ## Withdraw or recover

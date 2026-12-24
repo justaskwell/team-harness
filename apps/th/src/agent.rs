@@ -290,16 +290,22 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
             })
         })
         .collect::<Vec<_>>();
-    let remote=r.route.as_ref().map(|_|json!({"request_id":e.request_id,"retired":e.retired,"version":e.version,"stored":e.version>0,"received":e.received,"reply_saved":e.reply.is_some(),"reply_received":e.reply_received,"expires_at":e.expires_at,"withdrawn":e.cancelled,"withdrawal_pending":polling::withdrawal_pending(r)}));
+    let team = r.route.as_ref().map(|route| {
+        route
+            .resolve()
+            .ok()
+            .and_then(|c| c.record["alias"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| route.connection.clone())
+    });
+    let remote=r.route.as_ref().map(|route|json!({"connection_id":route.connection,"request_id":e.request_id,"retired":e.retired,"version":e.version,"stored":e.version>0,"received":e.received,"reply_saved":e.reply.is_some(),"reply_received":e.reply_received,"expires_at":e.expires_at,"withdrawn":e.cancelled,"withdrawal_pending":polling::withdrawal_pending(r)}));
     json!({"request_id":r.id(),"kind":e.kind,"stage":state,"sender":public(&e.sender),"recipient":public(&e.recipient),
         "issued_at":r.issued,"text":e.text,"cancelled":r.withdrawn||e.cancelled,"reply":r.answer,"question_attempt":attempt(r.question.as_ref()),"reply_attempt":attempt(r.response.as_ref()),
-        "prior_attempts":prior,"team":r.route.as_ref().map(|r|&r.connection),"remote":remote,"listener_ready":ready,"next_action":next,"current_input":false,"authorized":allowed,"blocker":problem})
+        "prior_attempts":prior,"team":team,"remote":remote,"listener_ready":ready,"next_action":next,"current_input":false,"authorized":allowed,"blocker":problem})
 }
 fn participant(b: Option<&Binding>, r: &Record) -> bool {
     b.is_some_and(|v| r.sender.as_ref() == Some(v) || r.recipient.as_ref() == Some(v))
 }
-fn inspect(r: &Record, reg: &Registry, b: Option<&Binding>) -> Value {
-    let mut row = view(r, reg, daemon::listening());
+fn inspect(r: &Record, reg: &Registry, b: Option<&Binding>) -> Result<Value> {
     let reply = r.answer.is_some();
     if let Some(b) = b
         && r.endpoint(reply) == Some(b)
@@ -313,14 +319,46 @@ fn inspect(r: &Record, reg: &Registry, b: Option<&Binding>) -> Value {
             Some("AGENT_HOST_STOPPED" | "AGENT_HOST_APPROVAL" | "AGENT_HOST_PAUSED")
         )
         && reg.authorized(r)
-        && host::current(&b.thread, &b.cwd, &b.account, &attempt.id, &r.body(reply))
-            .unwrap_or(false)
-        && Record::get(r.id()).is_ok_and(|fresh| fresh == *r)
-        && Registry::load().is_ok_and(|fresh| fresh.authorized(r))
     {
-        row["current_input"] = json!(true);
+        let current = host::current(
+            &b.thread,
+            &b.cwd,
+            &b.account,
+            &attempt.id,
+            &r.body(reply),
+            attempt.turn_id.as_deref(),
+        );
+        let mut fresh = Record::get(r.id())?;
+        if fresh.sender != r.sender
+            || fresh.recipient != r.recipient
+            || fresh.route != r.route
+            || !fresh.exchange.same_request(&r.exchange)
+        {
+            return Err(stale());
+        }
+        let latest = Registry::load()?;
+        let mut row = view(&fresh, &latest, daemon::listening());
+        // A worker may refresh its lease while Codex answers. Compare the
+        // complete receipt except for a forward tick of this one timestamp.
+        if let Some(a) = fresh.slot(reply)
+            && a.updated >= attempt.updated
+        {
+            a.updated = attempt.updated;
+        }
+        if fresh == *r && row["authorized"] == true && fresh.shutdown().is_none() {
+            match current {
+                Ok(live) => row["current_input"] = json!(live),
+                Err(error) if row["blocker"].is_null() => {
+                    row["blocker"] = json!(error.code);
+                    row["next_action"] =
+                        json!("Check the original Codex session and inspect status again.");
+                }
+                Err(_) => (),
+            }
+        }
+        return Ok(row);
     }
-    row
+    Ok(view(r, reg, daemon::listening()))
 }
 fn modify(op: &str, r: &mut Record, reg: &Registry, reply: Option<Reply>) -> Result<()> {
     match op {
@@ -501,9 +539,30 @@ fn reconcile_shutdown(
     Ok(r)
 }
 
+// A transport failure cannot establish that the current conversation
+// lacks access. Only an attended non-reply command can ask its owner.
+fn receipt_caller(allow_owner: bool) -> Result<Option<Binding>> {
+    match caller() {
+        Ok(binding) => Ok(Some(binding)),
+        Err(e)
+            if !allow_owner
+                && matches!(
+                    e.code.as_str(),
+                    "AGENT_HOST_RPC_FAILED"
+                        | "AGENT_HOST_TIMEOUT"
+                        | "AGENT_HOST_DISCONNECTED"
+                        | "AGENT_HOST_UNAVAILABLE"
+                ) =>
+        {
+            Err(e)
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
     let id = parse(m.get_one::<String>("id").unwrap())?;
-    let b = caller().ok();
+    let b = receipt_caller(interactive && op != "agent.reply")?;
     let initial = Record::get(&id)?;
     let first = Registry::load()?;
     if op == "agent.recover"
@@ -549,7 +608,7 @@ fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
         if !admitted && (Record::get(&id)? != initial || Registry::load()? != first) {
             return Err(stale());
         }
-        return Ok(inspect(&initial, &first, b.as_ref()));
+        return inspect(&initial, &first, b.as_ref());
     }
     if op == "agent.reply" && !first.authorized(&initial) {
         return Err(denied());

@@ -222,6 +222,34 @@ def reused_group(sender):
             other.wait(timeout=3)
 
 
+def live_receipt_changes(sender):
+    peer = thread("heartbeat", "dequeue")
+    agent(peer, "register", "heartbeat", "--charter", "Check an active question")
+    rid = agent(sender, "ask", "heartbeat", "Verify status")["request_id"]
+    wait(sender, rid, "question_attempt", "running")
+    path, record = settled_question(rid)
+    before = record["question"]
+    assert agent(peer, "status", rid)["current_input"]
+    save(peer, dict(native(peer), during_read=[rid, "unavailable"]))
+    unavailable = agent(peer, "status", rid)
+    assert not unavailable["current_input"] and unavailable["blocker"] == "AGENT_HOST_RPC_FAILED"
+    assert agent(peer, "status", rid)["blocker"] is None
+    for change in ("heartbeat", "different_turn", "withdraw"):
+        replace_receipt(path, record)
+        save(peer, dict(native(peer), during_read=[rid, change]))
+        view = agent(peer, "status", rid)
+        after = json.loads(path.read_text())["question"]
+        assert after["updated"] == before["updated"] + 1
+        assert view["current_input"] == (change == "heartbeat"), change
+        if change == "heartbeat":
+            assert view["question_attempt"]["updated_at"] == after["updated"]
+        if change == "different_turn":
+            assert not agent(peer, "status", rid)["current_input"]
+        if change == "withdraw":
+            assert view["cancelled"] and not view["authorized"]
+    assert len(submissions(peer)) == 1
+
+
 def interrupted_snapshot(sender):
     peer = thread("stalled", "dequeue")
     agent(peer, "register", "stalled", "--charter", "Check a frozen host")
@@ -283,7 +311,14 @@ def answer_before_observation(sender):
     save(peer, profile)
     status = agent(peer, "status", rid)
     assert not status["current_input"] and status["question_attempt"]["stage"] == "queued"
+    save(peer, dict(profile, account_unavailable=True))
+    assert agent(peer, "reply", rid, "Finished", reject=True) == "AGENT_HOST_RPC_FAILED"
+    assert agent(sender, "status", rid)["reply"] is None
+    # A slow account check is not a denial. Test the same late reply
+    # after a delay longer than the old four-second foreground deadline.
+    save(peer, dict(profile, account_delay=4.2))
     agent(peer, "reply", rid, "Finished")
+    save(peer, profile)
     received = wait(sender, rid, "reply_attempt", "completed")
     assert received["reply"]["text"] == "Finished" and len(submissions(peer)) == 1
     # Desktop can consume both entries before its observer sees completion.
@@ -423,6 +458,7 @@ def exercise():
     answer_before_observation(api)
     exit_lock_conflict(api)
     reused_group(api)
+    live_receipt_changes(api)
     interrupted_snapshot(api)
     host_descendants(api)
 

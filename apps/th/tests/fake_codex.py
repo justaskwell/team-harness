@@ -65,7 +65,12 @@ class Host:
             return result({"userAgent": "th/" + VERSION + " (fixture)", "platformFamily": "unix",
                            "platformOs": "macos", "codexHome": str(ROOT)})
         if method == "account/read":
-            user = read_profile(self.thread).get("account", "test-user") if self.thread else "test-user"
+            profile = read_profile(self.thread) if self.thread else {}
+            if profile.get("account_delay"):
+                time.sleep(profile["account_delay"])
+            if profile.get("account_unavailable"):
+                return failure("account unavailable")
+            user = profile.get("account", "test-user")
             return result({"account": {"type": "chatgpt"} if user else None, "userId": user,
                            "requiresOpenaiAuth": True, "workspaceRouting": {"chatgptAccountId": "test"}})
 
@@ -109,6 +114,23 @@ class Host:
         if method == "thread/read":
             return result({"thread": info})
         if method == "thread/turns/list":
+            # Simulate a worker writing its heartbeat or a withdrawal after
+            # status reads the receipt but before it gets native evidence.
+            if not self.owned and "during_read" in p:
+                rid, change = p.pop("during_read")
+                save_profile(tid, p)
+                if change == "unavailable":
+                    return failure("host not ready")
+                path = ROOT / ".th/agents/requests" / (str(uuid.UUID(rid)) + ".json")
+                receipt = json.loads(path.read_text())
+                receipt["question"]["updated"] += 1
+                if change == "withdraw":
+                    receipt["withdrawn"] = True
+                elif change == "different_turn":
+                    receipt["question"]["turn_id"] = str(uuid.uuid4())
+                with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
+                    json.dump(receipt, f)
+                os.replace(f.name, path)
             return listing(list(reversed(turns)), params, p)
         if method.startswith("thread/queue/") and not self.experimental:
             return failure("experimentalApi required")

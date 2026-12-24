@@ -266,7 +266,10 @@ impl Server {
         if Instant::now() >= self.deadline {
             return Err(timeout());
         }
-        let until = self.deadline.min(Instant::now() + Duration::from_secs(5));
+        let limit = if method == "account/read" { 15 } else { 5 };
+        let until = self
+            .deadline
+            .min(Instant::now() + Duration::from_secs(limit));
         self.sequence += 1;
         let writer = (method == "thread/resume")
             .then(|| params["threadId"].as_str())
