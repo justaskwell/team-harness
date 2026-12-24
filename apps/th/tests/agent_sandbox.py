@@ -52,8 +52,10 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
     def profile(name):
         return [codex, "sandbox", "-C", str(project), "-P", name, "--"]
 
+    request_id = str(uuid.uuid4())
     cases = [("register", "test", "--charter", "Check permissions"),
-             ("find",), ("status", str(uuid.uuid4()))]
+             ("find",), ("status", request_id), ("reply", request_id, "Test answer"),
+             ("recover", request_id), ("cancel", request_id)]
     for name in (":workspace", ":read-only"):
         denied = initialize(profile(name) + host)
         assert denied.returncode and not denied.stdout and "Operation not permitted" in denied.stderr

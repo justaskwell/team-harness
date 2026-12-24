@@ -266,6 +266,52 @@ fn late_route_discovery_rechecks_without_replaying_queue_writes() {
 }
 
 #[test]
+fn a_writer_handoff_still_requires_the_original_account_after_route_discovery() {
+    for (mode, changed, expected) in [
+        ("writer", "", None),
+        ("writer", "chatgptAccountId", Some("AGENT_HOST_MISMATCH")),
+        ("writer", "repeat", Some("AGENT_HOST_MISMATCH")),
+        ("unknown", "", Some("AGENT_HOST_RPC_FAILED")),
+        ("unknown", "user", Some("AGENT_HOST_MISMATCH")),
+    ] {
+        let f = Fixture::new(mode);
+        let mut profile = f.profile();
+        profile["notify"] = json!("thread/resume");
+        profile["changed"] = json!(changed);
+        f.save(&profile);
+        let result = f.dispatch(false);
+        assert_eq!(result.as_ref().err().map(|e| e.code.as_str()), expected);
+        assert_eq!(f.events("thread/queue/add"), 1);
+        assert_eq!(f.events("thread/resume"), 1);
+        assert_eq!(f.receipt.borrow().last().unwrap()[0], "queued");
+    }
+}
+
+#[test]
+fn malformed_resume_replies_never_trigger_another_rpc() {
+    let writer = json!({"code":-32600, "message":"thread thread already has an active writer"});
+    for reply in [
+        json!({"error":null}),
+        json!({"error":{"code":-32600}}),
+        json!({"error":{"message":"missing code"}}),
+        json!({"result":{}, "error":writer}),
+    ] {
+        let f = Fixture::new("cold");
+        let mut profile = f.profile();
+        profile["notify"] = json!("thread/resume");
+        profile["changed"] = json!("user");
+        profile["resume_reply"] = reply;
+        f.save(&profile);
+        assert_eq!(
+            f.dispatch(false).unwrap_err().code,
+            "AGENT_HOST_UNSUPPORTED"
+        );
+        assert_eq!(f.events("thread/queue/add"), 1);
+        assert_eq!(f.events("thread/resume"), 1);
+    }
+}
+
+#[test]
 fn cold_delivery_waits_past_idle_and_reconciles_the_exact_turn() {
     let fixture = Fixture::new("lag");
     fixture.dispatch(false).unwrap();

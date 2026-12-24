@@ -87,7 +87,14 @@ def exercise(local):
         sent = dict(request_id=identifier(), sender=alice, recipient=bob, kind="ask",
                     text="x" * 8192, expires_at=int(time.time()) + 120,
                     version=0, received=False, reply=None, reply_received=False, cancelled=False)
+        request(bob, "send", 403, exchange=sent)
+        request(alice, "send", 410, exchange=dict(sent, expires_at=int(time.time()) - 1))
         saved = request(alice, "send", exchange=sent)
+        request(bob, "read", 204, device_id=identifier(), known=[known(bob, saved, 0)])
+        request(bob, "update", 403, key=key(saved), device_id=identifier(),
+                change=dict(action="check"))
+        update(bob, saved, "cancel", 403)
+        update(alice, saved, "reply", 403, reply=dict(outcome="answered", text="Wrong endpoint"))
         check(request(alice, "send", exchange=sent) == saved, "lost response")
         request(alice, "send", 409, exchange=dict(sent, text="different"))
         request(bob, "send", 409, exchange=dict(sent, sender=bob, recipient=alice))
@@ -112,7 +119,10 @@ def exercise(local):
         update(alice, probe, "cancel")
         check(update(bob, probe, "check")["cancelled"], "withdrawal")
         for _ in range(3):
-            request(alice, "send", exchange=dict(sent, request_id=identifier(), text="more"))
+            extra = request(alice, "send", exchange=dict(sent, request_id=identifier(), text="more"))
+        update(alice, extra, "cancel")
+        update(bob, extra, "reply", 409, reply=answer)
+        check(not update(bob, extra, "check")["reply"], "late reply after withdrawal")
         first = read(bob, [])
         second = read(bob, [], cursor=first["next_cursor"])
         check(len(first["items"] + second["items"]) == 5 and not second["next_cursor"], "pagination")

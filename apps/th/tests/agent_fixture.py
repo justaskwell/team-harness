@@ -1,4 +1,5 @@
 """Local agent CLI, real daemon, disposable user manager and Codex stdio peer."""
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -18,11 +19,11 @@ import schema_check
 CLI = Path(sys.argv[1]).resolve()
 
 
-def th(*args, actor=None, cwd=None, stdin="", reject=False):
+def th(*args, actor=None, cwd=None, stdin="", reject=False, binary=None):
     local = env.copy()
     if actor:
         local["CODEX_THREAD_ID"] = actor
-    result = subprocess.run([CLI, "--json", *args], cwd=cwd or projects.get(actor, home),
+    result = subprocess.run([binary or CLI, "--json", *args], cwd=cwd or projects.get(actor, home),
                             env=local, text=True, input=stdin, capture_output=True, timeout=20)
     data = json.loads(result.stdout)
     if reject:
@@ -74,13 +75,18 @@ def wait(actor, rid, key, stage, field="stage"):
         time.sleep(0.08)
 
 
-def attended(*args, answers):
+def attended(*args, actor=None, **options):
+    run_attended(*args, cwd=projects.get(actor, home),
+                 environment=dict(env, CODEX_THREAD_ID=actor) if actor else env, **options)
+
+
+def run_attended(*args, cwd, environment, answers, before_confirm=None, expected=0, displayed=()):
     master, slave = pty.openpty()
     launch = ("import fcntl,os,sys,termios;"
               "fcntl.ioctl(0,termios.TIOCSCTTY,0);os.execv(sys.argv[1],sys.argv[1:])")
     try:
         with subprocess.Popen([sys.executable, "-c", launch, CLI, "agent", *args],
-                              env=env, cwd=home, start_new_session=True,
+                              env=environment, cwd=cwd, start_new_session=True,
                               stdin=slave, stdout=slave, stderr=slave) as proc:
             try:
                 for prompt, answer in answers:
@@ -90,13 +96,17 @@ def attended(*args, answers):
                         assert time.monotonic() < until and proc.poll() is None, result
                         if select.select([master], [], [], .1)[0]:
                             result += os.read(master, 4096)
+                    if prompt == b"[y/N]":
+                        assert all(word in result for word in displayed), result
+                    if before_confirm and prompt == b"[y/N]":
+                        before_confirm()
                     os.write(master, answer + b"\n")
                 # Drain the controlling terminal as the child exits on macOS.
                 until = time.monotonic() + 7
                 while proc.poll() is None and time.monotonic() < until:
                     if select.select([master], [], [], .08)[0]:
                         os.read(master, 4096)
-                assert proc.poll() == 0
+                assert proc.poll() == expected
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -247,6 +257,16 @@ def live_receipt_changes(sender):
             assert not agent(peer, "status", rid)["current_input"]
         if change == "withdraw":
             assert view["cancelled"] and not view["authorized"]
+    # The reply verification reads the same native history. Recheck
+    # its turn under the write lock, tolerating only a heartbeat.
+    replace_receipt(path, record)
+    save(peer, dict(native(peer), during_read=[rid, "different_turn"]))
+    assert agent(peer, "reply", rid, "Stale answer", reject=True) == "AGENT_CHANGED"
+    assert not agent(sender, "status", rid)["reply"]
+    replace_receipt(path, record)
+    save(peer, dict(native(peer), during_read=[rid, "heartbeat"]))
+    agent(peer, "reply", rid, "Still current")
+    wait(sender, rid, "reply_attempt", "completed")
     assert len(submissions(peer)) == 1
 
 
@@ -505,7 +525,8 @@ def exercise():
     recovery = thread("recovery", "lost")
     agent(recovery, "register", "recovery", "--charter", "Check delivery")
     lost = agent(api, "tell", "recovery", "Preserve this input")["request_id"]
-    wait(api, lost, "question_attempt", "AGENT_HOST_DISCONNECTED", "blocker")
+    receipt = wait(api, lost, "question_attempt", "AGENT_HOST_DISCONNECTED", "blocker")
+    assert receipt["stage"] == "outcome_uncertain"
     queued = native(recovery)["queue"][0]
     save(recovery, dict(native(recovery), mode="cold"))
     agent(api, "recover", lost)
@@ -546,7 +567,7 @@ def exercise():
     # Plain recovery never clears a verified stop. Only the attended retry can
     # create another attempt after an independent no-effect check.
     stopped = thread("counter", "interrupted")
-    agent(stopped, "register", "counter", "--charter", "Check the fixture counter")
+    previous = agent(stopped, "register", "counter", "--charter", "Check the fixture counter")["peer"]
     ticket = agent(api, "tell", "counter", "Perform one check")["request_id"]
     attempt = wait(api, ticket, "question_attempt", "AGENT_HOST_STOPPED", "blocker")["question_attempt"]
     assert attempt["stage"] == "stopped" and attempt["turn_id"]
@@ -557,28 +578,45 @@ def exercise():
     # The person separately resumes the thread in its host.
     prior["turns"].append(dict(id="manual", status="completed", completedAt=1, itemsView="full", items=[]))
     save(stopped, dict(prior, mode="cold"))
-    attended("recover", ticket, "--retry-stopped", attempt["id"],
-             answers=[(b"blank to cancel.", b"counter-unchanged-01"), (b"[y/N]", b"y")])
+    answers = [(b"blank to cancel.", b"counter-unchanged-01"), (b"[y/N]", b"y")]
+    # A new binding revision while the terminal is open invalidates
+    # the decision. The replacement cannot inherit the original request.
+    replacement = thread("counter")
+    attended("recover", ticket, "--retry-stopped", attempt["id"], answers=answers,
+             before_confirm=lambda: agent(replacement, "register", "counter", "--charter", "New",
+                                          "--replace", previous["revision"]),
+             expected=4)
+    agent(replacement, "status", ticket, reject=True)
+    assert agent(api, "status", ticket)["question_attempt"] == attempt
+    attended("recover", ticket, "--retry-stopped", attempt["id"], answers=answers)
     recovered = wait(api, ticket, "question_attempt", "completed")
     assert recovered["question_attempt"]["id"] != attempt["id"]
     assert recovered["prior_attempts"][0]["attempt"] == attempt
     assert len(submissions(stopped)) == 2
 
 
-with tempfile.TemporaryDirectory(prefix="th-a-", dir="/tmp") as directory:
-    home = Path(directory).resolve()
-    projects = {}
-    bin_dir = home / ".local/bin"
-    bin_dir.mkdir(parents=True)
-    (bin_dir / "codex").symlink_to(TESTS / "fake_codex.py")
-    env = dict(HOME=str(home), PATH=f"{bin_dir}:/usr/bin:/bin", TH_AUTO_UPDATE="0",
-               TH_TEST_BACKEND="launchd", TH_TEST_MANAGER=str(TESTS / "fake_manager.py"),
-               TH_TEST_CODEX_DIR=str(home), GIT_CONFIG_NOSYSTEM="1", LANG="en_US.UTF-8")
-    marker = home / "manager-unavailable"
-    marker.touch()
-    assert "DAEMON_MANAGER_UNAVAILABLE" in th("daemon","status")["blockers"]
-    marker.unlink()
-    try:
+@contextmanager
+def session():
+    global home, projects, env
+    with tempfile.TemporaryDirectory(prefix="th-a-", dir="/tmp") as directory:
+        home = Path(directory).resolve()
+        projects = {}
+        bin_dir = home / ".local/bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "codex").symlink_to(TESTS / "fake_codex.py")
+        env = dict(HOME=str(home), PATH=f"{bin_dir}:/usr/bin:/bin", TH_AUTO_UPDATE="0",
+                   TH_TEST_BACKEND="launchd", TH_TEST_MANAGER=str(TESTS / "fake_manager.py"),
+                   TH_TEST_CODEX_DIR=str(home), GIT_CONFIG_NOSYSTEM="1", LANG="en_US.UTF-8")
+        marker = home / "manager-unavailable"
+        marker.touch()
+        assert "DAEMON_MANAGER_UNAVAILABLE" in th("daemon","status")["blockers"]
+        marker.unlink()
+        try:
+            yield home
+        finally:
+            th("daemon", "disable")
+
+
+if __name__ == "__main__":
+    with session():
         exercise()
-    finally:
-        th("daemon", "disable")

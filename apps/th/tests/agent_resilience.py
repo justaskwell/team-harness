@@ -50,8 +50,9 @@ class Handler(BaseHTTPRequestHandler):
                                            status="active", role="editor"))
             return self.send(200, dict(items=[dict(workspace_id="team", account_id=name,
                                                    role="editor", joined_at="time")
-                                              for name in ["alex", "blair"]],
-                                       page_index=0, page_size=100, total_pages=1, total_items=2))
+                                              for name in state.members],
+                                       page_index=0, page_size=100, total_pages=1,
+                                       total_items=len(state.members)))
         cmd = data["command"]
         action = cmd["action"]
         state.actions.append(action)
@@ -66,13 +67,16 @@ class Handler(BaseHTTPRequestHandler):
         if action == "check_pair":
             return self.send(200, cmd["recipient"])
         if action == "send":
-            return self.send(200, dict(cmd["exchange"], version=1))
+            state.sent = dict(cmd["exchange"], version=1)
+            return self.send(200, state.sent)
         if action == "read":
             if state.stall:
                 state.reads.append("waiting")
                 state.release.wait(10)
                 if state.late_denial:
                     return self.send(403)
+                if state.quiet:
+                    return self.send(204)
                 return
             state.reads.append(cmd["cursor"])
             known = {item[0]: item[1] for item in cmd["known"]}
@@ -85,10 +89,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(204)
         assert action == "update"
         if cmd["change"]["action"] == "cancel":
+            if state.allow_cancel:
+                assert cmd["key"]["request_id"] == state.sent["request_id"]
+                return self.send(200, dict(state.sent, cancelled=True, version=2))
             return self.send(409, dict(name="mailbox_conflict"))
         entry = state.items[0]
+        if state.expired:
+            return self.send(410)
         if cmd["change"]["action"] == "ack":
+            if state.drop_ack:
+                self.close_connection = True
+                return
             entry.update(received=True, version=2)
+        elif cmd["change"]["action"] == "reply":
+            entry.update(reply=cmd["change"]["reply"], version=3)
         self.send(200, entry)
 
 
@@ -128,11 +142,13 @@ def access(d, state):
     d.wait(rid, "live", lambda r: r.get("current_input") and r["authorized"])
     # A fresh reader can get routing discovery just after account/read.
     # The original native turn and team authorization must still match.
-    profile = json.loads(d.profile.read_text())
+    # Only new CLI readers see the injected event. Changing the shared
+    # profile can terminate the live worker with an earlier reader's error.
     def update(**fields):
-        tmp = d.profile.with_suffix(".next")
-        tmp.write_text(json.dumps(dict(profile, **fields)))
-        tmp.replace(d.profile)
+        if fields:
+            d.env["TH_TEST_READER_OVERRIDES"] = json.dumps(fields)
+        else:
+            d.env.pop("TH_TEST_READER_OVERRIDES", None)
     for phase in ("thread/list", "thread/read", "thread/turns/list"):
         update(notify=phase)
         same = d.cli("agent", "status", rid)
@@ -149,6 +165,7 @@ def access(d, state):
     update(notify="thread/turns/list", changed="user")
     changed = d.cli("agent", "status", rid)
     assert not changed["current_input"] and changed["blocker"] == "AGENT_HOST_MISMATCH"
+    assert changed["question_attempt"]["blocker"] is None
     for fields, code in ((dict(mode="archived"), "AGENT_HOST_ARCHIVED"),
                          (dict(account=None), "AGENT_HOST_LOGIN_REQUIRED"),
                          (dict(account="another"), "AGENT_ACCESS_REQUIRED")):
@@ -285,6 +302,189 @@ def pause(d, state):
     assert len(d.turns()) == 1
 
 
+def removed_member(d, state):
+    rid = identifier()
+    state.items = [notice(d.enroll(), rid, "The sender left before pickup")]
+    state.members.remove("blair")
+    d.cli("daemon", "start")
+    row = d.wait(rid, "membership checked", lambda r: r.get("blocker") == "MAILBOX_RETIRED")
+    assert row["remote"]["received"] and not row["question_attempt"]["submission_possible"]
+    assert not d.turns() and not json.loads(d.profile.read_text()).get("queue")
+    assert not row["authorized"]
+    d.cli("agent", "reply", rid, "Sender no longer a member", denied="AGENT_ACCESS_REQUIRED")
+    d.cli("agent", "recover", rid, denied="AGENT_ACCESS_REQUIRED")
+
+
+def removed_recipient(d, state):
+    other = notice(d.enroll(), identifier(), "Peer")["sender"]
+    state.profiles.append(other)
+    sent = d.cli("agent", "ask", other["peer_id"], "Before removal", "--team", "demo")
+    assert not sent["listener_ready"] and sent["authorized"]
+    state.members.remove("blair")
+    d.cli("daemon", "start")
+    rid = sent["request_id"]
+    row = d.wait(rid, "left before send", lambda r: r.get("blocker") == "MAILBOX_RETIRED")
+    assert not row["authorized"] and not row["remote"]["stored"]
+    d.cli("agent", "recover", rid, denied="AGENT_ACCESS_REQUIRED")
+    assert "send" not in state.actions and not d.turns()
+
+
+def removed_after_pickup(d, state):
+    rid = identifier()
+    state.items = [notice(d.enroll(), rid, "Valid when delivered")]
+    d.cli("daemon", "start")
+    d.wait(rid, "delivered", lambda r: r.get("stage") == "completed_without_reply")
+    state.members.remove("blair")
+    # A local save precedes the next authorization check at the service.
+    d.cli("agent", "reply", rid, "Saved offline")
+    row = d.wait(rid, "return leg blocked", lambda r: r.get("blocker") == "MAILBOX_RETIRED")
+    assert not row["authorized"] and row["reply"] and not row["remote"]["reply_saved"]
+    assert not state.items[0]["reply"]
+    # A late response may prove that the same reply was committed earlier.
+    # Its receipt cannot give the retired party permission to resume work.
+    state.items[0].update(version=3, reply=row["reply"])
+    d.cli("daemon", "restart")
+    late = d.wait(rid, "late evidence", lambda r: r["remote"]["reply_saved"])
+    assert not late["authorized"] and late["blocker"] == "MAILBOX_RETIRED"
+    d.cli("agent", "reply", rid, "Saved offline", denied="AGENT_ACCESS_REQUIRED")
+    d.cli("agent", "recover", rid, denied="AGENT_ACCESS_REQUIRED")
+    assert len(d.turns()) == 1
+
+
+def stopped_team_result(d, state):
+    from agent_fixture import run_attended
+    rid = identifier()
+    state.items = [notice(d.enroll(), rid, "Return only the committed result")]
+    d.profile.write_text(json.dumps(dict(cwd=str(d.project), mode="interrupted")))
+    d.cli("daemon", "start")
+    row = d.wait(rid, "stopped", lambda r: r.get("blocker") == "AGENT_HOST_STOPPED")
+    d.cli("daemon", "stop")
+    attempt = row["question_attempt"]
+    args = ("reply", rid, "Already recorded", "--committed-attempt", attempt["id"])
+    options = dict(cwd=d.project, environment=dict(d.env, CODEX_THREAD_ID=d.thread),
+                   answers=[(b"blank to cancel.", b"private-proof"), (b"[y/N]", b"y")])
+    # No poller can see the departure during this prompt. The confirmation
+    # itself must recheck membership before saving an offline result.
+    run_attended(*args, **options, expected=4, before_confirm=lambda: state.members.remove("blair"))
+    assert not d.cli("agent", "status", rid)["reply"]
+    state.members.append("blair")
+    # An unchanged local registration cannot overrule a service withdrawal.
+    original = state.items[0].copy()
+    run_attended(*args, **options, expected=4,
+                 before_confirm=lambda: state.items[0].update(cancelled=True, version=3))
+    assert not d.cli("agent", "status", rid)["reply"]
+    state.items = [original]
+    run_attended(*args, **options)
+    d.cli("daemon", "start")
+    saved = d.wait(rid, "stored reply", lambda r: r.get("remote", {}).get("reply_saved"))
+    assert saved["question_attempt"]["stage"] == "stopped" and len(d.turns()) == 1
+    assert state.items[0]["reply"] == dict(text="Already recorded", outcome="answered")
+    assert "private-proof" not in json.dumps([saved, state.items])
+
+
+def service_expiry(d, state):
+    rid = identifier()
+    state.items = [notice(d.enroll(), rid, "Service clock ahead")]
+    state.expired = True
+    d.cli("daemon", "start")
+    row = d.wait(rid, "service expiry", lambda r: r.get("blocker") == "MAILBOX_EXPIRED")
+    assert row["stage"] == "expired" and not row["authorized"]
+    assert not row["question_attempt"] and not d.turns()
+    d.cli("agent", "reply", rid, "Expired", denied="AGENT_ACCESS_REQUIRED")
+
+
+def interrupted_receipt(d, state):
+    rid = identifier()
+    state.items = [notice(d.enroll(), rid, "Withdraw after import")]
+    state.drop_ack = True
+    d.cli("daemon", "start")
+    row = d.wait(rid, "local only", lambda r: r.get("blocker") == "MAILBOX_UNAVAILABLE")
+    assert not row["remote"]["received"] and not row["question_attempt"]
+    d.cli("daemon", "disable")
+    # The sender cancels during the outage. A restart races the fresh page
+    # with a receipt retry. Neither ordering should deliver the old intent.
+    state.drop_ack = False
+    state.items[0].update(cancelled=True, version=2)
+    assert not d.cli("agent", "status", rid)["listener_ready"]
+    assert d.cli("daemon", "status")["service_state"] == "stopped"
+    d.cli("daemon", "start")
+    final = d.wait(rid, "withdrawal on reconnect", lambda r: r.get("cancelled"))
+    assert not final["question_attempt"] and not d.turns()
+    d.cli("agent", "reply", rid, "Too late", denied="AGENT_ACCESS_REQUIRED")
+
+
+def expired_while_offline(d, state):
+    # Stop after import but before an acknowledgement. Use an actual short
+    # retention period on the incoming exchange, with no clock override.
+    rid = identifier()
+    item = notice(d.enroll(), rid, "Expires before handoff")
+    item["expires_at"] = int(time.time()) + 4
+    state.items = [item]
+    state.drop_ack = True
+    d.cli("daemon", "start")
+    d.wait(rid, "ack interrupted", lambda r: r.get("blocker") == "MAILBOX_UNAVAILABLE")
+    d.cli("daemon", "stop")
+    time.sleep(max(0, item["expires_at"] + .1 - time.time()))
+    state.drop_ack = False
+    calls = state.actions.count("update")
+    d.cli("daemon", "restart")
+    row = d.wait(rid, "expired", lambda r: r.get("stage") == "expired")
+    assert not row["authorized"] and not row["question_attempt"]
+    d.cli("agent", "reply", rid, "Expired", denied="AGENT_ACCESS_REQUIRED")
+    d.cli("agent", "recover", rid, denied="AGENT_ACCESS_REQUIRED")
+    assert state.actions.count("update") == calls and not d.turns()
+
+
+def restart_after_enqueue(d, state):
+    rid = identifier()
+    state.items = [notice(d.enroll(), rid, "Already in the native queue")]
+    d.profile.write_text(json.dumps(dict(cwd=str(d.project), mode="writer")))
+    d.cli("daemon", "start")
+    before = d.wait(rid, "native receipt", lambda r: r.get("stage") == "queued")
+    d.cli("daemon", "disable")
+    profile = json.loads(d.profile.read_text())
+    [queued] = profile["queue"]
+    assert not d.turns() and before["question_attempt"]["native_id"] == queued["id"]
+    d.profile.write_text(json.dumps(dict(profile, mode="cold")))
+    d.cli("daemon", "start")
+    after = d.wait(rid, "native recovery", lambda r: r.get("stage") == "completed_without_reply")
+    assert after["question_attempt"]["id"] == queued["clientUserMessageId"]
+    assert after["question_attempt"]["native_id"] == queued["id"]
+    assert len(d.turns()) == 1
+    events = (d.host / (d.thread + ".events.jsonl")).read_text().splitlines()
+    assert sum(json.loads(e)["method"] == "thread/queue/add" for e in events) == 1
+
+
+def reply_during_read(d, state):
+    rid = identifier()
+    state.items = [notice(d.enroll(), rid, "Reply while a read is outstanding")]
+    d.cli("daemon", "start")
+    d.wait(rid, "delivered", lambda r: r.get("stage") == "completed_without_reply")
+    state.stall = state.quiet = True
+    until = time.monotonic() + 5
+    while "waiting" not in state.reads:
+        assert time.monotonic() < until
+        time.sleep(.05)
+    try:
+        d.cli("agent", "reply", rid, "Return immediately")
+        d.wait(rid, "reply stored", lambda r: r["remote"]["reply_saved"])
+        assert d.cli("daemon", "status")["routes"][0]["in_flight"]
+        # Let the listener collect the write before releasing the older read.
+        time.sleep(.35)
+    finally:
+        state.stall = False
+        state.release.set()
+    until = time.monotonic() + 3
+    while True:
+        route = d.cli("daemon", "status")["routes"][0]
+        if not route["in_flight"]:
+            break
+        assert time.monotonic() < until
+        time.sleep(.05)
+    assert route["reason"] == "active" and route["interval_seconds"] == 2, route
+    assert len(d.turns()) == 1 and state.reads == [None, "waiting"]
+
+
 def unsupported(d, state):
     d.cli("agent", "register", "api", "--charter", "Check")
     state.denied = True
@@ -317,6 +517,29 @@ def stall(d, state):
         assert stopped["unfinished_workers"] == 0 and time.monotonic() - start < 4
     finally:
         state.release.set()
+
+
+def last_question_withdrawn(d, state):
+    other = notice(d.enroll(), identifier(), "Remote")["sender"]
+    state.profiles.append(other)
+    state.allow_cancel = True
+    d.cli("daemon", "start")
+    rid = d.cli("agent", "ask", other["peer_id"], "One question", "--team", "demo")["request_id"]
+    d.wait(rid, "accepted", lambda r: r["remote"]["stored"])
+    until = time.monotonic() + 2
+    while d.cli("daemon", "status")["routes"][0]["reason"] != "waiting":
+        assert time.monotonic() < until
+        time.sleep(.05)
+    d.cli("agent", "cancel", rid)
+    d.wait(rid, "withdrawn", lambda r: r["remote"]["withdrawn"])
+    until = time.monotonic() + 2
+    while True:
+        route = d.cli("daemon", "status")["routes"][0]
+        if route["reason"] != "waiting":
+            break
+        assert time.monotonic() < until, route
+        time.sleep(.1)
+    assert route["reason"] == "cooldown" and state.reads == [None] and not d.turns()
 
 
 def terminal_withdrawal(d, state):
@@ -371,11 +594,16 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        for check in (revalidate_at_capacity, late_denial, terminal_withdrawal, cleanup,
+        for check in (removed_member, removed_recipient, removed_after_pickup, stopped_team_result,
+                      service_expiry,
+                      interrupted_receipt, expired_while_offline, restart_after_enqueue, reply_during_read,
+                      revalidate_at_capacity, late_denial, last_question_withdrawn, terminal_withdrawal, cleanup,
                       rejected, stall, collision, access, throttle, pause, unsupported):
             server.reads, server.actions, server.items, server.profiles = [], [], [], []
             server.denied = server.throttle = server.reject_registration = server.stall = False
-            server.late_denial = False
+            server.members = ["alex", "blair"]
+            server.late_denial = server.drop_ack = server.expired = server.quiet = False
+            server.allow_cancel = False
             server.release = threading.Event()
             with device("alex", "api") as client:
                 check(client, server)

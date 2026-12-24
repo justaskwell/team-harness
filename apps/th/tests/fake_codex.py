@@ -30,7 +30,10 @@ def result(value):
 
 def read_profile(thread):
     p = ROOT / (thread + ".json")
-    return json.loads(p.read_text()) if p.exists() else {}
+    profile = json.loads(p.read_text()) if p.exists() else {}
+    if profile and "TH_TEST_READER_OVERRIDES" in os.environ:
+        profile.update(json.loads(os.environ["TH_TEST_READER_OVERRIDES"]))
+    return profile
 
 
 def save_profile(thread, profile):
@@ -196,6 +199,8 @@ class Host:
             return result({"queuedSubmission": item})
         if method == "thread/resume":
             assert params == {"threadId": tid}, "must not override thread permissions"
+            if "resume_reply" in p:
+                return p["resume_reply"]
             if mode in ("writer", "unknown"):
                 name = tid if mode == "writer" else "other"
                 return failure("thread " + name + " already has an active writer")
@@ -237,6 +242,20 @@ class Host:
         return failure("unexpected method")
 
 
+def pause_once(tid, step):
+    """A fault barrier after a durable host change, outside the profile lock."""
+    gate = ROOT / (tid + "." + step.replace("/", "-"))
+    waiting = gate.with_name(gate.name + ".waiting")
+    try:
+        gate.rename(waiting)
+    except FileNotFoundError:
+        return
+    end = time.monotonic() + 12
+    while waiting.exists():
+        assert time.monotonic() < end, step
+        time.sleep(.02)
+
+
 def unrelated():
     return {"id": "unrelated", "clientUserMessageId": "other",
             "input": [{"type": "text", "text": "draft", "text_elements": []}]}
@@ -257,6 +276,10 @@ for line in sys.stdin:
     with (ROOT / ".fixture.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         response = host.process(request["method"], request.get("params") or {})
+    if host.thread:
+        pause_once(host.thread, request["method"])
     emit(dict(response, id=request["id"]))
+if host.owned:
+    pause_once(host.owned, "close")
 if host.owned and read_profile(host.owned).get("mode") == "lingering":
     time.sleep(5)

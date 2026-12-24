@@ -106,17 +106,22 @@ pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
             question: None,
             response: None,
             prior_attempts: Vec::new(),
+            committed_receipt: None,
             transfer_error: None,
             sending: false,
             exchange: entry.clone(),
         }
     };
     r.sending = false;
-    r.transfer_error = None;
+    // A delayed receipt proves storage, not that a revoked membership
+    // or an expired exchange is eligible for another handoff.
+    if !r.transfer_error.as_deref().is_some_and(denied) || entry.cancelled || entry.retired {
+        r.transfer_error = None;
+    }
     r.withdrawn |= entry.cancelled;
     r.exchange = entry;
     r.save()?;
-    Ok(fresh && !r.withdrawn && !r.exchange.retired)
+    Ok(fresh && !r.inactive())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,7 +204,9 @@ fn transfer(route: &Route, id: &str) -> Result<Event> {
         Err(err) => {
             let _guard = lock(id)?;
             let mut fresh = Record::get(id)?;
-            if fresh.exchange.version == e.version && fresh.withdrawn == r.withdrawn {
+            if fresh.withdrawn == r.withdrawn
+                && (fresh.exchange.version == e.version || denied(&err.code))
+            {
                 fresh.transfer_error = Some(err.code.clone());
                 fresh.save()?;
             }
@@ -211,11 +218,11 @@ fn transfer(route: &Route, id: &str) -> Result<Event> {
         }
     }
 }
+fn denied(code: &str) -> bool {
+    matches!(code, "MAILBOX_RETIRED" | "MAILBOX_EXPIRED")
+}
 fn terminal(code: &str) -> bool {
-    matches!(
-        code,
-        "MAILBOX_RETIRED" | "MAILBOX_CONFLICT" | "MAILBOX_EXPIRED" | "MAILBOX_INPUT"
-    )
+    denied(code) || matches!(code, "MAILBOX_CONFLICT" | "MAILBOX_INPUT")
 }
 enum Event {
     Sent,
@@ -398,6 +405,9 @@ impl RouteState {
                         continue;
                     }
                     if matches!(event, Event::Active) {
+                        // A read started before the reply cannot establish
+                        // that activity has subsided since its confirmation.
+                        self.fresh |= self.read.is_some() || self.cursor.is_some();
                         self.cadence = Cadence::Active;
                     } else if self.cadence != Cadence::Active {
                         self.cadence = Cadence::Waiting;
@@ -406,6 +416,11 @@ impl RouteState {
                 }
                 Event::Quiet => (),
             }
+        }
+        // Withdrawal and expiry can end a wait between checks. Keep the
+        // earlier deadline as the one cooldown check, even without a read.
+        if self.cadence == Cadence::Waiting && !waiting {
+            self.cadence = Cadence::Cooling;
         }
     }
     fn resume(&mut self, r: &Route) -> bool {
@@ -749,6 +764,27 @@ mod tests {
         state.finish(false);
         assert_eq!(state.report(&route)["reason"], "idle");
         assert!(state.report(&route)["blocker"].is_null());
+    }
+
+    #[test]
+    fn confirmation_between_pages_survives_the_empty_tail_only_once() {
+        let mut state = RouteState::new();
+        let quiet = |cursor| {
+            Ok(Event::Page {
+                active: false,
+                cursor,
+                imported: false,
+            })
+        };
+        state.finished.push(quiet(Some("tail".into())));
+        state.finished.push(Ok(Event::Active));
+        state.finish(true);
+        state.finished.push(quiet(None));
+        state.finish(true);
+        assert_eq!(state.cadence, Cadence::Active);
+        state.finished.push(quiet(None));
+        state.finish(true);
+        assert_eq!(state.cadence, Cadence::Waiting);
     }
 
     #[test]

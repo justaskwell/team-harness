@@ -44,6 +44,12 @@ impl Job {
             .filter(|a| a.id == self.attempt)
             .ok_or_else(stale)?;
         let outcome = apply(attempt)?;
+        // A failed spawn or a worker lost before admission releases the
+        // same claim as a normal preflight error. Keep possible writes
+        // at their recorded submission stage for reconciliation.
+        if attempt.owner.is_none() && attempt.error.is_some() && attempt.stage == "claimed" {
+            attempt.stage = "blocked".into();
+        }
         attempt.updated = now();
         r.save()?;
         Ok(outcome)
@@ -208,9 +214,6 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
             });
             if !a.uncertain_shutdown() {
                 a.process_group = None;
-            }
-            if a.error.is_some() && a.stage == "claimed" {
-                a.stage = "blocked".into();
             }
         }
         Ok(())
@@ -400,13 +403,15 @@ impl Workers {
             thread: target.thread.clone(),
             reply,
         };
-        let spawned = Command::new(std::env::current_exe()?)
-            .args(["__agent-worker", r.id(), &id])
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        let spawned = std::env::current_exe().and_then(|exe| {
+            Command::new(exe)
+                .args(["__agent-worker", r.id(), &id])
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        });
         match spawned {
             Ok(child) => {
                 self.running.insert(

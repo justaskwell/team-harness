@@ -40,6 +40,7 @@ pub(super) fn agent() -> Command {
             send("ask","Save a question for a verified peer and notify the daemon"),
             send("tell","Save a one-way notice and notify the daemon"),
             command("reply","Return a finding or blocker to the original caller").arg(id()).arg(body())
+                .arg(opt("committed-attempt","Stopped question attempt ID. Return an already committed result after verifying its receipt in the original conversation's interactive terminal").conflicts_with("outcome"))
                 .arg(opt("outcome","How the question was resolved").value_parser(["answered","blocked","declined"]).default_value("answered")),
             paged(command("inbox","Inspect saved exchanges addressed to or from this conversation")),
             command("status","Inspect a saved exchange, current input and any paused delivery").arg(id()),

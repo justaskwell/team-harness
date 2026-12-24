@@ -607,6 +607,8 @@ fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
             v["max_text_bytes"] = json!(th_mailbox::MAX_TEXT);
             if id == "agent.recover" {
                 v["terminal_only"] = json!(["retry-stopped"]);
+            } else if id == "agent.reply" {
+                v["terminal_only"] = json!(["committed-attempt"]);
             }
         }
     }

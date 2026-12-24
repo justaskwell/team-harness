@@ -277,7 +277,7 @@ impl Registry {
     }
     pub fn authorized(&self, r: &Record) -> bool {
         let e = &r.exchange;
-        if r.expired() || r.withdrawn || e.cancelled || e.retired {
+        if r.inactive() {
             return false;
         }
         if let Some(route) = &r.route {
@@ -418,6 +418,9 @@ pub(super) struct Record {
     pub response: Option<Attempt>,
     #[serde(default)]
     pub prior_attempts: Vec<Previous>,
+    // Local evidence for returning a result after a stop. Never part of the exchange.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committed_receipt: Option<String>,
     pub transfer_error: Option<String>,
     pub sending: bool,
 }
@@ -467,6 +470,7 @@ impl Record {
     fn resolved(&self) -> bool {
         if self.sending
             || self.transfer_error.is_some()
+            || self.committed_receipt.is_some()
             || !self.prior_attempts.is_empty()
             || [&self.question, &self.response]
                 .into_iter()
@@ -502,8 +506,19 @@ impl Record {
         fs::remove_file(child("requests", false)?.join(format!("{id}.json")))?;
         Ok(())
     }
+    // Transfers and native preflight both verify the original exchange.
+    // A terminal denial on either leg also blocks offline replies and recovery.
+    // Session failures are scoped separately to the revalidatable route.
+    fn mailbox_denied(&self, code: &str) -> bool {
+        self.transfer_error.as_deref() == Some(code)
+            || [&self.question, &self.response]
+                .into_iter()
+                .flatten()
+                .any(|a| a.error.as_deref() == Some(code))
+    }
     pub fn expired(&self) -> bool {
-        self.route.is_some() && self.exchange.expires_at <= now()
+        self.route.is_some()
+            && (self.exchange.expires_at <= now() || self.mailbox_denied("MAILBOX_EXPIRED"))
     }
     pub fn attempt(&self, reply: bool) -> Option<&Attempt> {
         if reply {
@@ -532,8 +547,12 @@ impl Record {
                 .is_some_and(|a| a.uncertain_shutdown() || a.abandoned())
         })
     }
-    fn inactive(&self) -> bool {
-        self.expired() || self.withdrawn || self.exchange.cancelled || self.exchange.retired
+    pub fn inactive(&self) -> bool {
+        self.expired()
+            || self.withdrawn
+            || self.exchange.cancelled
+            || self.exchange.retired
+            || self.route.is_some() && self.mailbox_denied("MAILBOX_RETIRED")
     }
     pub fn direction(&self) -> Option<bool> {
         if self.inactive() {

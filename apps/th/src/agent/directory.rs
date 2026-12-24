@@ -69,7 +69,7 @@ fn label(project: &Path) -> String {
 fn enroll(reg: &mut Registry, m: &ArgMatches, b: Binding, name: &str) -> Result<Profile> {
     let charter = value(m, "charter");
     let doing = value(m, "doing");
-    let replace = value(m, "replace");
+    let replace = value(m, "replace").map(|id| id.to_ascii_lowercase());
     if !field(name, 128)
         || name.chars().any(char::is_whitespace)
         || name.starts_with('-')
@@ -303,7 +303,11 @@ pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Resu
     if previous != reg.peers.iter().find(|p| p.profile.name == *name) {
         return Err(stale());
     }
-    let revision = if add { None } else { value(m, "revision") };
+    let revision = if add {
+        None
+    } else {
+        value(m, "revision").map(|id| id.to_ascii_lowercase())
+    };
     let profile = if add && connection.is_none() {
         enroll(&mut reg, m, binding?, name)?
     } else {

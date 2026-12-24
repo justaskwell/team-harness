@@ -3,6 +3,7 @@ from copy import copy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -16,6 +17,7 @@ def identifier():
 class Mailbox(BaseHTTPRequestHandler):
     reads = []
     profiles = []
+    payloads = []
     busy = threading.Lock()
     errors = []
     notice = None
@@ -25,6 +27,8 @@ class Mailbox(BaseHTTPRequestHandler):
 
     def send(self, status, body=None):
         data = b"" if body is None else json.dumps(body).encode()
+        if getattr(self, "reading", False):
+            self.payloads.append((status, int(self.headers["Content-Length"]), len(data)))
         self.send_response(status)
         if status == 429:
             self.send_header("Retry-After", "4")
@@ -50,6 +54,7 @@ class Mailbox(BaseHTTPRequestHandler):
             elif action == "read":
                 assert self.busy.acquire(blocking=False), "overlapping reads"
                 try:
+                    self.reading = True
                     self.read_page(cmd)
                 finally:
                     self.busy.release()
@@ -96,13 +101,22 @@ class Mailbox(BaseHTTPRequestHandler):
 
 def exercise(device):
     with device("alex", "api") as first:
-        first.cli("daemon", "start")
+        pid = first.cli("daemon", "start")["pid"]
         assert not first.cli("daemon", "status")["routes"] and not Mailbox.reads
         first.enroll()
         second = copy(first)
         second.conversation("review")
         second.enroll()
         second.wait_routes(1)
+        # Keep a quiet window inside the first idle interval. Process CPU
+        # accounting granularity differs by platform, so report it separately.
+        def cpu():
+            return subprocess.check_output(["ps", "-p", str(pid), "-o", "time="],
+                                           text=True, timeout=2).strip()
+        first_sample = cpu()
+        time.sleep(5)
+        print("Five idle seconds, daemon CPU before and after", first_sample, cpu(), flush=True)
+        assert len(Mailbox.reads) == 1 and Mailbox.payloads[0][::2] == (204, 0)
         end = time.monotonic() + 52
         states = []
         while time.monotonic() < end:
@@ -134,6 +148,7 @@ def exercise(device):
             time.sleep(.1)
         assert len(Mailbox.reads) == 8
         print("Route states", states, "completion-to-start seconds", spans, flush=True)
+        print("Mailbox read status and request/response body bytes", Mailbox.payloads, flush=True)
 
 
 with ThreadingHTTPServer(("127.0.0.1", 0), Mailbox) as server:

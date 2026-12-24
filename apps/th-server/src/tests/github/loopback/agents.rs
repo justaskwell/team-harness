@@ -63,11 +63,11 @@ impl Mailbox {
     }
 }
 
-#[test]
-#[ignore = "requires the debug th binary and loopback access"]
-fn cli_to_service_team_agents() {
+fn run_clients(fixture: &str, expected_commits: usize) -> Arc<State> {
     let (origin, state, worker) = start_server();
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../th/tests/team_agent.py");
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../th/tests")
+        .join(fixture);
     let cli = Profile::new("alex", &origin).cli;
     let status = Command::new("python3")
         .arg("-B")
@@ -79,11 +79,24 @@ fn cli_to_service_team_agents() {
         .status()
         .unwrap();
     let commits = stop_server(&origin, &state, worker);
-    assert_eq!(commits, 0);
     assert!(status.success());
+    assert_eq!(commits, expected_commits);
+    assert!(!state.mailbox.unregistered_read.load(Ordering::Acquire));
+    assert!(state.mailbox.active.lock().unwrap().is_empty());
+    state
+}
+
+#[test]
+#[ignore = "requires the debug th binary and loopback access"]
+fn cli_to_service_team_agents() {
+    let state = run_clients("team_agent.py", 0);
     assert!(state.mailbox.throttled.load(Ordering::Acquire));
     assert!(state.mailbox.lost_send.load(Ordering::Acquire));
     assert!(state.mailbox.lost_reply.load(Ordering::Acquire));
-    assert!(!state.mailbox.unregistered_read.load(Ordering::Acquire));
-    assert!(state.mailbox.active.lock().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "requires the debug th binary and loopback access"]
+fn cli_to_service_agent_knowledge() {
+    run_clients("team_knowledge.py", 1);
 }

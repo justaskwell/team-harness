@@ -221,6 +221,7 @@ Return a finding or blocker to the original caller.
 
 - `<id>` — Request UUID from the original receipt
 - `<text>` — Up to 8192 UTF-8 bytes, or - for stdin
+- `--committed-attempt` — Stopped question attempt ID. Return an already committed result after verifying its receipt in the original conversation's interactive terminal
 - `--outcome` — How the question was resolved (`answered`, `blocked`, `declined`)
 
 ### th agent inbox

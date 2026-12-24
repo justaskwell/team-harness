@@ -366,6 +366,15 @@ fn history(
     thread: &str,
     search: Option<&Delivery<'_>>,
 ) -> Result<(Vec<Value>, bool)> {
+    history_until(server, thread, search, &[])
+}
+
+fn history_until(
+    server: &mut Server,
+    thread: &str,
+    search: Option<&Delivery<'_>>,
+    prior: &[String],
+) -> Result<(Vec<Value>, bool)> {
     let mut cursor = None;
     for page_index in 0..16 {
         let mut page = server.call("thread/turns/list", json!({
@@ -382,6 +391,9 @@ fn history(
         if let Some(d) = search
             && cursor.is_some()
             && find_turn(data, d)?.is_none()
+            && !data
+                .iter()
+                .any(|turn| prior.iter().any(|id| turn["id"] == *id))
         {
             continue;
         }
@@ -657,9 +669,14 @@ fn follow(
         if info["thread"]["id"] != d.thread || canonical_cwd(&info["thread"])? != d.cwd {
             return Err(uncertain());
         }
-        let (turns, _) = history(server, d.thread, None)?;
+        // A single resume can drain several messages before our first
+        // observation. Search back to the pre-resume boundary for a
+        // completed receipt. Only the latest page can establish activity.
+        let (turns, newest) = history_until(server, d.thread, Some(d), prior)?;
         let matched = find_turn(&turns, d)?;
-        if matched.is_some_and(|turn| prior.iter().any(|id| turn["id"] == *id)) {
+        if matched.is_some_and(|turn| {
+            !newest && ongoing(turn) || prior.iter().any(|id| turn["id"] == *id)
+        }) {
             return Err(uncertain());
         }
         if let Some((thread_id, turn_id)) = server.pending.as_ref() {

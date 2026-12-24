@@ -48,3 +48,13 @@ fn mailbox_reconnection_preserves_rate_limits() {
         .expect("run the isolated reconnect fixture");
     assert!(status.success());
 }
+
+#[test]
+#[ignore = "waits for a scheduled minute while a separate team route is stalled"]
+fn independent_teams_and_scheduled_delivery() {
+    let status = std::process::Command::new("python3")
+        .args(["-IB", "tests/team_isolation.py", env!("CARGO_BIN_EXE_th")])
+        .status()
+        .expect("run the isolated team and schedule fixture");
+    assert!(status.success());
+}

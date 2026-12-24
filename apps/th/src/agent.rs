@@ -5,6 +5,7 @@ mod host;
 mod listener;
 mod mailbox;
 mod polling;
+mod recovery;
 mod store;
 use crate::{Error, Result, daemon, page, workspace};
 use clap::ArgMatches;
@@ -12,6 +13,7 @@ pub use delivery::worker;
 use directory::{caller, owner, public, selected, value};
 pub use listener::Listener;
 use mailbox::{MAX_TEXT, TTL_SECS};
+use recovery::{committed_reply, reconcile_shutdown, retry_stopped};
 use serde_json::{Value, json};
 use std::io::Read;
 pub(crate) use store::compact_message;
@@ -95,7 +97,11 @@ impl Send {
             && r.sender.as_ref() == Some(&self.binding)
             && r.exchange.text == self.text
             && r.exchange.kind == self.kind
-            && r.target == self.target
+            && (r.target == self.target
+                || r.target.eq_ignore_ascii_case(&r.exchange.recipient.peer_id)
+                    && self
+                        .target
+                        .eq_ignore_ascii_case(&r.exchange.recipient.peer_id))
         {
             return Ok(Some(r));
         }
@@ -185,6 +191,7 @@ impl Send {
             question: None,
             response: None,
             prior_attempts: Vec::new(),
+            committed_receipt: None,
             transfer_error: None,
             sending: false,
         };
@@ -222,7 +229,11 @@ fn stage(r: &Record) -> &str {
                 "delivered"
             };
         }
-        if a.error.as_deref() == Some("AGENT_OUTCOME_UNCERTAIN") {
+        // A worker that lost the add response may already have queued
+        // the message. Keep its original transport error in the attempt.
+        if a.error.as_deref() == Some("AGENT_OUTCOME_UNCERTAIN")
+            || a.stage == "submitting" && a.owner.is_none() && a.submitted
+        {
             return "outcome_uncertain";
         }
         return &a.stage;
@@ -401,137 +412,6 @@ fn modify(op: &str, r: &mut Record, reg: &Registry, reply: Option<Reply>) -> Res
     }
     r.save()
 }
-fn retry_stopped(
-    id: &str,
-    attempt: &str,
-    original: &Record,
-    registry: &Registry,
-    interactive: bool,
-) -> Result<Value> {
-    if !interactive || !registry.authorized(original) {
-        return Err(denied());
-    }
-    let reply = original.answer.is_some();
-    let previous = original.attempt(reply).ok_or_else(stale)?;
-    if previous.id != parse(attempt)?
-        || previous.stage != "stopped"
-        || previous.owner.is_some()
-        || previous.turn_id.is_none()
-        || previous.error.as_deref() != Some("AGENT_HOST_STOPPED")
-        || original.prior_attempts.len() >= 16
-    {
-        return Err(stale());
-    }
-    let reference = crate::runtime::prompt(
-        "Enter the external receipt reference you verified shows no effect. Omit secrets. Leave blank to cancel.",
-    )?;
-    if reference.len() > 256
-        || reference.contains(char::is_control)
-        || matches!(
-            reference.to_lowercase().as_str(),
-            "" | "yes" | "y" | "no" | "n"
-        )
-    {
-        return Err(Error::input(
-            "EVIDENCE_REQUIRED",
-            "Check the original effect in the external system before retrying.",
-        ));
-    }
-    let e = &original.exchange;
-    owner(
-        interactive,
-        &format!(
-            "Retry stopped attempt {} for request {} from {} ({}, {}) to {} ({}, {}) once, based on receipt {}.",
-            attempt,
-            id,
-            e.sender.name,
-            e.sender.project,
-            e.sender.revision,
-            e.recipient.name,
-            e.recipient.project,
-            e.recipient.revision,
-            reference
-        ),
-    )?;
-    let reg_lock = lock("registry")?;
-    let record_lock = lock(id)?;
-    let reg = Registry::load()?;
-    let mut r = Record::get(id)?;
-    if &r != original || &reg != registry || !reg.authorized(&r) {
-        return Err(stale());
-    }
-    let old = r.slot(reply).take().ok_or_else(stale)?;
-    r.prior_attempts.push(store::Previous {
-        reply,
-        attempt: old,
-        reference,
-    });
-    let mut replacement = store::Attempt::new();
-    replacement.retry = true;
-    *r.slot(reply) = Some(replacement);
-    r.save()?;
-    drop((record_lock, reg_lock));
-    Ok(view(&r, &reg, daemon::notify_agent(id)))
-}
-
-// A shutdown barrier belongs to the destination, even after a withdrawal or
-// a reply. Clearing it never retries the request or changes a recorded stop.
-fn reconcile_shutdown(
-    original: &Record,
-    side: bool,
-    attended: bool,
-    require_owner: bool,
-) -> Result<Record> {
-    let a = original.attempt(side).ok_or_else(stale)?;
-    let target = original.endpoint(side).ok_or_else(stale)?;
-    let live = a.process_group.filter(|g| store::group_live(*g));
-    if live.is_some() || a.process_group.is_none() {
-        // A numeric group can outlive the original host. Confirm only
-        // without a live worker, and re-acquire its lease after the prompt.
-        drop(a.lease()?);
-        let evidence = live.map_or_else(|| "No process group was recorded.".to_owned(),
-            |g| format!("Process group {g} still exists. Verify that it no longer belongs to this attempt."));
-        owner(
-            attended,
-            &format!(
-                "{evidence} Confirm the original writing host for request {} attempt {} in {} has exited. Release the barrier without signaling a process or resubmitting.",
-                original.id(),
-                a.id,
-                target.project.display()
-            ),
-        )?;
-    } else if require_owner {
-        owner(
-            attended,
-            &format!(
-                "Reconcile the original host shutdown for request {} in {}.",
-                original.id(),
-                target.project.display()
-            ),
-        )?;
-    }
-    let _lease = a.lease()?;
-    let _destination = lock(&format!("destination-{}", parse(&target.thread)?))?;
-    let _reg = lock("registry")?;
-    let _guard = lock(original.id())?;
-    let mut r = Record::get(original.id())?;
-    if &r != original || (live.is_none() && a.process_group.is_some_and(store::group_live)) {
-        return Err(stale());
-    }
-    let attempt = r.slot(side).as_mut().ok_or_else(stale)?;
-    attempt.owner = None;
-    attempt.process_group = None;
-    attempt.error = match attempt.stage.as_str() {
-        "completed" => None,
-        "stopped" => Some("AGENT_HOST_STOPPED".into()),
-        "pending_approval" => Some("AGENT_HOST_APPROVAL".into()),
-        _ if attempt.submitted => Some("AGENT_OUTCOME_UNCERTAIN".into()),
-        _ => Some("AGENT_WORKER_FAILED".into()),
-    };
-    r.save()?;
-    Ok(r)
-}
-
 // Only an attended non-reply command can fall back to owner approval.
 // Preserve the verification failure for an unattended caller.
 fn receipt_caller(allow_owner: bool) -> Result<Option<(Binding, host::Reader)>> {
@@ -540,6 +420,44 @@ fn receipt_caller(allow_owner: bool) -> Result<Option<(Binding, host::Reader)>> 
         Err(_) if allow_owner => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+// A heartbeat may advance during host verification, but a replacement
+// turn or a new submission needs its own verification.
+fn reply_evidence(a: &store::Attempt) -> (&str, Option<&str>, bool) {
+    (&a.id, a.turn_id.as_deref(), a.submitted)
+}
+
+fn verify_reply(
+    first: &Registry,
+    initial: &Record,
+    verified: &mut (Binding, host::Reader),
+) -> Result<()> {
+    if !first.authorized(initial) {
+        return Err(denied());
+    }
+    let (b, reader) = verified;
+    if initial.answer.is_none()
+        && let Some(a) = &initial.question
+        && a.submitted
+        && a.stage != "completed"
+        && (a.stopped()
+            || a.stalled()
+            || !reader.can_reply(
+                &host::Delivery {
+                    thread: &b.thread,
+                    cwd: &b.cwd,
+                    account: &b.account,
+                    attempt: &a.id,
+                    body: &initial.body(false),
+                    submitted: true,
+                },
+                a.turn_id.as_deref(),
+            )?)
+    {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
@@ -582,39 +500,20 @@ fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
             ),
         )?;
     }
+    if op == "agent.reply"
+        && let Some(attempt) = value(m, "committed-attempt")
+    {
+        drop(verified);
+        return committed_reply(m, &attempt, &initial, &first, interactive);
+    }
     if op == "agent.status" {
         if !admitted && (Record::get(&id)? != initial || Registry::load()? != first) {
             return Err(stale());
         }
         return inspect(&initial, &first, verified);
     }
-    if op == "agent.reply" && !first.authorized(&initial) {
-        return Err(denied());
-    }
-    if op == "agent.reply"
-        && initial.answer.is_none()
-        && let Some((b, reader)) = verified.as_mut()
-        && let Some(a) = &initial.question
-        && a.submitted
-        && a.stage != "completed"
-        && (a.stopped()
-            || a.stalled()
-            || !reader.can_reply(
-                &host::Delivery {
-                    thread: &b.thread,
-                    cwd: &b.cwd,
-                    account: &b.account,
-                    attempt: &a.id,
-                    body: &initial.body(false),
-                    submitted: true,
-                },
-                a.turn_id.as_deref(),
-            )?)
-    {
-        return Err(denied());
-    }
-    drop(verified);
     let answer = if op == "agent.reply" {
+        verify_reply(&first, &initial, verified.as_mut().ok_or_else(denied)?)?;
         Some(Reply {
             text: text(m)?,
             outcome: value(m, "outcome").unwrap(),
@@ -622,13 +521,17 @@ fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
     } else {
         None
     };
+    drop(verified);
     let reg_lock = lock("registry")?;
     let request_lock = lock(&id)?;
     let reg = Registry::load()?;
     let mut r = Record::get(&id)?;
     if (!admitted && (r != initial || reg != first))
         || op == "agent.reply"
-            && r.question.as_ref().map(|a| &a.id) != initial.question.as_ref().map(|a| &a.id)
+            && (r.question.as_ref().map(reply_evidence)
+                != initial.question.as_ref().map(reply_evidence)
+                || r.route != initial.route
+                || !r.exchange.same_request(&initial.exchange))
         || r.sender != initial.sender
         || r.recipient != initial.recipient
     {

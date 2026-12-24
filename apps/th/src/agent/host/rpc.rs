@@ -375,9 +375,21 @@ impl Server {
     }
 
     pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        let result = self.exchange(method, params)?;
-        self.check_routing()?;
-        Ok(result)
+        let result = self.exchange(method, params);
+        // An exact writer error is a successful handoff to the caller. Finish
+        // route verification for matched RPC replies, including errors, but
+        // never send another request on a failed or unresolved exchange.
+        if result.is_ok()
+            || result.as_ref().is_err_and(|e| {
+                matches!(
+                    e.code.as_str(),
+                    "AGENT_HOST_ACTIVE_WRITER" | "AGENT_HOST_RPC_FAILED"
+                )
+            })
+        {
+            self.check_routing()?;
+        }
+        result
     }
 
     fn exchange(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -404,9 +416,12 @@ impl Server {
             if message["id"] != self.sequence {
                 return Err(protocol());
             }
-            if message.get("error").is_some() {
-                let error = &message["error"];
-                if error["code"] == -32600
+            if let Some(error) = message.get("error") {
+                if message.get("result").is_some() || !error["message"].is_string() {
+                    return Err(protocol());
+                }
+                let code = error["code"].as_i64().ok_or_else(protocol)?;
+                if code == -32600
                     && writer
                         .as_ref()
                         .is_some_and(|expected| error["message"] == *expected)
@@ -420,7 +435,7 @@ impl Server {
                     "AGENT_HOST_RPC_FAILED",
                     "Check this conversation in Codex before recovery",
                 )
-                .data(json!({"method":method, "rpc_code":error["code"].as_i64()})));
+                .data(json!({"method":method, "rpc_code":code})));
             }
             return message
                 .get_mut("result")
