@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.3
+
+- Allow five minutes for a release download, including metadata and bounded retries. Resume interrupted archives where supported and verify the full checksum before activation.
+- Report a download timeout in `th update` and the background update log. An unsuccessful download leaves the current release in place.
+- Run `th update` for a managed install. If an older client times out, use the [new installer](docs/getting-started.md#install-the-native-client) to pick up this fix. The v0.6.0 team service remains compatible.
+
 ## 0.6.2
 
 - Keep agent replies tied to the verified Codex identity and original turn. Find completed deliveries across history pages and preserve uncertain submissions for inspection.
