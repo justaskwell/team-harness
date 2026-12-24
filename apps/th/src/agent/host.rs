@@ -201,7 +201,7 @@ fn is_current(info: &Value, turns: &[Value], attempt: &str, body: &str) -> bool 
     })
 }
 
-fn inspect(server: &mut Server, thread: &str) -> Result<(Verified, Value)> {
+fn visible(server: &mut Server, thread: &str) -> Result<()> {
     let mut live = false;
     for archived in [false, true] {
         let page = server.call(
@@ -233,6 +233,11 @@ fn inspect(server: &mut Server, thread: &str) -> Result<(Verified, Value)> {
             "Check that the original conversation is available to this account",
         ));
     }
+    Ok(())
+}
+
+fn identity(server: &mut Server, thread: &str) -> Result<String> {
+    visible(server, thread)?;
     // Retry only the read-only internal error, within the same host deadline.
     // An explicit denial, a disconnect or an uncertain write never gets replayed.
     let read = |s: &mut Server| s.call("account/read", json!({"refreshToken":false}));
@@ -257,7 +262,21 @@ fn inspect(server: &mut Server, thread: &str) -> Result<(Verified, Value)> {
         account["workspaceRouting"]["chatgptAccountId"],
         account["workspaceRouting"]["backendOrigin"]
     ]);
-    let account = format!("{:x}", Sha256::digest(identity.to_string().as_bytes()));
+    server.account_verified = true;
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(identity.to_string().as_bytes())
+    ))
+}
+
+fn inspect(server: &mut Server, thread: &str) -> Result<(Verified, Value)> {
+    let account = identity(server, thread)?;
+    let info = metadata(server, thread)?;
+    let cwd = canonical_cwd(&info)?;
+    Ok((Verified { cwd, account }, info))
+}
+
+fn metadata(server: &mut Server, thread: &str) -> Result<Value> {
     let mut result = server.call(
         "thread/read",
         json!({"threadId":thread,"includeTurns":false}),
@@ -266,8 +285,7 @@ fn inspect(server: &mut Server, thread: &str) -> Result<(Verified, Value)> {
     if info["id"] != thread || info["ephemeral"] == true {
         return Err(protocol());
     }
-    let cwd = canonical_cwd(&info)?;
-    Ok((Verified { cwd, account }, info))
+    Ok(info)
 }
 
 fn canonical_cwd(info: &Value) -> Result<PathBuf> {
@@ -437,15 +455,31 @@ fn observe(journal: &impl Journal, info: &Value, turns: &[Value], turn: &Value) 
     }
 }
 
-fn context(server: &mut Server, d: &Delivery<'_>) -> Result<Value> {
-    let (verified, metadata) = inspect(server, d.thread)?;
-    if verified.cwd != d.cwd || verified.account != d.account {
-        return Err(blocked(
-            "AGENT_HOST_MISMATCH",
-            "Restore the original Codex account and project",
-        ));
+fn mismatch() -> Error {
+    blocked(
+        "AGENT_HOST_MISMATCH",
+        "Restore the original Codex account and project",
+    )
+}
+
+// One private server per attempt. The provider lookup can take longer than
+// the destination lock budget. Reject account updates on this connection.
+fn verify_account(server: &mut Server, d: &Delivery<'_>) -> Result<()> {
+    if identity(server, d.thread)? != d.account {
+        return Err(mismatch());
     }
-    Ok(metadata)
+    Ok(())
+}
+
+fn context(server: &mut Server, d: &Delivery<'_>) -> Result<Value> {
+    // Recheck current-account visibility, archival and cwd under the lock
+    // both before enqueue and before releasing the queue.
+    visible(server, d.thread)?;
+    let info = metadata(server, d.thread)?;
+    if canonical_cwd(&info)? != d.cwd {
+        return Err(mismatch());
+    }
+    Ok(info)
 }
 
 fn busy(info: &Value, turns: &[Value]) -> Result<bool> {
@@ -672,7 +706,12 @@ fn follow(
 }
 
 fn dispatch(server: &mut Server, d: &Delivery<'_>, journal: &impl Journal) -> Result<()> {
-    let mut guard = Some(journal.lock());
+    let mut guard = Some(
+        journal
+            .check()
+            .and_then(|()| verify_account(server, d))
+            .and_then(|()| journal.lock()),
+    );
     // Limit the admission lock even if several pages or RPCs stall.
     let deadline = server.deadline;
     server.deadline = deadline.min(Instant::now() + Duration::from_secs(5));
@@ -708,7 +747,10 @@ fn dispatch(server: &mut Server, d: &Delivery<'_>, journal: &impl Journal) -> Re
 pub(super) fn check_receipt(d: &Delivery<'_>, journal: &impl Journal) -> Result<()> {
     journal.check()?;
     open(true)
-        .and_then(|mut server| reconcile(&mut server, d, journal))
+        .and_then(|mut server| {
+            verify_account(&mut server, d)?;
+            reconcile(&mut server, d, journal)
+        })
         .map_err(|err| {
             if err.code == "AGENT_HOST_TIMEOUT" {
                 uncertain()

@@ -250,6 +250,8 @@ pub(super) struct Workers {
     // Reconcile interrupted submissions once at startup. Follow new
     // evidence or a live host handoff without submitting a second item.
     checked: BTreeSet<String>,
+    // One fresh worker per daemon lifetime for a read-only preflight timeout.
+    retried: BTreeSet<String>,
 }
 impl Workers {
     pub fn count(&self) -> usize {
@@ -312,6 +314,27 @@ impl Workers {
         });
         self.running.len()
     }
+    fn retry_preflight(&self, a: &Attempt) -> bool {
+        !a.submitted
+            && a.native_id.is_none()
+            && a.turn_id.is_none()
+            && a.stage == "blocked"
+            && a.error.as_deref() == Some("AGENT_HOST_TIMEOUT")
+            && now().saturating_sub(a.updated) >= 2
+            && !self.retried.contains(&a.id)
+    }
+    fn reconcile(&self, a: &Attempt) -> bool {
+        let startup = !self.checked.contains(&a.id)
+            && (a.submitted
+                || matches!(
+                    a.error.as_deref(),
+                    Some("AGENT_WORKER_FAILED" | "AGENT_HOST_PAUSED")
+                ));
+        let observing = (a.error.is_none() || a.timed_out())
+            && matches!(a.stage.as_str(), "queued" | "running")
+            && now().saturating_sub(a.updated) >= 30;
+        startup || observing
+    }
     pub fn admit(&mut self, r: &Record, rows: &[Record], network: &polling::Poller) -> Result<()> {
         if self.running.len() >= 4 {
             return Ok(());
@@ -323,24 +346,14 @@ impl Workers {
         if self.running.contains_key(&target.thread) {
             return Ok(());
         }
+        let mut retry_preflight = false;
         if let Some(a) = r.attempt(reply) {
-            if a.stopped() {
-                return Ok(());
-            }
-            if a.in_use() {
+            if a.stopped() || a.in_use() {
                 return Ok(());
             }
             if a.owner.is_none() && !a.retry {
-                let startup = !self.checked.contains(&a.id)
-                    && (a.submitted
-                        || matches!(
-                            a.error.as_deref(),
-                            Some("AGENT_WORKER_FAILED" | "AGENT_HOST_PAUSED")
-                        ));
-                let observing = (a.error.is_none() || a.timed_out())
-                    && matches!(a.stage.as_str(), "queued" | "running")
-                    && now().saturating_sub(a.updated) >= 30;
-                if !startup && !observing && !network.reconnected(r, a) {
+                retry_preflight = self.retry_preflight(a);
+                if !retry_preflight && !self.reconcile(a) && !network.reconnected(r, a) {
                     return Ok(());
                 }
             }
@@ -377,6 +390,9 @@ impl Workers {
             fresh.save()?;
             id
         };
+        if retry_preflight {
+            self.retried.insert(id.clone());
+        }
         self.checked.insert(id.clone());
         let job = Job {
             id: r.id().into(),
@@ -414,4 +430,26 @@ impl Workers {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn preflight_retry_is_bounded_and_cannot_repeat_a_possible_write() {
+    let mut workers = Workers::default();
+    let mut a = Attempt::new();
+    a.stage = "blocked".into();
+    a.updated -= 3;
+    a.error = Some("AGENT_HOST_MISMATCH".into());
+    assert!(!workers.retry_preflight(&a));
+    a.error = Some("AGENT_HOST_TIMEOUT".into());
+    workers.checked.insert(a.id.clone());
+    assert!(workers.retry_preflight(&a));
+    a.submitted = true;
+    assert!(!workers.retry_preflight(&a));
+    a.submitted = false;
+    a.native_id = Some("receipt".into());
+    assert!(!workers.retry_preflight(&a));
+    a.native_id = None;
+    workers.retried.insert(a.id.clone());
+    assert!(!workers.retry_preflight(&a));
 }

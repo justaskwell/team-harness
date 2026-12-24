@@ -412,8 +412,23 @@ def exercise():
     agent(api, "tell", "identity", "Do not dispatch", reject=True)
     save(identity, original)
 
+    # A previous worker timed out during account verification. Only a
+    # proven pre-submit timeout can proceed to a new queue write.
+    slow = thread("preflight")
+    agent(slow, "register", "preflight", "--charter", "Check delayed verification")
+    late = agent(api, "tell", "preflight", "Check once")["request_id"]
+    path = home / ".th/agents/requests" / (late + ".json")
+    saved = json.loads(path.read_text())
+    attempt = str(uuid.uuid4())
+    saved["question"] = dict(id=attempt, stage="blocked", owner=None, updated=int(time.time()) - 5,
+                             error="AGENT_HOST_TIMEOUT", submitted=False, native_id=None,
+                             turn_id=None, retry=False)
+    replace_receipt(path, saved)
+
     # Startup recovers the saved work after the sender process has exited.
     assert th("daemon", "start")["listener_ready"]
+    wait(api, late, "question_attempt", "completed")
+    assert [s["clientUserMessageId"] for s in submissions(slow)] == [attempt]
     status = wait(identity, rid, "question_attempt", "running")
     assert status["current_input"] and status["authorized"]
     assert len(submissions(identity)) == 1

@@ -69,6 +69,7 @@ pub(super) struct Server {
     last_progress: Instant,
     pub(super) pending: Option<(String, String)>,
     pub(super) reaped: bool,
+    pub(super) account_verified: bool,
 }
 
 impl Server {
@@ -129,6 +130,7 @@ impl Server {
             last_progress: Instant::now(),
             pending: None,
             reaped: false,
+            account_verified: false,
         };
         let hello = server.call("initialize", json!({
             "clientInfo":{"name":"th","title":"Team Harness","version":env!("CARGO_PKG_VERSION")},
@@ -211,6 +213,9 @@ impl Server {
         let Some(method) = message["method"].as_str() else {
             return Ok(false);
         };
+        if self.account_verified && method == "account/updated" {
+            return Err(super::mismatch());
+        }
         if let Some((thread, turn)) = &self.watching
             && (method.starts_with("item/") || method == "thread/tokenUsage/updated")
             && message["params"]["threadId"] == *thread

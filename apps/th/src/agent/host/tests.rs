@@ -330,6 +330,29 @@ fn queue_support_is_limited_to_verified_host_builds() {
 }
 
 #[test]
+fn account_verification_has_its_own_budget_before_admission() {
+    let f = Fixture::new("cold");
+    let mut server = f.server();
+    let data = inspect(&mut server, "thread").unwrap().0;
+    let mut profile = f.profile();
+    profile["account_delay"] = json!(5.2);
+    f.save(&profile);
+    let d = Delivery {
+        thread: "thread",
+        cwd: &data.cwd,
+        account: &data.account,
+        attempt: "slow-verification",
+        body: "request",
+        submitted: false,
+    };
+    server.deadline = Instant::now() + Duration::from_secs(10);
+    dispatch(&mut server, &d, &f).unwrap();
+    assert!(server.reaped);
+    assert_eq!(f.events("thread/queue/add"), 1);
+    assert_eq!(f.events("thread/resume"), 1);
+}
+
+#[test]
 fn protocol_and_destination_guards_precede_submission() {
     let f = Fixture::new("cold");
     let Err(e) = Server::open(
@@ -360,6 +383,7 @@ fn protocol_and_destination_guards_precede_submission() {
     for (mode, expected) in [
         ("archived", "AGENT_HOST_ARCHIVED"),
         ("conflict", "AGENT_HOST_ARCHIVED"),
+        ("account-update", "AGENT_HOST_MISMATCH"),
         ("stop", "AGENT_HOST_STOPPED"),
         ("backlog", "AGENT_HOST_BACKLOG"),
     ] {
@@ -368,6 +392,14 @@ fn protocol_and_destination_guards_precede_submission() {
         assert_eq!(f.events("thread/queue/add"), 0);
         assert_eq!(f.events("thread/resume"), 0);
     }
+}
+
+#[test]
+fn account_change_after_a_write_blocks_resume() {
+    let f = Fixture::new("account-update-queued");
+    assert_eq!(f.dispatch(false).unwrap_err().code, "AGENT_HOST_MISMATCH");
+    assert_eq!(f.events("thread/queue/add"), 1);
+    assert_eq!(f.events("thread/resume"), 0);
 }
 
 #[test]

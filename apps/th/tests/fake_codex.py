@@ -139,6 +139,8 @@ class Host:
         if method.startswith("thread/queue/") and not self.experimental:
             return failure("experimentalApi required")
         if method == "thread/queue/list":
+            if mode == "account-update" or mode == "account-update-queued" and queue:
+                emit({"method": "account/updated", "params": {"authMode": None}})
             if mode == "dequeue" and queue:
                 turn = turn_for(queue.pop(0), "interrupted")
                 turn["completedAt"] = None
