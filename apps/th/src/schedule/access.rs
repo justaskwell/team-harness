@@ -26,8 +26,8 @@ impl Scope {
         }
     }
 
-    // Distinct from an ordinary approval, including for an empty table. Older
-    // workers which ignore the new field must also reject the fingerprint.
+    // Even an empty table requires a distinct approval. Binding entry IDs
+    // permits value rotation while protecting against deletion and recreation.
     pub(super) fn bind(&self, inputs: &str) -> Result<String> {
         digest(&(inputs, &self.binding, &self.entries))
     }

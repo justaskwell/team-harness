@@ -174,6 +174,20 @@ echo '{"findings": 2, "detail": "private-schedule-fixture"}'
     cancel("run", "check")
     saved = root / ".git/th/reviews"
     assert not list(saved.glob("*.json"))
+    # Keep the review ID valid so confirmation checks the incomplete request.
+    for op in ("run", "enable"):
+        token = review(op, "check")["review_id"]
+        path = saved / f"{token}.json"
+        record = json.loads(path.read_bytes())
+        flag = record["data"]["request"].pop("with_secrets")
+        assert flag is False
+        payload = json.dumps(record).encode()
+        path.write_bytes(payload)
+        incomplete = "r_" + hashlib.sha256(payload).hexdigest()
+        path.rename(saved / f"{incomplete}.json")
+        job(op, "--confirm", incomplete, code=4, error="SCHEDULE_REVIEW_REQUIRED")
+    status = job("status", "check")
+    assert not status["enabled"] and status["last_run"] is None
     preview = review("run", "check")
     assert not (home / "count").exists()
     token = preview["review_id"]
@@ -375,7 +389,8 @@ def failed_logs():
     directory = logs / hashlib.sha256(json.dumps(task).encode()).hexdigest()
     directory.mkdir(mode=0o700)
     for n, outcome in enumerate(["failed", "findings", "skipped", "blocked", "unknown", "success"]):
-        record = dict(local_id=local_id, task=task, run_id=str(uuid.uuid4()), outcome=outcome)
+        record = dict(local_id=local_id, task=task, run_id=str(uuid.uuid4()),
+                      outcome=outcome, trigger="timer")
         file = directory / f"{1600000000000000+n}-{uuid.uuid4()}.json"
         file.write_text(json.dumps(record))
     for field in ("task", "local_id"):
@@ -384,6 +399,7 @@ def failed_logs():
     for entry in directory.iterdir():
         entry.chmod(0o600)
     state = snapshot()
+    assert job("logs", task, "--run", record["run_id"])["items"] == [record]
     runs = job("logs", "--failed")
     assert [r["task"] for r in runs["items"]] == ["signal", "failure", "timeout", "example", task]
     assert {r["outcome"] for r in runs["items"]} == {"failed", "timeout"}
@@ -491,9 +507,13 @@ def worker_parent():
             sock.unlink()
 
 
-def activate_before(identifier, name, start):
+def settings_path(identifier, name):
     digest = hashlib.sha256(json.dumps(name).encode()).hexdigest()
-    path = home / ".th/schedules" / identifier / (digest + ".json")
+    return home / ".th/schedules" / identifier / (digest + ".json")
+
+
+def activate_before(identifier, name, start):
+    path = settings_path(identifier, name)
     # Keep the CLI grant fingerprint intact. Backdate only when permission started.
     state = json.loads(path.read_text())
     state["grant"]["activated"] = start.isoformat()
@@ -525,17 +545,25 @@ def recurring(parent):
     assert status["approval"] == "current" and not status["daemon_ready"]
     assert status["dispatch"] == "pending" and status["next_run_at"] is None
     assert path.read_bytes() == before
-    # A corrupt unrelated state file cannot hide this task's status.
+    # Both malformed and obsolete records must be isolated from valid tasks.
+    job("add", "obsolete", "--cron", CRON, "--", "true")
+    obsolete = settings_path(local_id, "obsolete")
+    state = json.loads(obsolete.read_bytes())
+    state["timer_pending"] = False
+    obsolete.write_text(json.dumps(state))
     broken = path.with_name("broken.json")
     broken.write_text("{")
     try:
+        job("status", "obsolete", code=1, error="INVALID_RECORD")
         assert job("status", name)["saved_revision"] == revision
         for op in ("list", "status"):
             rows = job(op)
-            assert any(row["task"] == name for row in rows["items"])
-            assert any(w.get("source") == "local" for w in rows["warnings"])
+            tasks = {row["task"] for row in rows["items"]}
+            assert name in tasks and "obsolete" not in tasks
+            assert rows["warnings"].count({"source": "local", "code": "INVALID_RECORD"}) == 2
     finally:
         broken.unlink()
+        obsolete.unlink()
     worker = [CLI, "__schedule-worker", local_id, name, revision]
     due = (now - timedelta(minutes=2)).isoformat()
     invoke(*worker, code=2)

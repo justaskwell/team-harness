@@ -386,7 +386,6 @@ struct Request {
     name: String,
     cron: Option<String>,
     timeout: Option<u64>,
-    #[serde(default)]
     with_secrets: bool,
 }
 
@@ -670,7 +669,8 @@ fn change(op: &str, m: &ArgMatches, w: &Workspace) -> Result<Value> {
 fn confirm(w: &Workspace, op: &str, token: &str) -> Result<Value> {
     let guard = w.locked()?;
     let mut saved = review::load(w, op, token)?;
-    let request: Request = serde_json::from_value(saved["request"].take())?;
+    let request: Request =
+        serde_json::from_value(saved["request"].take()).map_err(|_| changed())?;
     validate_name(&request.name)?;
     execute(w, op, &request, guard, Some((token, &saved["digest"])))
 }

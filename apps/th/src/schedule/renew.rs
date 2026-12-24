@@ -162,13 +162,17 @@ fn renew(w: &Workspace, name: String, revision: &str, fp: &str) -> Result<Value>
 
 #[test]
 fn batch_renewal_only_accepts_ordinary_skill_grants() {
-    let legacy = json!({"fingerprint":"old","activated":"2026-01-01T00:00:00Z","cron":"0 9 * * *"});
     let mut s = Settings {
         name: "check/daily".into(),
-        grant: Some(serde_json::from_value(legacy.clone()).unwrap()),
+        grant: Some(Grant {
+            fingerprint: "approved".into(),
+            activated: "2026-01-01T00:00:00Z".into(),
+            cron: "0 9 * * *".into(),
+            secrets: None,
+        }),
         ..Settings::default()
     };
-    assert_eq!(json!(candidate(&s).unwrap()), legacy);
+    assert!(candidate(&s).is_some());
     s.grant.as_mut().unwrap().secrets = Some(
         serde_json::from_value(json!({
             "binding":"account-team","revision":"v1","entries":{}

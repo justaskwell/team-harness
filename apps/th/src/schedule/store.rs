@@ -76,7 +76,6 @@ pub struct Grant {
     pub fingerprint: String,
     pub activated: String,
     pub cron: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets: Option<Scope>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -393,4 +392,18 @@ pub fn directories(path: &Path) -> Result<Vec<PathBuf>> {
     }
     dirs.sort();
     Ok(dirs)
+}
+
+#[test]
+fn ordinary_grants_store_null_for_secrets() {
+    let grant = Grant {
+        fingerprint: "approved".into(),
+        activated: "2026-01-01T00:00:00Z".into(),
+        cron: "0 9 * * *".into(),
+        secrets: None,
+    };
+    let saved = json!(grant);
+    assert_eq!(saved.get("secrets"), Some(&Value::Null));
+    let loaded: Grant = serde_json::from_value(saved).unwrap();
+    assert!(loaded.secrets.is_none());
 }
