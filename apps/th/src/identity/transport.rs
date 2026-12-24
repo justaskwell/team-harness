@@ -125,7 +125,7 @@ fn read(builder: RequestBuilder) -> Result<Value> {
     let result = response(first);
     if result
         .as_ref()
-        .is_err_and(|e| e.code == "IDENTITY_UNAVAILABLE")
+        .is_err_and(|e| e.code == "IDENTITY_UNAVAILABLE" && !e.data["retry_after"].is_u64())
         && deadline.saturating_duration_since(std::time::Instant::now()) > Duration::from_secs(1)
     {
         std::thread::sleep(Duration::from_millis(250));
@@ -137,7 +137,9 @@ fn read(builder: RequestBuilder) -> Result<Value> {
 }
 
 fn response(builder: RequestBuilder) -> Result<Value> {
-    let response = builder.send().map_err(|_| network())?;
+    let response = builder
+        .send()
+        .map_err(|err| network().before_response(&err))?;
     match response.status().as_u16() {
         200 => (),
         401 => return Err(login_required()),
@@ -146,7 +148,8 @@ fn response(builder: RequestBuilder) -> Result<Value> {
                 1,
                 "IDENTITY_RATE_LIMITED",
                 "Retry the identity check later.",
-            ));
+            )
+            .data(json!({"retry_after":crate::runtime::retry_after(response.headers())})));
         }
         403 => {
             return Err(Error::new(
@@ -185,6 +188,13 @@ fn response(builder: RequestBuilder) -> Result<Value> {
                 "IDENTITY_PENDING",
                 "Inspect the original operation before continuing.",
             ));
+        }
+        500..=599 => {
+            let mut error = network();
+            if let Some(wait) = crate::runtime::retry_after(response.headers()) {
+                error.data["retry_after"] = json!(wait);
+            }
+            return Err(error);
         }
         _ => return Err(network()),
     }

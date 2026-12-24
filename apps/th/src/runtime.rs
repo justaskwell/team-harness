@@ -34,6 +34,14 @@ impl Error {
         self.data = data;
         self
     }
+    /// The HTTP client never obtained response headers. Preserve the
+    /// operation's public code without logging URLs or replaying the request.
+    pub fn before_response(mut self, error: &reqwest::Error) -> Self {
+        if error.is_connect() || error.is_request() || error.is_timeout() {
+            self.data["connection_failed"] = json!(true);
+        }
+        self
+    }
     pub fn response(&self) -> Value {
         let status = match self.exit {
             2 if self.code.ends_with("_REQUIRED") => "input_required",
@@ -47,6 +55,23 @@ impl Error {
         json!({"status":status,"code":self.code,"message":self.message,"data":self.data})
     }
 }
+/// Retry-After can be a number of seconds or an absolute HTTP date. Use
+/// the response's clock when supplied, even if the client clock is ahead.
+pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let value = headers.get("retry-after")?.to_str().ok()?.trim();
+    if let Ok(seconds) = value.parse() {
+        return Some(seconds);
+    }
+    let until = chrono::DateTime::parse_from_rfc2822(value)
+        .ok()?
+        .timestamp();
+    let base = headers
+        .get("date")
+        .and_then(|date| chrono::DateTime::parse_from_rfc2822(date.to_str().ok()?).ok())
+        .map_or_else(|| chrono::Utc::now().timestamp(), |date| date.timestamp());
+    Some(u64::try_from(until.saturating_sub(base)).unwrap_or(0))
+}
+
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Self::new(1, "IO_ERROR", e.to_string())
@@ -313,6 +338,28 @@ pub fn prompt(question: &str) -> Result<String> {
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn retry_after_obeys_delta_seconds_and_the_server_clock() {
+        use reqwest::header::{DATE, HeaderMap, RETRY_AFTER};
+        let mut headers = HeaderMap::new();
+        assert_eq!(retry_after(&headers), None);
+        headers.insert(RETRY_AFTER, "240".parse().unwrap());
+        assert_eq!(retry_after(&headers), Some(240));
+        headers.insert(DATE, "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap());
+        headers.insert(
+            RETRY_AFTER,
+            "Wed, 21 Oct 2015 07:28:09 GMT".parse().unwrap(),
+        );
+        assert_eq!(retry_after(&headers), Some(9));
+        headers.insert(
+            RETRY_AFTER,
+            "Wed, 21 Oct 2015 07:27:59 GMT".parse().unwrap(),
+        );
+        assert_eq!(retry_after(&headers), Some(0));
+        headers.insert(RETRY_AFTER, "later".parse().unwrap());
+        assert_eq!(retry_after(&headers), None);
+    }
 
     #[test]
     fn git_diagnostics_only_report_static_remedies() {

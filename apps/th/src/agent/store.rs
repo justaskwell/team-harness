@@ -187,6 +187,9 @@ impl Route {
         Ok(retry_remaining(until, since_epoch()))
     }
     pub fn defer(&self, seconds: u64) -> Result<()> {
+        // A read, a transfer and a foreground command can return in any
+        // order. Serialize only the maximum-deadline update, never the HTTP.
+        let _guard = lock("retry-deadline")?;
         let path = self.retry_path(true)?;
         // Whole-second timestamps must not round the service's deadline down.
         let until = now().saturating_add(seconds).saturating_add(1);

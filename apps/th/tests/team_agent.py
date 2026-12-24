@@ -137,6 +137,16 @@ def exchange(other_account):
         sender.wait_routes(1)
         if other_account != "alex":
             sender.wait_for_throttle()
+            # A synchronous lookup must not bypass a daemon's Retry-After.
+            sibling.cli("agent", "find", "--team", "demo", "batch", denied="MAILBOX_THROTTLED")
+            until = time.monotonic() + 8
+            while time.monotonic() < until:
+                route = sender.cli("daemon", "status")["routes"][0]
+                if route["last_contact"] and not route["blocker"]:
+                    break
+                time.sleep(.15)
+            else:
+                raise AssertionError("no successful read after throttling")
         assert sibling.cli("agent", "find", "--team", "demo", "batch")["total_items"] == 1
         sibling.cli("agent", "unregister", "batch", "--team", "demo")
         sender.wait_routes(1)

@@ -55,16 +55,6 @@ fn client() -> Result<&'static Client> {
     Ok(HTTP.get_or_init(|| client))
 }
 
-fn retry_after(response: &reqwest::blocking::Response) -> Option<u64> {
-    let header = response.headers().get("retry-after")?.to_str().ok()?;
-    header.parse().ok().or_else(|| {
-        let t = chrono::DateTime::parse_from_rfc2822(header)
-            .ok()?
-            .timestamp();
-        Some(u64::try_from(t.saturating_sub(chrono::Utc::now().timestamp())).unwrap_or(0))
-    })
-}
-
 // Record definitive denials at the authenticated boundary for both the CLI
 // and daemon. Local handoff races do not revoke access for an entire route.
 fn authenticated<T>(c: &TeamConnection, send: impl FnOnce(&str) -> Result<T>) -> Result<T> {
@@ -73,14 +63,38 @@ fn authenticated<T>(c: &TeamConnection, send: impl FnOnce(&str) -> Result<T>) ->
     if server != c.server {
         return Err(invalid());
     }
-    let result = send(&token);
-    if let Err(e) = &result
-        && matches!(
+    let route = Route::new(c, &before.device);
+    // Workers and CLI commands share the daemon's service deadline. Check
+    // before each request, including follow-ups to a successful lookup.
+    let remaining = route.retry_after()?;
+    if !remaining.is_zero() {
+        let seconds = remaining
+            .as_secs()
+            .saturating_add(u64::from(remaining.subsec_nanos() != 0));
+        return Err(Error::new(
+            1,
+            "MAILBOX_THROTTLED",
+            "Wait for the service retry deadline.",
+        )
+        .data(json!({"retry_after":seconds, "deferred":true})));
+    }
+    let mut result = send(&token);
+    if let Err(e) = &mut result {
+        if matches!(
             e.code.as_str(),
             "MAILBOX_ACCESS_DENIED" | "MAILBOX_UNSUPPORTED" | "ACCESS_DENIED" | "LOGIN_REQUIRED"
-        )
-    {
-        Route::new(c, &before.device).suspend(&token, &e.code, &before)?;
+        ) {
+            route.suspend(&token, &e.code, &before)?;
+        }
+        let requested = e.data["retry_after"].as_u64().unwrap_or_default();
+        let throttle = matches!(
+            e.code.as_str(),
+            "MAILBOX_THROTTLED" | "IDENTITY_RATE_LIMITED"
+        );
+        let delay = requested.max(if throttle { 2 } else { 0 });
+        if delay > 0 && route.defer(delay).is_err() {
+            e.data["defer_failed"] = json!(true);
+        }
     }
     result
 }
@@ -110,7 +124,7 @@ fn request<T: DeserializeOwned>(
         .header("X-Cell-Workspace", &c.workspace_id)
         .json(&request)
         .send()
-        .map_err(|_| network())?;
+        .map_err(|err| network().before_response(&err))?;
     match response.status().as_u16() {
         200 => {}
         204 if matches!(request.command, Command::Read { .. }) => return Ok(None),
@@ -166,12 +180,14 @@ fn request<T: DeserializeOwned>(
                 "Check the profile, route and message size.",
             ));
         }
-        429 | 503 => {
+        429 | 500..=599 => {
             let mut error = network();
             if response.status().as_u16() == 429 {
                 "MAILBOX_THROTTLED".clone_into(&mut error.code);
             }
-            return Err(error.data(json!({"retry_after":retry_after(&response)})));
+            return Err(
+                error.data(json!({"retry_after":crate::runtime::retry_after(response.headers())}))
+            );
         }
         _ => return Err(network()),
     }

@@ -1,11 +1,13 @@
 //! A mailbox route multiplexes all of a user's registered conversations.
 //! Read and write work have independent slots, deadlines and failures.
+mod retry;
 use super::{
     directory, mailbox,
     store::{Attempt, Grant, Record, Registry, Route, lock, now, stale},
 };
 use crate::{Error, Result};
 use mailbox::{READ_SCAN, TTL_SECS};
+use retry::Backoff;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -191,7 +193,7 @@ fn transfer(route: &Route, id: &str) -> Result<Event> {
             } else if action == Some(Action::Send) && e.kind == "ask" {
                 Ok(Event::Waiting)
             } else {
-                Ok(Event::Quiet)
+                Ok(Event::Sent)
             }
         }
         Err(err) => {
@@ -216,6 +218,7 @@ fn terminal(code: &str) -> bool {
     )
 }
 enum Event {
+    Sent,
     Active,
     Waiting,
     Quiet,
@@ -292,19 +295,13 @@ impl Cadence {
 fn deadline(delay: u64) -> Instant {
     Instant::now() + Duration::from_secs(delay)
 }
-const MAX_RETRY: Duration = Duration::from_hours(365 * 24);
-fn retry_delay(failures: u32, noise: u64, requested: u64) -> u64 {
-    let base = (2u64 << failures.saturating_sub(1).min(6)).min(120);
-    (base + noise % (base / 2 + 1)).min(120).max(requested)
-}
 struct RouteState {
     cadence: Cadence,
     next: Instant,
     last: Option<u64>,
     cursor: Option<String>,
     fresh: bool,
-    failures: u32,
-    retry_at: Option<Instant>,
+    backoff: Backoff,
     blocker: Option<String>,
     suspended: bool,
     read: Option<Work>,
@@ -313,28 +310,15 @@ struct RouteState {
     registered: bool,
 }
 impl RouteState {
-    fn new(route: &Route) -> Self {
-        let delay = route.retry_after();
-        let retry_at = match delay {
-            Ok(Duration::ZERO) => None,
-            Ok(wait) => Some(Instant::now() + wait.min(MAX_RETRY)),
-            Err(_) => Some(deadline(120)),
-        };
+    fn new() -> Self {
         Self {
             cadence: Cadence::Idle,
             next: Instant::now(),
             last: None,
             cursor: None,
             fresh: false,
-            failures: u32::from(retry_at.is_some()),
-            retry_at,
-            blocker: retry_at.map(|_| {
-                if delay.is_err() {
-                    "AGENT_RECORD_INVALID".into()
-                } else {
-                    "MAILBOX_RETRY_AFTER".into()
-                }
-            }),
+            backoff: Backoff::default(),
+            blocker: None,
             suspended: false,
             read: None,
             write: None,
@@ -342,24 +326,17 @@ impl RouteState {
             registered: false,
         }
     }
-    fn failed(&mut self, route: &Route, e: &Error) {
+    fn failed(&mut self, e: &Error) {
         self.blocker = Some(e.code.clone());
         if e.exit == 3 {
             self.suspended = true;
             return;
         }
-        self.failures = self.failures.saturating_add(1);
-        let requested = e.data["retry_after"].as_u64().unwrap_or_default();
-        let delay = retry_delay(
-            self.failures,
-            u64::from(Uuid::new_v4().as_bytes()[0]),
-            requested,
-        );
-        if requested > 0 && route.defer(requested).is_err() {
+        if e.data["defer_failed"] == true {
             self.blocker = Some("AGENT_BACKOFF_WRITE_FAILED".into());
         }
-        let retry = deadline(delay.min(MAX_RETRY.as_secs()));
-        self.retry_at = Some(self.retry_at.map_or(retry, |t| t.max(retry)));
+        let noise = u64::from(Uuid::new_v4().as_fields().0);
+        self.backoff.failed(e, Instant::now(), noise);
     }
     // Harvest before taking the inbox snapshot. Handles which finish after
     // this point keep their slots until the next scan.
@@ -386,20 +363,20 @@ impl RouteState {
         }
         reload
     }
-    fn finish(&mut self, route: &Route, waiting: bool) {
+    fn finish(&mut self, waiting: bool) {
         for outcome in std::mem::take(&mut self.finished) {
             let event = match outcome {
                 Ok(e) => e,
                 Err(e) => {
-                    self.failed(route, &e);
+                    self.failed(&e);
                     continue;
                 }
             };
             match event {
                 Event::Page { active, cursor, .. } => {
                     self.last = Some(now());
-                    self.failures = 0;
-                    if !self.suspended && self.retry_at.is_none() {
+                    self.backoff.read_succeeded();
+                    if !self.suspended && self.backoff.until().is_none() {
                         self.blocker = None;
                     }
                     self.cursor = cursor;
@@ -412,7 +389,14 @@ impl RouteState {
                         self.fresh = false;
                     }
                 }
-                Event::Active | Event::Waiting => {
+                Event::Active | Event::Waiting | Event::Sent => {
+                    if self.backoff.pending() {
+                        self.backoff.connected();
+                        self.next = Instant::now();
+                    }
+                    if matches!(event, Event::Sent) {
+                        continue;
+                    }
                     if matches!(event, Event::Active) {
                         self.cadence = Cadence::Active;
                     } else if self.cadence != Cadence::Active {
@@ -433,25 +417,37 @@ impl RouteState {
         if self.suspended {
             self.suspended = false;
             self.blocker = None;
+            self.backoff.connected();
             self.next = Instant::now();
         }
-        if let Some(t) = self.retry_at {
-            if Instant::now() < t {
-                return false;
-            }
-            self.retry_at = None;
+        if !self.backoff.ready(Instant::now()) {
+            return false;
         }
-        true
+        // A different process (including a delivery worker) can extend this
+        // deadline between scans. Reconcile it before granting either slot.
+        match r.retry_after() {
+            Ok(Duration::ZERO) => return true,
+            Ok(wait) => {
+                self.backoff.hold(Instant::now(), wait);
+                self.blocker = Some("MAILBOX_RETRY_AFTER".into());
+            }
+            Err(_) => {
+                self.backoff.hold(Instant::now(), Duration::from_secs(120));
+                self.blocker = Some("AGENT_RECORD_INVALID".into());
+            }
+        }
+        false
     }
     fn report(&self, r: &Route) -> Value {
-        let delay = self
-            .retry_at
+        let retry_at = self.backoff.until();
+        let delay = retry_at
             .unwrap_or(self.next)
             .saturating_duration_since(Instant::now())
             .as_secs();
         let reason = if self.suspended {
             "access_required"
-        } else if self.retry_at.is_some() || self.failures > 0 {
+        } else if self.backoff.pending() || self.blocker.is_some() {
+            // Expiry allows the next request. Only its result can prove recovery.
             "backoff"
         } else if !self.registered {
             "retiring"
@@ -461,7 +457,7 @@ impl RouteState {
             self.cadence.reason()
         };
         json!({"connection_id":r.connection,"last_contact":self.last,"reason":reason,"interval_seconds":self.cadence.seconds(),
-            "next_check":(self.registered&&!self.suspended).then_some(now()+delay),"retry_at":self.retry_at.map(|_|now()+delay),
+            "next_check":(self.registered&&!self.suspended).then_some(now()+delay),"retry_at":retry_at.map(|_|now()+delay),
             "in_flight":self.read.is_some(),"blocker":self.blocker,"next_action":self.suspended.then_some("Verify the connection and sign in again.")})
     }
 }
@@ -526,7 +522,7 @@ impl Poller {
                 || (s.registered
                     && !s.suspended
                     && s.read.is_none()
-                    && s.retry_at.unwrap_or(s.next) <= Instant::now())
+                    && s.backoff.until().unwrap_or(s.next) <= Instant::now())
         })
     }
     pub fn status(&self) -> Value {
@@ -544,19 +540,19 @@ impl Poller {
         {
             self.routes
                 .entry(grant.route.clone())
-                .or_insert_with(|| RouteState::new(&grant.route))
+                .or_insert_with(RouteState::new)
                 .registered = true;
         }
         for grant in &reg.removals {
             self.routes
                 .entry(grant.route.clone())
-                .or_insert_with(|| RouteState::new(&grant.route));
+                .or_insert_with(RouteState::new);
         }
         for r in rows.iter().filter(|r| pending(r) == Some(Action::Withdraw)) {
             if let Some(route) = &r.route {
                 self.routes
                     .entry(route.clone())
-                    .or_insert_with(|| RouteState::new(route));
+                    .or_insert_with(RouteState::new);
             }
         }
     }
@@ -576,13 +572,14 @@ impl Poller {
                     && r.answer.is_none()
                     && reg.authorized(r)
             });
-            state.finish(route, waiting);
+            if wake {
+                state.backoff.connected();
+                state.next = Instant::now();
+            }
+            state.finish(waiting);
             // Reconcile local access even when all network slots are busy.
             if stop.load(Ordering::Acquire) || !state.resume(route) || capacity == 0 {
                 continue;
-            }
-            if wake {
-                state.next = Instant::now();
             }
             if state.write.is_none() {
                 let removal = reg.removals.iter().find(|g| &g.route == route);
@@ -672,16 +669,7 @@ mod tests {
     use super::*;
     #[test]
     fn collection_invalidates_the_inbox_only_when_work_can_have_changed_it() {
-        let route = Route {
-            connection: "demo".into(),
-            workspace: "workspace".into(),
-            server: "https://example.invalid/".into(),
-            account: "account".into(),
-            device: "device".into(),
-            application: "app".into(),
-            space: "demo".into(),
-        };
-        let mut state = RouteState::new(&route);
+        let mut state = RouteState::new();
         for imported in [false, true] {
             state.read = Some(thread::spawn(move || {
                 Ok(Event::Page {
@@ -697,7 +685,7 @@ mod tests {
             }
             assert_eq!(state.collect(), imported);
             assert!(state.read.is_none());
-            state.finish(&route, false);
+            state.finish(false);
             assert!(state.finished.is_empty());
         }
         // A write completing after collection cannot be joined and repeated
@@ -708,11 +696,61 @@ mod tests {
             assert!(Instant::now() < deadline);
             thread::yield_now();
         }
-        state.finish(&route, false);
+        state.finish(false);
         assert!(state.write.is_some());
         assert!(state.collect());
         assert!(!state.collect());
     }
+    #[test]
+    fn successful_transfer_brings_forward_only_a_failed_connection() {
+        for receipt in [Event::Active, Event::Waiting, Event::Sent] {
+            let mut state = RouteState::new();
+            state.next = deadline(10);
+            state.failed(
+                &Error::new(1, "MAILBOX_UNAVAILABLE", "").data(json!({"connection_failed":true})),
+            );
+            assert!(state.backoff.until().is_some());
+            state.finished.push(Ok(receipt));
+            state.finish(false);
+            assert!(state.backoff.ready(Instant::now()));
+            assert!(state.next <= Instant::now());
+        }
+        let mut state = RouteState::new();
+        state.failed(&Error::new(1, "MAILBOX_THROTTLED", "").data(json!({"retry_after":30})));
+        let original = state.backoff.until().unwrap();
+        state.finished.push(Ok(Event::Waiting));
+        state.finish(true);
+        assert_eq!(state.backoff.until(), Some(original));
+        assert!(!state.backoff.ready(Instant::now()));
+    }
+
+    #[test]
+    fn restart_keeps_the_blocker_until_the_first_successful_response() {
+        let mut state = RouteState::new();
+        let route = Route {
+            connection: "session".into(),
+            workspace: "workspace".into(),
+            server: "https://example.invalid/".into(),
+            account: "user".into(),
+            device: "device".into(),
+            application: "app".into(),
+            space: "qa".into(),
+        };
+        state.registered = true;
+        state.blocker = Some("MAILBOX_RETRY_AFTER".into());
+        state.backoff.hold(Instant::now(), Duration::ZERO);
+        assert!(state.backoff.ready(Instant::now()));
+        assert_eq!(state.report(&route)["reason"], "backoff");
+        state.finished.push(Ok(Event::Page {
+            active: false,
+            cursor: None,
+            imported: false,
+        }));
+        state.finish(false);
+        assert_eq!(state.report(&route)["reason"], "idle");
+        assert!(state.report(&route)["blocker"].is_null());
+    }
+
     #[test]
     fn intervals_follow_activity_across_pages_and_quiet_checks() {
         let mut s = Cadence::Idle;
@@ -725,14 +763,5 @@ mod tests {
         assert_eq!(s, Cadence::Cooling);
         assert_eq!(s.complete(false, false), Cadence::Idle);
         assert_eq!(Cadence::Active.complete(false, false), Cadence::Cooling);
-    }
-    #[test]
-    fn temporary_failures_back_off_and_obey_the_server() {
-        assert_eq!(
-            (1..=5).map(|n| retry_delay(n, 0, 0)).collect::<Vec<_>>(),
-            [2, 4, 8, 16, 32]
-        );
-        assert_eq!(retry_delay(100, 99, 0), 120);
-        assert_eq!(retry_delay(2, 0, 180), 180);
     }
 }

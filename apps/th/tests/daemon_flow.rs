@@ -34,3 +34,17 @@ fn shared_mailbox_read_intervals() {
         .expect("run the scripted mailbox");
     assert!(status.success());
 }
+
+#[test]
+#[ignore = "measures transport retry and shared service deadlines across daemon restart"]
+fn mailbox_reconnection_preserves_rate_limits() {
+    let status = std::process::Command::new("python3")
+        .args([
+            "-IB",
+            "tests/reconnect_fixture.py",
+            env!("CARGO_BIN_EXE_th"),
+        ])
+        .status()
+        .expect("run the isolated reconnect fixture");
+    assert!(status.success());
+}

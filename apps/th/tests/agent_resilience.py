@@ -21,9 +21,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send(self, status, body=None):
+    def send(self, status, body=None, retry_after=None):
         data = json.dumps(body).encode() if body is not None else b""
         self.send_response(status)
+        if retry_after is not None:
+            self.send_header("Retry-After", str(retry_after))
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -41,7 +43,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.endswith("/auth/workspace"):
             if state.throttle:
                 state.throttle = False
-                return self.send(429)
+                state.throttled_at = time.monotonic()
+                return self.send(429, retry_after=4)
             if data["action"] == "get":
                 return self.send(200, dict(workspace_id="team", version=1,
                                            status="active", role="editor"))
@@ -225,7 +228,9 @@ def throttle(d, state):
     state.throttle = True
     d.cli("daemon", "start")
     d.wait(rid, "limited", lambda r: r.get("blocker") == "IDENTITY_RATE_LIMITED")
+    d.cli("agent", "find", "--team", "demo", denied="MAILBOX_THROTTLED")
     d.wait(rid, "resumed", lambda r: r.get("stage") == "completed_without_reply")
+    assert time.monotonic() - state.throttled_at >= 4
     assert len(d.turns()) == 1
 
 
