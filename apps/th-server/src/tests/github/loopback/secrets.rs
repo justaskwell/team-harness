@@ -339,6 +339,52 @@ fn cli_to_service_team_switch() {
     stop_server(&other, &state_b, worker_b);
 }
 
+#[test]
+#[ignore = "requires debug CLI and disposable loopback server"]
+fn cli_to_service_relogin_with_locked_key_store() {
+    let (origin, state, worker) = start_server();
+    let member = Profile::new("alex", &origin);
+    member.init_team();
+    member.set_entry("SERVICE_TOKEN", TOKEN, 0);
+    prepare_draft(&member);
+    let review = member.secret_json(
+        0,
+        &[
+            "schedule",
+            "run",
+            "task/check",
+            "--with-secrets",
+            "--review",
+        ],
+        None,
+    );
+    let token = review["data"]["review_id"].as_str().unwrap();
+    member.secret_json(6, &["logout", "--team", "demo"], None);
+    assert_eq!(member.sync_team()["status"], "signed_out");
+
+    let login = member
+        .secret_cli()
+        .env_remove("TH_TEST_SECRETS_KEY")
+        .args(["login", &format!("{origin}/service/"), "--json"])
+        .output()
+        .unwrap();
+    assert!(login.status.success());
+    let result: Value = serde_json::from_slice(&login.stdout).unwrap();
+    assert_eq!(result["data"]["verified"], true);
+    assert_eq!(result["data"]["secrets"]["code"], "SECRETS_KEYSTORE_LOCKED");
+    assert_eq!(member.dry_run(3)["code"], "SECRETS_NOT_READY");
+    let status = member.secret_cli().arg("status").output().unwrap();
+    assert!(status.status.success());
+    assert!(String::from_utf8_lossy(&status.stdout).contains("run th sync"));
+    let recovered = member.sync_team();
+    assert_eq!(recovered["status"], "ready", "{recovered}");
+    assert_eq!(member.dry_run(0)["data"]["names"], json!(["SERVICE_TOKEN"]));
+    let denied = member.secret_json(4, &["schedule", "run", "--confirm", token], None);
+    assert_eq!(denied["code"], "SCHEDULE_REVIEW_REQUIRED");
+    assert!(!member.root.join(".git/task-ran").exists());
+    stop_server(&origin, &state, worker);
+}
+
 fn wait_until(ready: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !ready() {
@@ -353,6 +399,16 @@ fn wait_until(ready: impl Fn() -> bool) {
 #[test]
 #[ignore = "requires debug CLI and disposable loopback server"]
 fn cli_to_service_inflight_logout() {
+    check_inflight_logout(false);
+}
+
+#[test]
+#[ignore = "requires debug CLI and disposable loopback server"]
+fn cli_to_service_inflight_logout_viewer() {
+    check_inflight_logout(true);
+}
+
+fn check_inflight_logout(viewer: bool) {
     let (origin, state, worker) = start_server();
     let member = Profile::new("alex", &origin);
     member.init_team();
@@ -363,6 +419,7 @@ fn cli_to_service_inflight_logout() {
         None,
     );
     let cache = member.cache_file();
+    state.demoted.store(viewer, Ordering::Release);
     state.hold_delivery.store(true, Ordering::Release);
     let refresh = member
         .secret_cli()
@@ -382,9 +439,16 @@ fn cli_to_service_inflight_logout() {
     state.hold_delivery.store(false, Ordering::Release);
     let sync = refresh.wait_with_output().unwrap();
     let result: Value = serde_json::from_slice(&sync.stdout).unwrap();
-    assert_eq!(result["data"]["secrets"]["code"], "SECRETS_CHANGED");
+    let expected = if viewer {
+        "LOGIN_REQUIRED"
+    } else {
+        "SECRETS_CHANGED"
+    };
+    assert_eq!(result["data"]["secrets"]["code"], expected);
     assert_eq!(logout.wait_with_output().unwrap().status.code(), Some(6));
-    member.dry_run(3);
+    state.demoted.store(false, Ordering::Release);
+    assert_eq!(member.sync_team()["status"], "signed_out");
+    assert_eq!(member.dry_run(3)["code"], "LOGIN_REQUIRED");
     member.secret_json(
         3,
         &[

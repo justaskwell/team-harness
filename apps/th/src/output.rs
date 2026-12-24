@@ -422,6 +422,9 @@ fn secrets_status(out: &mut String, data: &Value) {
             );
         }
         Some("viewer") => out.push_str("Team Secrets  Viewer access to declared gaps only.\n"),
+        Some("unavailable") if data["code"].is_null() => {
+            out.push_str("Team Secrets unavailable. Check the connection and OS key store, then run th sync.\n");
+        }
         Some("unavailable") => {
             let _ = writeln!(
                 out,

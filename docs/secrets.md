@@ -69,11 +69,11 @@ The client keeps one encrypted table outside Git under `~/.th/secrets/` and the 
 
 | Observation | Action |
 | --- | --- |
-| Login succeeded and Secrets are unavailable | Check the operator configuration and local key store, then run `th sync`. A first launch requires a complete matching pair |
+| Login succeeded and Secrets are unavailable | Check the connection and unlock the OS key store, then run `th sync`. This also works after signing back in. A first launch requires a complete matching pair. Ask the operator to check the service configuration if the download still fails |
 | Team service is offline | Use the last verified copy for reads and launches. Remote freshness is unknown. Wait for connectivity before editing |
 | Local key missing, locked or snapshot unreadable | Unlock the OS store and sync. An absent or invalid pair stops the launch even if the shell contains the same names |
 | Session invalid | Sign in again. A network outage alone does not revoke cached access |
-| Removed, demoted or signed out | Local delivery stops when the change is known. A later grant requires a fresh schedule review |
+| Removed, demoted or signed out | Local delivery stops when the change is known. After signing out, sign in again before syncing Secrets. A later grant requires a fresh schedule review |
 
 **When access ends**, remove or demote the member, revoke affected sessions and rotate credentials with their issuers. Review the locally known names and any older credentials. An offline computer can retain the previous table. Deleting an entry or changing the table key cannot recall previously delivered values. Confirm old credentials are rejected at the issuer.
 

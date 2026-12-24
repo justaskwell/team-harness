@@ -149,22 +149,43 @@ impl<'a> Slot<'a> {
     }
     pub fn baseline(&self, login: bool) -> Result<Option<Vec<u8>>> {
         let raw = self.raw()?;
-        if !login
-            && raw
-                .as_deref()
-                .and_then(|bytes| serde_json::from_slice::<Cache>(bytes).ok())
-                .is_some_and(|old| matches!(old.status.as_str(), "signed_out" | "suspended"))
-        {
+        let Some(old) = raw
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Cache>(bytes).ok())
+            .filter(|old| matches!(old.status.as_str(), "signed_out" | "suspended"))
+        else {
+            return Ok(raw);
+        };
+        if !login {
             return Err(super::sign_in());
         }
-        Ok(raw)
+        // Login already verified this account. If delivery or key storage
+        // fails, allow sync to finish later without granting local access.
+        let pending = Cache {
+            generation: old.generation,
+            attempt: random(),
+            status: "unavailable".into(),
+            ..Cache::default()
+        };
+        self.replace(raw.as_deref(), &pending).map(Some)
+    }
+    fn replace(&self, baseline: Option<&[u8]>, cache: &Cache) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(cache)?;
+        let _guard = self.lock()?;
+        if self.raw()?.as_deref() != baseline {
+            return Err(changed());
+        }
+        workspace::write(&self.path(), &bytes)?;
+        Ok(bytes)
     }
     pub fn disable(&self, status: &str) -> Result<()> {
         let guard = self.lock()?;
         let old = self.read().ok();
+        // A delayed membership response must never clear an explicit logout.
         if let Some(prev) = &old
-            && (prev.status == status
-                || (prev.status == "signed_out" && status == "suspended")
+            && status != "signed_out"
+            && (prev.status == "signed_out"
+                || prev.status == status
                 || (matches!(prev.status.as_str(), "viewer" | "denied") && status == "suspended"))
         {
             return Ok(());
@@ -204,7 +225,7 @@ impl<'a> Slot<'a> {
         let cache = Cache {
             generation: old
                 .as_ref()
-                .filter(|p| !viewer && matches!(p.status.as_str(), "ready" | "suspended"))
+                .filter(|p| !viewer && matches!(p.status.as_str(), "ready" | "unavailable"))
                 .map_or_else(random, |p| p.generation.clone()),
             status: status.to_owned(),
             role: delivery.role.clone(),
@@ -225,14 +246,7 @@ impl<'a> Slot<'a> {
                 return Err(super::keyring::locked());
             }
         }
-        let replace = || -> Result<()> {
-            let _guard = self.lock()?;
-            if self.raw()?.as_deref() != baseline {
-                return Err(changed());
-            }
-            workspace::write(&self.path(), &serde_json::to_vec(&cache)?)
-        };
-        if let Err(e) = replace() {
+        if let Err(e) = self.replace(baseline, &cache) {
             // An fsync error after rename does not prove that the swap failed.
             if !viewer && !self.read().is_ok_and(|c| c.attempt == cache.attempt) {
                 vault.remove(&item);
