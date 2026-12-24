@@ -96,6 +96,9 @@ fn open(delivery: bool) -> Result<Server> {
     {
         return Err(protocol());
     }
+    if !delivery {
+        rpc::check_host_access()?;
+    }
     let mut command = Command::new("codex");
     if let Some(home) = std::env::var_os("HOME") {
         command.current_dir(home);

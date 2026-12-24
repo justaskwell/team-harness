@@ -1,6 +1,17 @@
 //! The manager override and isolated Codex fixture exist only in debug builds.
 #![cfg(debug_assertions)]
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a qualified Codex CLI and its macOS sandbox"]
+fn nested_host_permissions() {
+    let status = std::process::Command::new("python3")
+        .args(["-IB", "tests/agent_sandbox.py", env!("CARGO_BIN_EXE_th")])
+        .status()
+        .expect("run the isolated Codex sandbox fixture");
+    assert!(status.success());
+}
+
 #[test]
 fn local_agent_exchange_through_the_user_daemon() {
     let status = std::process::Command::new("python3")

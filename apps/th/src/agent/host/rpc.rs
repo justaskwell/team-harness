@@ -19,6 +19,72 @@ use wait_timeout::ChildExt;
 
 const MAX_FRAME: u64 = 16 * 1024 * 1024;
 
+fn state_access(stage: &str) -> Error {
+    Error::new(
+        3,
+        "AGENT_HOST_PERMISSION_REQUIRED",
+        "Codex needs writable host state to verify the conversation. If sandboxed, request normal Codex approval for this exact th command. Otherwise check the Codex profile's permissions.",
+    )
+    .data(json!({"stage":stage,"verified":false}))
+}
+
+// Even a read-only thread lookup launches App Server, which opens its
+// installation ID for writing. Test effective access, including Seatbelt,
+// without opening, creating, copying or changing any Codex state.
+pub(super) fn check_host_access() -> Result<()> {
+    use rustix::{
+        fs::{Access, access},
+        io::Errno,
+    };
+    use std::{env::var_os, path::PathBuf};
+    let home = var_os("CODEX_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| var_os("HOME").map(|p| PathBuf::from(p).join(".codex")));
+    if let Some(home) = home {
+        for path in [&home, &home.join("installation_id")] {
+            if matches!(
+                access(path, Access::WRITE_OK),
+                Err(Errno::ACCESS | Errno::PERM | Errno::ROFS)
+            ) {
+                return Err(state_access("host_preflight"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn startup_error(bytes: &[u8]) -> Option<Error> {
+    // Ignore advisory PATH warnings and never expose host stderr. A database
+    // open error by itself cannot tell us whether permissions caused it.
+    for line in bytes.split(|&b| b == b'\n') {
+        let sqlite = line.starts_with(b"Error: failed to initialize sqlite state runtime ");
+        if matches!(
+            line,
+            b"Error: Operation not permitted (os error 1)"
+                | b"Error: Permission denied (os error 13)"
+                | b"Error: Read-only file system (os error 30)"
+        ) || sqlite
+            && [
+                b"readonly database".as_slice(),
+                b"Permission denied",
+                b"Operation not permitted",
+            ]
+            .iter()
+            .any(|s| line.windows(s.len()).any(|part| part == *s))
+        {
+            return Some(state_access("host_initialize"));
+        }
+        if sqlite {
+            return Some(blocked(
+                "AGENT_HOST_STATE_UNAVAILABLE",
+                "Codex could not open its state database. Check the original profile and its storage before continuing.",
+            ).data(json!({"stage":"host_initialize","verified":false})));
+        }
+    }
+    None
+}
+
 fn disconnected() -> Error {
     blocked(
         "AGENT_HOST_DISCONNECTED",
@@ -93,7 +159,7 @@ impl Server {
             .env_remove("CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|_| {
                 blocked(
@@ -101,6 +167,7 @@ impl Server {
                     "Make codex available on the service user's PATH",
                 )
             })?;
+        let diagnostic = crate::runtime::drain(process.stderr.take().expect("piped stderr"), 8192);
         let mut stdin = process.stdin.take().expect("piped stdin");
         let stdout = process.stdout.take().expect("piped stdout");
         let (input, writer) = sync_channel(4);
@@ -135,7 +202,22 @@ impl Server {
         let hello = server.call("initialize", json!({
             "clientInfo":{"name":"th","title":"Team Harness","version":env!("CARGO_PKG_VERSION")},
             "capabilities":{"experimentalApi":true}
-        }))?;
+        })).map_err(|err| {
+            // Only classify a failure before the first RPC response. Once
+            // initialized, a lost queue receipt must remain uncertain.
+            if err.code == "AGENT_HOST_DISCONNECTED" {
+                server.close();
+                let wait = (deadline + cleanup)
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(100));
+                if let Ok(Ok(bytes)) = diagnostic.recv_timeout(wait)
+                    && let Some(cause) = startup_error(&bytes)
+                {
+                    return cause;
+                }
+            }
+            err
+        })?;
         // Queue ownership and interruption semantics are experimental. Qualify
         // each host build before allowing it to write or resume a conversation.
         let version = hello["userAgent"]

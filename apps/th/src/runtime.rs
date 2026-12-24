@@ -118,7 +118,7 @@ pub fn page(m: &ArgMatches, mut items: Vec<Value>) -> Result<Value> {
 }
 // A read-only agent can use pipes even when no temporary directory is writable.
 // Drain both streams while waiting, retaining only the requested prefix.
-fn drain(
+pub(crate) fn drain(
     mut stream: impl Read + Send + 'static,
     limit: u64,
 ) -> std::sync::mpsc::Receiver<io::Result<Vec<u8>>> {

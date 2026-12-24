@@ -388,6 +388,20 @@ def exercise():
     found = agent(api, "find", "callbacks testing", cwd=sub)["items"]
     assert len(found) == 1 and found[0]["peer_id"] == peer["peer_id"]
     assert th("status", "--for", "agent.ask", actor=api)["prerequisites_met"]
+    denied_host = home / "host-blocked"
+    denied_host.touch()
+    before = (home / ".th/agents/registry.json").read_bytes()
+    try:
+        for args in (("register", "api", "--doing", "Should not change"),
+                     ("find",), ("ask", "identity", "Do not submit"),
+                     ("status", str(uuid.uuid4())), ("reply", str(uuid.uuid4()), "No"),
+                     ("unregister", "identity")):
+            assert agent(api, *args, reject=True) == "AGENT_HOST_PERMISSION_REQUIRED", args[0]
+        assert before == (home / ".th/agents/registry.json").read_bytes()
+        assert not list((home / ".th/agents/requests").glob("*.json"))
+    finally:
+        denied_host.unlink()
+    assert agent(api, "find", "callbacks")["total_items"] == 1
     (sub / ".git").mkdir()
     agent(api, "find", cwd=sub, reject=True)
 

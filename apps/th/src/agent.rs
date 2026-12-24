@@ -544,6 +544,8 @@ fn receipt_caller(allow_owner: bool) -> Result<Option<(Binding, host::Reader)>> 
                     "AGENT_HOST_RPC_FAILED"
                         | "AGENT_HOST_TIMEOUT"
                         | "AGENT_HOST_DISCONNECTED"
+                        | "AGENT_HOST_PERMISSION_REQUIRED"
+                        | "AGENT_HOST_STATE_UNAVAILABLE"
                         | "AGENT_HOST_UNAVAILABLE"
                 ) =>
         {

@@ -333,7 +333,11 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
     if id.starts_with("agent.")
         && let Err(e) = agent::readiness(id)
     {
-        report.add(&e.code, true, Some("agent.find"), true);
+        let next = match e.code.as_str() {
+            "AGENT_HOST_PERMISSION_REQUIRED" | "AGENT_HOST_STATE_UNAVAILABLE" => &e.message,
+            _ => "agent.find",
+        };
+        report.add(&e.code, true, Some(next), true);
     }
     if id.starts_with("daemon.")
         && id != "daemon.status"

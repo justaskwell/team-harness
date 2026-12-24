@@ -95,6 +95,46 @@ impl Journal for Fixture {
 }
 
 #[test]
+fn startup_denial_is_distinct_from_a_dropped_connection_and_redacted() {
+    for (stderr, code) in [
+        (
+            "Error: Operation not permitted (os error 1)",
+            "AGENT_HOST_PERMISSION_REQUIRED",
+        ),
+        (
+            "Error: failed to initialize sqlite state runtime under private-path: attempt to write a readonly database",
+            "AGENT_HOST_PERMISSION_REQUIRED",
+        ),
+        (
+            "WARNING: could not create PATH aliases: Operation not permitted (os error 1)",
+            "AGENT_HOST_DISCONNECTED",
+        ),
+        (
+            "Error: failed to initialize sqlite state runtime under private-path: (code: 14) unable to open database file",
+            "AGENT_HOST_STATE_UNAVAILABLE",
+        ),
+        ("unexpected EOF", "AGENT_HOST_DISCONNECTED"),
+    ] {
+        let child = "import sys;sys.stdin.readline();print('private-path',file=sys.stderr);print(sys.argv[1],file=sys.stderr);sys.exit(1)";
+        let Err(err) = Server::open(
+            Command::new("python3").args(["-c", child, stderr]),
+            Duration::from_secs(3),
+            Duration::from_secs(1),
+            Arc::default(),
+            true,
+        ) else {
+            panic!("bad host accepted")
+        };
+        assert_eq!(err.code, code);
+        assert!(!err.response().to_string().contains("private-path"));
+        if code == "AGENT_HOST_PERMISSION_REQUIRED" {
+            assert_eq!(err.data["stage"], "host_initialize");
+            assert_eq!(err.exit, 3);
+        }
+    }
+}
+
+#[test]
 fn paused_stopped_and_replaced_inputs_cannot_authorize_work() {
     let mut turn = json!({
         "status":"interrupted","completedAt":null,

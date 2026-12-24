@@ -165,6 +165,9 @@ class Host:
                 sys.exit(1)
             save_profile(tid, p)
             if mode == "lost":
+                # A permission error after a queue write is never proof of a
+                # failed startup. Keep the lost receipt uncertain.
+                print("Error: Operation not permitted (os error 1)", file=sys.stderr)
                 sys.exit(1)
             return result({"queuedSubmission": item})
         if method == "thread/resume":
@@ -219,6 +222,9 @@ if sys.argv[1:] == ["--version"]:
     print("codex-cli " + VERSION)
     sys.exit(0)
 assert sys.argv[1:] == ["app-server", "--stdio"]
+if (ROOT / "host-blocked").exists():
+    print("Error: Operation not permitted (os error 1)", file=sys.stderr)
+    sys.exit(1)
 host = Host()
 for line in sys.stdin:
     request = json.loads(line)

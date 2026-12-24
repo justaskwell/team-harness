@@ -272,7 +272,12 @@ pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Resu
         .transpose()?;
     let before = Registry::load()?;
     let previous = before.peers.iter().find(|p| p.profile.name == *name);
-    let binding = caller();
+    // Fail before taking any write lock or mistaking a host access error for
+    // a missing grant. Preserve the explicit owner path for retirement.
+    let binding = match caller() {
+        Err(error) if add || !interactive => return Err(error),
+        result => result,
+    };
     if !add && previous.is_some_and(|p| binding.as_ref().ok() != Some(&p.binding)) {
         let p = previous.unwrap();
         owner(
