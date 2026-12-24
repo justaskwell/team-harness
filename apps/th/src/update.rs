@@ -13,6 +13,8 @@ use std::{
     time::Duration,
 };
 const INSTALLER: &str = include_str!("../../../skills/th/scripts/install.sh");
+// Leave time after the installer's shared transfer budget to verify and stage.
+const PREPARE_SECONDS: u64 = 330;
 pub(crate) fn release_root() -> Option<PathBuf> {
     let root = workspace::home().ok()?.join(".th");
     let active = PathBuf::from("releases").join(VERSION);
@@ -163,9 +165,17 @@ fn prepare(root: &Path) -> Result<String> {
             .env("HOME", root.parent().unwrap())
             .current_dir(root)
             .stdin(Stdio::null()),
-        150, // Three 45-second transfers plus verification.
+        PREPARE_SECONDS,
         128,
     )?;
+    if result.status.code() == Some(28) {
+        return Err(Error::new(
+            1,
+            "UPDATE_FAILED",
+            "The release download timed out. Check the connection and retry th update.",
+        )
+        .data(json!({"stage":"download","reason":"timeout"})));
+    }
     if !result.status.success() {
         return Err(Error::new(
             1,
@@ -200,11 +210,13 @@ fn worker(root: &Path) {
     if !due(root) || workspace::write(&root.join("last-check"), b"").is_err() {
         return;
     }
-    if prepare(root).is_err() {
-        let _ = workspace::write(
-            &root.join("update.log"),
-            b"Preparation failed. Run th update to retry.\n",
-        );
+    if let Err(error) = prepare(root) {
+        let message = if error.data["reason"] == "timeout" {
+            "Release download timed out. Run th update to retry.\n"
+        } else {
+            "Preparation failed. Run th update to retry.\n"
+        };
+        let _ = workspace::write(&root.join("update.log"), message.as_bytes());
     }
 }
 fn activate_pending(root: &Path, args: &[OsString]) {
@@ -356,6 +368,18 @@ pub fn manual() -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preparation_allows_for_download_and_verification() {
+        let seconds: u64 = INSTALLER
+            .lines()
+            .find_map(|line| line.strip_prefix("download_budget="))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(PREPARE_SECONDS >= seconds + 30);
+    }
+
     #[test]
     fn versions_are_ordered_numerically() {
         assert!(parts("1.10.2") > parts("1.9.13"));

@@ -99,6 +99,15 @@ fn discovery_is_offline_and_covers_the_parser() {
     assert!(home.read_dir().unwrap().next().is_none());
 }
 #[test]
+fn installer_transfer_budget_and_retry() {
+    let status = Command::new("python3")
+        .args(["-IB", "tests/download_fixture.py"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
 fn local_workflows_and_distribution() {
     let status = Command::new("python3")
         .args(["-B", "tests/local_fixture.py", env!("CARGO_BIN_EXE_th")])

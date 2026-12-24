@@ -27,10 +27,51 @@ case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) platform=x86_64-unknown-linux-gnu ;;
     *) fail 'This release supports macOS arm64 and Linux x86-64.' ;;
 esac
+# All metadata, archive transfers and retries share one deadline. A large
+# archive may need most of it on a slow link. Stop stalled transfers early.
+download_budget=300
+deadline=$(( $(date +%s) + download_budget ))
 fetch() {
-    curl -q -fsSL --proto '=https' --proto-redir '=https' --max-redirs 4 \
-        --connect-timeout 8 --max-time 45 --max-filesize 134217728 "$1" -o "$2" ||
-        fail "Download failed for ${1##*/}. Check connectivity and release availability before retrying."
+    url=$1 destination=$2 attempt=1
+    while :; do
+        remaining=$(( deadline - $(date +%s) ))
+        if [ "$remaining" -le 0 ]; then code=28; break; fi
+        set --
+        case "$url" in
+            *.tar.gz)
+                # Resume only the pinned archive in this private staging
+                # directory. Verify the checksum of the complete file below.
+                if [ -s "$destination" ]; then set -- --continue-at -; fi ;;
+            *)
+                if [ "$remaining" -gt 45 ]; then remaining=45; fi
+                rm -f "$destination" ;;
+        esac
+        if diagnostic=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-redirs 4 \
+            --connect-timeout 8 --max-time "$remaining" --max-filesize 134217728 \
+            --speed-limit 1024 --speed-time 30 "$@" "$url" -o "$destination" 2>&1); then
+            [ "$(wc -c < "$destination")" -le 134217728 ] || fail 'Release file too large.'
+            return 0
+        else
+            code=$?
+        fi
+        # An interrupted TLS connection shares curl 35 with permanent
+        # protocol failures. Keep diagnostic text and redirect URLs private.
+        case "$code:$diagnostic" in
+            6:*|7:*|18:*|28:*|52:*|55:*|56:*|92:*|35:*'SSL_connect: SSL_ERROR_SYSCALL'*) ;;
+            33:*) [ "$#" -gt 0 ] || break; rm -f "$destination" ;;
+            *) break ;;
+        esac
+        [ "$attempt" -lt 3 ] || break
+        if [ "$(( deadline - $(date +%s) ))" -le "$attempt" ]; then code=28; break; fi
+        sleep "$attempt"
+        attempt=$((attempt + 1))
+    done
+    if [ "$code" -eq 28 ]; then
+        printf 'th: Download timed out for %s. Check the connection and retry.\n' "${url##*/}" >&2
+        if [ "$mode" = prepare ]; then exit 28; fi
+        exit 1
+    fi
+    fail "Download failed for ${url##*/} (curl $code). Check connectivity and release availability before retrying."
 }
 check_version() {
     case "$1" in *[!0-9.]*|'') return 1 ;; esac
@@ -102,7 +143,8 @@ done
 lock_install() {
     tries=0
     until mkdir "$root/.install-lock" 2>/dev/null; do
-        [ "$mode" = bootstrap ] && [ "$tries" -lt 60 ] || fail 'Install busy. Check for a running installer before removing a stale .install-lock.'
+        [ "$mode" = bootstrap ] && [ "$tries" -lt "$download_budget" ] && [ "$(date +%s)" -lt "$deadline" ] ||
+            fail 'Install busy. Check for a running installer before removing a stale .install-lock.'
         sleep 1
         tries=$((tries + 1))
     done
