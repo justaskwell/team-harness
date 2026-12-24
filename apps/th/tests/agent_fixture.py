@@ -309,15 +309,22 @@ def answer_before_observation(sender):
     profile["turns"] = [dict(id="finished", status="completed", completedAt=1,
                              itemsView="full", items=[message])]
     save(peer, profile)
+    def direct_reads():
+        return [e for e in events(peer) if e["method"] == "thread/read"]
+
+    before_status = len(direct_reads())
     status = agent(peer, "status", rid)
     assert not status["current_input"] and status["question_attempt"]["stage"] == "queued"
+    assert len(direct_reads()) == before_status + 1, "status opened a second host"
     save(peer, dict(profile, account_unavailable=True))
     assert agent(peer, "reply", rid, "Finished", reject=True) == "AGENT_HOST_RPC_FAILED"
     assert agent(sender, "status", rid)["reply"] is None
     # A slow account check is not a denial. Test the same late reply
     # after a delay longer than the old four-second foreground deadline.
     save(peer, dict(profile, account_delay=4.2))
+    before_reply = len(direct_reads())
     agent(peer, "reply", rid, "Finished")
+    assert len(direct_reads()) == before_reply + 1, "reply opened a second host"
     save(peer, profile)
     received = wait(sender, rid, "reply_attempt", "completed")
     assert received["reply"]["text"] == "Finished" and len(submissions(peer)) == 1

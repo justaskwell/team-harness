@@ -161,6 +161,29 @@ fn linux_requires_an_explicit_isolated_debug_fixture() {
 }
 
 #[test]
+fn a_transient_account_read_is_bounded_and_never_repeats_a_write() {
+    let f = Fixture::new("cold");
+    let mut data = f.profile();
+    data["transient_reads"] = json!(1);
+    f.save(&data);
+    let mut server = f.server();
+    assert!(inspect(&mut server, "thread").is_ok());
+    assert_eq!(f.profile()["transient_reads"], 0);
+    data["transient_reads"] = json!(3);
+    f.save(&data);
+    let Err(e) = inspect(&mut server, "thread") else {
+        panic!("repeated internal failure must block account verification");
+    };
+    assert_eq!(e.code, "AGENT_HOST_RPC_FAILED");
+    assert_eq!(e.data["method"], "account/read");
+    assert_eq!(e.data["rpc_code"], -32603);
+    assert!(!e.response().to_string().contains("private host detail"));
+    assert_eq!(f.profile()["transient_reads"], 1);
+    assert_eq!(f.events("thread/queue/add"), 0);
+    assert_eq!(f.events("thread/resume"), 0);
+}
+
+#[test]
 fn cold_delivery_waits_past_idle_and_reconciles_the_exact_turn() {
     let fixture = Fixture::new("lag");
     fixture.dispatch(false).unwrap();
@@ -257,7 +280,7 @@ fn a_late_reply_must_match_the_original_finished_turn() {
         .push(json!({"id":"new", "status":"completed","itemsView":"full","items":[]}));
     f.save(&data);
     let mut server = f.server();
-    let verified = inspect(&mut server, "thread").unwrap().0;
+    let (verified, info) = inspect(&mut server, "thread").unwrap();
     let d = Delivery {
         thread: "thread",
         cwd: &verified.cwd,
@@ -266,12 +289,12 @@ fn a_late_reply_must_match_the_original_finished_turn() {
         body: "one\ntwo 世界",
         submitted: true,
     };
-    assert!(reply_evidence(&mut server, &d, Some(&id)).unwrap());
-    assert!(!reply_evidence(&mut server, &d, Some("other")).unwrap());
+    assert!(reply_evidence(&mut server, &info, &d, Some(&id)).unwrap());
+    assert!(!reply_evidence(&mut server, &info, &d, Some("other")).unwrap());
     data["turns"][0]["status"] = json!("interrupted");
     data["turns"][0]["completedAt"] = Value::Null;
     f.save(&data);
-    assert!(!reply_evidence(&mut server, &d, Some(&id)).unwrap());
+    assert!(!reply_evidence(&mut server, &info, &d, Some(&id)).unwrap());
     assert_eq!(
         f.dispatch(true).unwrap_err().code,
         "AGENT_OUTCOME_UNCERTAIN"
@@ -396,7 +419,10 @@ fn a_live_turn_and_only_the_exact_writer_response_can_keep_the_handoff() {
         let f = Fixture::new(mode);
         let result = f.dispatch(false);
         if mode == "unknown" {
-            assert_eq!(result.unwrap_err().code, "AGENT_HOST_RPC_FAILED");
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "AGENT_HOST_RPC_FAILED");
+            assert_eq!(error.data["method"], "thread/resume");
+            assert_eq!(error.data["rpc_code"], -32600);
         } else {
             result.unwrap();
         }

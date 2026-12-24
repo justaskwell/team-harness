@@ -70,6 +70,10 @@ class Host:
                 time.sleep(profile["account_delay"])
             if profile.get("account_unavailable"):
                 return failure("account unavailable")
+            if profile.get("transient_reads", 0):
+                profile["transient_reads"] -= 1
+                save_profile(self.thread, profile)
+                return {"error": {"code": -32603, "message": "private host detail"}}
             user = profile.get("account", "test-user")
             return result({"account": {"type": "chatgpt"} if user else None, "userId": user,
                            "requiresOpenaiAuth": True, "workspaceRouting": {"chatgptAccountId": "test"}})

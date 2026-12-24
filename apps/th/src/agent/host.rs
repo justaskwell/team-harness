@@ -123,54 +123,51 @@ pub(super) fn verify(thread: &str) -> Result<Verified> {
     inspect(&mut open(false)?, thread).map(|(verified, _)| verified)
 }
 
-/// Only a currently active message from the pinned attempt can establish
-/// automatic authority. A pasted message or a historic match is insufficient.
-pub(super) fn current(
-    thread: &str,
-    cwd: &Path,
-    account: &str,
-    attempt: &str,
-    body: &str,
-    pinned_turn: Option<&str>,
-) -> Result<bool> {
-    let mut server = open(false)?;
-    let (verified, info) = inspect(&mut server, thread)?;
-    if verified.cwd != cwd || verified.account != account {
-        return Ok(false);
-    }
-    let (turns, _) = history(&mut server, thread, None)?;
-    Ok(server.pending.is_none()
-        && pinned_turn.is_none_or(|id| turns.first().is_some_and(|turn| turn["id"] == id))
-        && is_current(&info, &turns, attempt, body))
+/// A foreground operation reads the account and the matching native input
+/// through one short-lived server. Nothing is cached between commands.
+pub(super) struct Reader {
+    server: Server,
+    info: Value,
 }
 
-/// A recipient may submit a late answer before the daemon observes
-/// completion. Confirm the original native input, never just the queue ID.
-pub(super) fn can_reply(
-    thread: &str,
-    cwd: &Path,
-    account: &str,
-    attempt: &str,
-    body: &str,
-    pinned_turn: Option<&str>,
-) -> Result<bool> {
-    let d = Delivery {
-        thread,
-        cwd,
-        account,
-        attempt,
-        body,
-        submitted: true,
-    };
-    reply_evidence(&mut open(false)?, &d, pinned_turn)
+impl Reader {
+    pub fn open(thread: &str) -> Result<(Verified, Self)> {
+        let mut server = open(false)?;
+        let (verified, info) = inspect(&mut server, thread)?;
+        Ok((verified, Self { server, info }))
+    }
+
+    pub fn current(
+        &mut self,
+        attempt: &str,
+        body: &str,
+        pinned_turn: Option<&str>,
+    ) -> Result<bool> {
+        let thread = self.info["id"].as_str().ok_or_else(protocol)?;
+        let (turns, _) = history(&mut self.server, thread, None)?;
+        Ok(self.server.pending.is_none()
+            && pinned_turn.is_none_or(|id| turns.first().is_some_and(|turn| turn["id"] == id))
+            && is_current(&self.info, &turns, attempt, body))
+    }
+
+    pub fn can_reply(
+        &mut self,
+        delivery: &Delivery<'_>,
+        pinned_turn: Option<&str>,
+    ) -> Result<bool> {
+        if self.info["id"] != delivery.thread {
+            return Err(protocol());
+        }
+        reply_evidence(&mut self.server, &self.info, delivery, pinned_turn)
+    }
 }
 
 fn reply_evidence(
     server: &mut Server,
+    info: &Value,
     d: &Delivery<'_>,
     pinned_turn: Option<&str>,
 ) -> Result<bool> {
-    let info = context(server, d)?;
     let (turns, newest) = history(server, d.thread, Some(d))?;
     let Some(turn) = find_turn(&turns, d)? else {
         return Ok(false);
@@ -178,8 +175,7 @@ fn reply_evidence(
     // A match on an older page can prove completion, never live authority.
     Ok(server.pending.is_none()
         && pinned_turn.is_none_or(|id| turn["id"] == id)
-        && (turn["status"] == "completed"
-            || newest && is_current(&info, &turns, d.attempt, d.body)))
+        && (turn["status"] == "completed" || newest && is_current(info, &turns, d.attempt, d.body)))
 }
 
 fn is_current(info: &Value, turns: &[Value], attempt: &str, body: &str) -> bool {
@@ -237,7 +233,15 @@ fn inspect(server: &mut Server, thread: &str) -> Result<(Verified, Value)> {
             "Check that the original conversation is available to this account",
         ));
     }
-    let account = server.call("account/read", json!({"refreshToken":false}))?;
+    // Retry only the read-only internal error, within the same host deadline.
+    // An explicit denial, a disconnect or an uncertain write never gets replayed.
+    let read = |s: &mut Server| s.call("account/read", json!({"refreshToken":false}));
+    let account = match read(server) {
+        Err(e) if e.code == "AGENT_HOST_RPC_FAILED" && e.data["rpc_code"] == -32603 => {
+            read(server)?
+        }
+        result => result?,
+    };
     let Some(user) = account["userId"]
         .as_str()
         .filter(|v| !v.is_empty() && account["account"]["type"] == "chatgpt")

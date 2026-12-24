@@ -19,20 +19,26 @@ fn project(path: &Path) -> Option<PathBuf> {
         .map(Path::to_owned)
 }
 pub(super) fn caller() -> Result<Binding> {
+    caller_with_reader().map(|(binding, _)| binding)
+}
+pub(super) fn caller_with_reader() -> Result<(Binding, host::Reader)> {
     let thread = env::var("CODEX_THREAD_ID").map_err(|_| denied())?;
     let thread = parse(&thread).map_err(|_| denied())?;
     let current = env::current_dir()?.canonicalize()?;
-    let found = host::verify(&thread)?;
+    let (found, reader) = host::Reader::open(&thread)?;
     let root = project(&found.cwd).unwrap_or_else(|| found.cwd.clone());
     if !current.starts_with(&root) || project(&current) != project(&found.cwd) {
         return Err(denied());
     }
-    Ok(Binding {
-        thread,
-        cwd: found.cwd,
-        project: root,
-        account: found.account,
-    })
+    Ok((
+        Binding {
+            thread,
+            cwd: found.cwd,
+            project: root,
+            account: found.account,
+        },
+        reader,
+    ))
 }
 pub(super) fn owner(interactive: bool, description: &str) -> Result<()> {
     if !interactive {

@@ -301,7 +301,8 @@ impl Server {
                 return Err(blocked(
                     "AGENT_HOST_RPC_FAILED",
                     "Check this conversation in Codex before recovery",
-                ));
+                )
+                .data(json!({"method":method, "rpc_code":error["code"].as_i64()})));
             }
             return message
                 .get_mut("result")

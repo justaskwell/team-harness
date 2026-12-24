@@ -305,10 +305,10 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
 fn participant(b: Option<&Binding>, r: &Record) -> bool {
     b.is_some_and(|v| r.sender.as_ref() == Some(v) || r.recipient.as_ref() == Some(v))
 }
-fn inspect(r: &Record, reg: &Registry, b: Option<&Binding>) -> Result<Value> {
+fn inspect(r: &Record, reg: &Registry, caller: Option<(Binding, host::Reader)>) -> Result<Value> {
     let reply = r.answer.is_some();
-    if let Some(b) = b
-        && r.endpoint(reply) == Some(b)
+    if let Some((b, mut reader)) = caller
+        && r.endpoint(reply) == Some(&b)
         && let Some(attempt) = r.attempt(reply)
         && r.shutdown().is_none()
         && attempt.submitted
@@ -320,14 +320,7 @@ fn inspect(r: &Record, reg: &Registry, b: Option<&Binding>) -> Result<Value> {
         )
         && reg.authorized(r)
     {
-        let current = host::current(
-            &b.thread,
-            &b.cwd,
-            &b.account,
-            &attempt.id,
-            &r.body(reply),
-            attempt.turn_id.as_deref(),
-        );
+        let current = reader.current(&attempt.id, &r.body(reply), attempt.turn_id.as_deref());
         let mut fresh = Record::get(r.id())?;
         if fresh.sender != r.sender
             || fresh.recipient != r.recipient
@@ -541,8 +534,8 @@ fn reconcile_shutdown(
 
 // A transport failure cannot establish that the current conversation
 // lacks access. Only an attended non-reply command can ask its owner.
-fn receipt_caller(allow_owner: bool) -> Result<Option<Binding>> {
-    match caller() {
+fn receipt_caller(allow_owner: bool) -> Result<Option<(Binding, host::Reader)>> {
+    match directory::caller_with_reader() {
         Ok(binding) => Ok(Some(binding)),
         Err(e)
             if !allow_owner
@@ -562,7 +555,8 @@ fn receipt_caller(allow_owner: bool) -> Result<Option<Binding>> {
 
 fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
     let id = parse(m.get_one::<String>("id").unwrap())?;
-    let b = receipt_caller(interactive && op != "agent.reply")?;
+    let mut verified = receipt_caller(interactive && op != "agent.reply")?;
+    let b = verified.as_ref().map(|(binding, _)| binding);
     let initial = Record::get(&id)?;
     let first = Registry::load()?;
     if op == "agent.recover"
@@ -573,18 +567,13 @@ fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
     if op == "agent.recover"
         && let Some(side) = initial.shutdown()
     {
-        let resolved = reconcile_shutdown(
-            &initial,
-            side,
-            interactive,
-            !participant(b.as_ref(), &initial),
-        )?;
+        let resolved = reconcile_shutdown(&initial, side, interactive, !participant(b, &initial))?;
         return Ok(view(&resolved, &first, daemon::notify_agent(&id)));
     }
     let admitted = match op {
-        "agent.reply" => b.is_some() && initial.recipient == b,
-        "agent.cancel" => b.is_some() && initial.sender == b,
-        _ => participant(b.as_ref(), &initial),
+        "agent.reply" => b.is_some() && initial.recipient.as_ref() == b,
+        "agent.cancel" => b.is_some() && initial.sender.as_ref() == b,
+        _ => participant(b, &initial),
     };
     if !admitted {
         if op == "agent.reply" {
@@ -608,30 +597,34 @@ fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
         if !admitted && (Record::get(&id)? != initial || Registry::load()? != first) {
             return Err(stale());
         }
-        return inspect(&initial, &first, b.as_ref());
+        return inspect(&initial, &first, verified);
     }
     if op == "agent.reply" && !first.authorized(&initial) {
         return Err(denied());
     }
     if op == "agent.reply"
         && initial.answer.is_none()
-        && let Some(ref b) = b
+        && let Some((b, reader)) = verified.as_mut()
         && let Some(a) = &initial.question
         && a.submitted
         && a.stage != "completed"
         && (a.stopped()
             || a.stalled()
-            || !host::can_reply(
-                &b.thread,
-                &b.cwd,
-                &b.account,
-                &a.id,
-                &initial.body(false),
+            || !reader.can_reply(
+                &host::Delivery {
+                    thread: &b.thread,
+                    cwd: &b.cwd,
+                    account: &b.account,
+                    attempt: &a.id,
+                    body: &initial.body(false),
+                    submitted: true,
+                },
                 a.turn_id.as_deref(),
             )?)
     {
         return Err(denied());
     }
+    drop(verified);
     let answer = if op == "agent.reply" {
         Some(Reply {
             text: text(m)?,
