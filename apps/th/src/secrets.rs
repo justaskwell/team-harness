@@ -148,6 +148,24 @@ pub fn status(w: &Workspace) -> Option<Value> {
     )
 }
 
+// Git can confirm a revoked session or membership after the download, even
+// in the best-effort final head check. Recheck metadata without unlocking.
+pub fn after_sync(c: &Value, report: Value) -> Value {
+    if !matches!(report["status"].as_str(), Some("ready" | "viewer")) {
+        return report;
+    }
+    let cache = match Slot::for_team(c).and_then(|slot| slot.read()) {
+        Ok(cache) => cache,
+        Err(e) => return refresh_error(&e.code),
+    };
+    match cache.status.as_str() {
+        "denied" => refresh_error("SECRETS_ACCESS_DENIED"),
+        "signed_out" | "suspended" => refresh_error("LOGIN_REQUIRED"),
+        _ if report["status"] == cache.status && report["revision"] == cache.revision => report,
+        _ => refresh_error("SECRETS_CHANGED"),
+    }
+}
+
 pub fn requirements(w: &Workspace, skill: &str) -> Value {
     let Ok(names) = declarations(w, Some(skill)) else {
         return json!({"status":"invalid","required":[],"missing":null});
@@ -196,14 +214,16 @@ pub fn refresh<'a>(c: &Value, login: bool, session: impl FnOnce() -> Result<&'a 
             slot.install(baseline.as_deref(), &delivery)
         }
     };
-    run().unwrap_or_else(|e| {
-        let status = match e.code.as_str() {
-            "SECRETS_ACCESS_DENIED" | "ACCESS_DENIED" => "denied",
-            "LOGIN_REQUIRED" => "signed_out",
-            _ => "unavailable",
-        };
-        json!({"status":status,"code":e.code})
-    })
+    run().unwrap_or_else(|e| refresh_error(&e.code))
+}
+
+fn refresh_error(code: &str) -> Value {
+    let status = match code {
+        "SECRETS_ACCESS_DENIED" | "ACCESS_DENIED" => "denied",
+        "LOGIN_REQUIRED" => "signed_out",
+        _ => "unavailable",
+    };
+    json!({"status":status,"code":code})
 }
 
 pub fn change(w: &Workspace, revision: &str, name: &str, value: Option<&str>) -> Result<Value> {

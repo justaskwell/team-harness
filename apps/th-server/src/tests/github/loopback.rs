@@ -34,6 +34,42 @@ struct State {
     checkpoints: AtomicUsize,
     cut_pack: AtomicBool,
     lookups: AtomicUsize,
+    head_failure: std::sync::Mutex<Option<HeadFailure>>,
+}
+
+enum HeadFailure {
+    Expired,
+    Removed,
+    Disconnected,
+}
+
+fn read_headers(reader: &mut impl BufRead, path: &str, state: &State) -> Option<Headers> {
+    let mut headers = Headers::new();
+    for line in reader.by_ref().lines().take(128) {
+        let line = line.unwrap();
+        if line.is_empty() {
+            break;
+        }
+        let (k, v) = line.split_once(':').unwrap();
+        if !k.to_ascii_lowercase().starts_with("x-cell-")
+            || matches!(
+                k.to_ascii_lowercase().as_str(),
+                "x-cell-workspace" | "x-cell-session"
+            )
+        {
+            headers.set(k, v.trim().as_bytes().to_vec());
+        }
+    }
+    headers.set("x-cell-space", b"demo".to_vec());
+    if path == "/service/v1/head" {
+        match state.head_failure.lock().unwrap().take() {
+            Some(HeadFailure::Expired) => headers.set("x-cell-session", b"expired".to_vec()),
+            Some(HeadFailure::Removed) => state.removed.store(true, Ordering::Release),
+            Some(HeadFailure::Disconnected) => return None,
+            None => {}
+        }
+    }
+    Some(headers)
 }
 
 fn identity(headers: &Headers, state: &State) -> Option<(&'static str, &'static str)> {
@@ -69,23 +105,9 @@ fn respond(repo: &Fixture, mut conn: TcpStream, state: &State) {
         _ => return,
     };
     let path = fields.next().unwrap();
-    let mut headers = Headers::new();
-    for line in reader.by_ref().lines().take(128) {
-        let line = line.unwrap();
-        if line.is_empty() {
-            break;
-        }
-        let (k, v) = line.split_once(':').unwrap();
-        if !k.to_ascii_lowercase().starts_with("x-cell-")
-            || matches!(
-                k.to_ascii_lowercase().as_str(),
-                "x-cell-workspace" | "x-cell-session"
-            )
-        {
-            headers.set(k, v.trim().as_bytes().to_vec());
-        }
-    }
-    headers.set("x-cell-space", b"demo".to_vec());
+    let Some(mut headers) = read_headers(&mut reader, path, state) else {
+        return;
+    };
     let n = headers
         .get("content-length")
         .unwrap_or("0")
@@ -464,6 +486,55 @@ fn stop_server(origin: &str, state: &State, worker: thread::JoinHandle<usize>) -
     state.stop.store(true, Ordering::Release);
     drop(TcpStream::connect(origin.strip_prefix("http://").unwrap()).unwrap());
     worker.join().unwrap()
+}
+
+// A later Git authorization check can invalidate a successful Secrets refresh.
+#[test]
+#[ignore = "requires debug CLI and disposable loopback server"]
+fn cli_to_service_secrets_after_head_failure() {
+    use HeadFailure::*;
+    for (failure, exit, status, code) in [
+        (Disconnected, 1, "ready", None),
+        (Removed, 3, "denied", Some("SECRETS_ACCESS_DENIED")),
+        (Expired, 3, "signed_out", Some("LOGIN_REQUIRED")),
+    ] {
+        let (origin, state, worker) = start_server();
+        let member = Profile::new("alex", &origin);
+        member.secret_json(0, &["init", "project", "--team", "demo"], None);
+        member.secret_json(
+            0,
+            &["secret", "set", "SERVICE_TOKEN", "--stdin", "--apply"],
+            Some("local-test"),
+        );
+        if matches!(failure, Removed) {
+            *state.head_failure.lock().unwrap() = Some(Removed);
+            let output = member.secret_cli().arg("sync").output().unwrap();
+            assert_eq!(output.status.code(), Some(3));
+            let message = String::from_utf8(output.stderr).unwrap();
+            assert!(message.contains("SECRETS_ACCESS_DENIED") && !message.contains("ready"));
+            state.removed.store(false, Ordering::Release);
+        }
+        *state.head_failure.lock().unwrap() = Some(failure);
+        let result = member.secret_json(exit, &["sync"], None);
+        let report = &result["data"]["secrets"];
+        stop_server(&origin, &state, worker);
+
+        let run = member.secret_json(
+            if code.is_some() { 3 } else { 0 },
+            &[
+                "run",
+                "--",
+                "sh",
+                "-c",
+                r#"test -n "$SERVICE_TOKEN" && touch ran"#,
+            ],
+            None,
+        );
+        assert_eq!(member.root.join("ran").exists(), code.is_none());
+        assert_eq!(run["code"], json!(code));
+        assert_eq!(report["status"], status, "{result}");
+        assert_eq!(report["code"], run["code"]);
+    }
 }
 
 #[test]

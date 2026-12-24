@@ -118,6 +118,7 @@ pub fn run(
             });
             let mut result = ctx.sync(m, op == "init");
             if let Some(report) = secrets {
+                let report = crate::secrets::after_sync(&connection.record, report);
                 match &mut result {
                     Ok(v) => v["secrets"] = report,
                     Err(e) if e.data.is_null() || e.data.is_object() => e.data["secrets"] = report,
