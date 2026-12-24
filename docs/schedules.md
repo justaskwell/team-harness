@@ -17,6 +17,12 @@ To authorize the check for 09:00 on weekdays, run `th schedule enable worktree`.
 
 To change timing or timeout, enable it again with a local override such as `th schedule enable worktree --cron '30 8 * * 1-5' --timeout 60`.
 
+## Upgrade from per-task timers
+
+Version 0.6.0 uses one user service and fresh approvals. It leaves old launchd jobs and systemd timers untouched. In each checkout, use the previous client to list enabled tasks, record any timing overrides and run `th schedule disable TASK` for each one before upgrading. Verify that those timers are inactive. If your managed installation already updated, use the previous version from the installation's releases directory with `TH_AUTO_UPDATE=0` for this step.
+
+After upgrading, run `th schedule list` in each checkout. Review the tasks you still want, then run `th schedule enable TASK` with any required overrides. Use `th daemon start` for this session or `th daemon enable` for future sessions as well. Verify each task with `th schedule status TASK`. A downgrade does not restore disabled timers.
+
 ## Manage the user service
 
 One daemon serves your personal workspaces, teams and separate checkouts on this computer. It runs under your OS account, supervised by launchd on macOS or systemd's user manager on Linux. You can close the editor and terminal. Each task still needs its own approval in the checkout where it runs.
