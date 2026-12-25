@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use zeroize::Zeroizing;
 
+const BASE: &str = "refs/team/base";
+
 pub struct Table {
     pub entries: th_secrets::Entries,
     pub revision: String,
@@ -65,9 +67,15 @@ pub fn list(w: &Workspace) -> Result<Value> {
     let cache = slot.read()?;
     let mut data = json!({"team":team.record["alias"],"role":cache.role,"checked_at":cache.checked_at,"revision":cache.revision});
     if cache.status == "viewer" {
-        let names = declarations(w, None)?;
-        data["declarations"] = json!(names);
-        let known = names == cache.declarations && !cache.revision.is_empty();
+        // A role check can succeed before the first team commit is adopted.
+        // An absent base is distinct from a verified commit declaring no names.
+        let names = match declarations(w, None) {
+            Ok(names) => Some(names),
+            Err(e) if missing_base(w, &e) => None,
+            Err(e) => return Err(e),
+        };
+        let known = names.as_ref() == Some(&cache.declarations) && !cache.revision.is_empty();
+        data["declarations"] = json!(names.unwrap_or_default());
         data["missing"] = if known {
             json!(cache.missing)
         } else {
@@ -79,6 +87,15 @@ pub fn list(w: &Workspace) -> Result<Value> {
         data["names"] = json!(table.entries.keys().collect::<Vec<_>>());
     }
     Ok(data)
+}
+
+// Probe only on failure. Git reports a missing ref with exit 2 and a
+// lookup error with exit 1. Preserve the original failure unless proven absent.
+fn missing_base(w: &Workspace, error: &Error) -> bool {
+    error.code == "GIT_FAILED"
+        && error.data["exit"] == 128
+        && matches!(crate::git(&w.root, &["show-ref", "--exists", BASE]),
+            Err(e) if e.code == "GIT_FAILED" && e.data["exit"] == 2)
 }
 
 // Only declarations from the last adopted team commit are eligible. A
@@ -95,13 +112,15 @@ fn declarations(w: &Workspace, skill: Option<&str>) -> Result<Vec<String>> {
             "Check required names in the team's approved Skill secrets.yaml files.",
         )
     };
+    // Resolve exactly this ref. A similarly named local branch is not an adoption.
+    let base = crate::git(&w.root, &["show-ref", "--verify", "--hash", BASE])?;
     let tree = crate::git(
         &w.root,
         &[
             "--no-replace-objects",
             "ls-tree",
             "-rz",
-            "refs/team/base",
+            &format!("{}^{{commit}}", base.trim_end()),
             "--",
             ".agents/skills",
         ],

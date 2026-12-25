@@ -157,6 +157,54 @@ fn cli_to_service_secrets() {
 
 #[test]
 #[ignore = "requires debug CLI and disposable loopback server"]
+fn cli_to_service_before_first_adoption() {
+    let (origin, state, worker) = start_server();
+    let editor = Profile::new("alex", &origin);
+    let viewer = Profile::new("blair", &origin);
+    for who in [&viewer, &editor] {
+        *state.head_failure.lock().unwrap() = Some(HeadFailure::Disconnected);
+        let result = who.secret_json(1, &["init", "project", "--team", "demo"], None);
+        assert_eq!(result["data"]["secrets"]["revision"], "0");
+    }
+    let list = || viewer.secret_json(0, &["secret", "list"], None)["data"].clone();
+    let report = list();
+    assert_eq!(report["status"], "unknown");
+    assert_eq!(report["declarations"], json!([]));
+    assert_eq!(report.get("missing"), Some(&Value::Null));
+    assert!(report.get("names").is_none());
+    let ready = viewer.secret_json(0, &["status", "--for", "secret.list"], None);
+    assert_eq!(ready["data"]["prerequisites_met"], true);
+    viewer.dry_run(3);
+    viewer.set_entry("HIDDEN", "x", 3);
+    assert_eq!(editor.set_entry("UNCHANGED", "x", 1)["code"], "GIT_FAILED");
+    // A similarly named branch must not stand in for the adopted ref.
+    let fetch = editor.secret_json(0, &["sync", "--fetch-only"], None);
+    assert!(fetch["data"]["adopted"].is_null());
+    let branch = editor.root.join(".git/refs/heads/refs/team");
+    fs::create_dir_all(&branch).unwrap();
+    fs::write(
+        branch.join("base"),
+        fetch["data"]["downloaded"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(editor.set_entry("UNCHANGED", "x", 1)["code"], "GIT_FAILED");
+    assert_eq!(viewer.sync_team()["revision"], "0");
+    let adopted = list();
+    assert_eq!(adopted["status"], "verified");
+    assert_eq!(adopted["missing"], json!([]));
+
+    // A broken ref or unavailable commit must not look like a fresh checkout.
+    let reference = viewer.root.join(".git/refs/team/base");
+    for broken in ["invalid", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
+        fs::write(&reference, broken).unwrap();
+        let error = viewer.secret_json(1, &["secret", "list"], None);
+        assert_eq!(error["code"], "GIT_FAILED");
+    }
+    stop_server(&origin, &state, worker);
+}
+
+#[test]
+#[ignore = "requires debug CLI and disposable loopback server"]
 fn cli_to_service_declarations() {
     let (origin, state, worker) = start_server();
     let member = Profile::new("alex", &origin);
@@ -183,8 +231,26 @@ fn cli_to_service_declarations() {
     member.sync_team();
     member.set_entry("SERVICE_TOKEN", TOKEN, 0);
     member.set_entry("UNDECLARED_TOKEN", "unlisted", 0);
-    viewer.init_team();
+    *state.head_failure.lock().unwrap() = Some(HeadFailure::Disconnected);
+    viewer.secret_json(1, &["init", "project", "--team", "demo"], None);
     let report = || viewer.secret_json(0, &["secret", "list"], None)["data"].clone();
+    viewer.secret_json(0, &["sync", "--fetch-only"], None);
+    let pending = report();
+    assert_eq!(pending["status"], "unknown");
+    assert_eq!(pending["declarations"], json!([]));
+    assert_eq!(pending.get("missing"), Some(&Value::Null));
+    assert!(!pending.to_string().contains("REPORT_KEY"));
+    assert!(!pending.to_string().contains("SERVICE_TOKEN"));
+    let output = viewer
+        .secret_cli()
+        .args(["secret", "list"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Missing declarations unknown"));
+    assert!(!text.contains("SERVICE_TOKEN") && !text.contains("REPORT_KEY"));
+    viewer.sync_team();
     let items = report();
     assert_eq!(
         items["declarations"],
