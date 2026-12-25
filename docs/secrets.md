@@ -52,7 +52,7 @@ A Skill can suggest a direct command or declare required names in `.agents/skill
 required: [ISSUES_TOKEN, REPORT_KEY]
 ```
 
-Run `th doctor --skill <name>` to check approved requirements and known gaps. The next accepted edit by an Owner or Editor includes the declarations from the adopted team commit. A Viewer can see reported missing names when the local declarations match that report. A changed declaration may initially have unknown status. A private edit in a checkout cannot query arbitrary names. The declaration does not filter the environment.
+Run `th doctor --skill <name>` to check approved requirements and known gaps. The next accepted edit by an Owner or Editor includes the declarations from the adopted team commit. A Viewer can see reported missing names when the local declarations match that report. Before the first adoption, `th secret list` reports `status: unknown` with an empty declaration list and `missing: null` for a Viewer. Run `th sync` to adopt the team files. A fetch alone leaves the report unknown. A changed declaration may also have unknown status until the next report. A private edit in a checkout cannot query arbitrary names. The declaration does not filter the environment.
 
 Use [local schedules](schedules.md) to review a one-time run and a recurring job independently. From the registered workspace, for a Skill declaring the corresponding task, run
 
