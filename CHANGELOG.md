@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.5
+
+- Report an unknown declaration status to Viewers before the first team version is adopted. Resolve approved Secrets declarations from the exact team reference. A similarly named local branch cannot supply them.
+- Retry a worker's read-only parent check once if the daemon returns an empty response. Both checks share one time budget. The worker verifies the protocol and parent process before proceeding. This retry never repeats a message or task.
+- Upgrade with `th update`. Existing approvals remain valid for unchanged inputs and access scope. The v0.6.0 team service remains compatible.
+
 ## 0.6.4
 
 - Reuse the team service connection during agent discovery. Retry interrupted directory and identity lookups within their time limits, verify current membership and respect server retry delays.
