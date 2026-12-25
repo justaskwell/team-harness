@@ -15,6 +15,20 @@ fn check(home: &Path, args: &[&str], code: i32) -> Value {
     serde_json::from_slice(&result.stdout).unwrap()
 }
 #[test]
+fn init_without_git_templates_installs_private_excludes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    std::fs::write(home.join(".gitconfig"), "[init]\n\ttemplateDir =\n").unwrap();
+    check(home, &["init", "project"], 0);
+    let repo = home.join("project");
+    assert!(repo.join(".git/th/workspace.json").is_file());
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap(),
+        "/.local/\n/repositories/\n"
+    );
+}
+
+#[test]
 fn discovery_is_offline_and_covers_the_parser() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

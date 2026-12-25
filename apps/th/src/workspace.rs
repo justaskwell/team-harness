@@ -413,7 +413,11 @@ pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
                 return Err(conflict());
             }
             git(&root, &["init", "-q", "-b", "main"])?;
-            fs::write(root.join(".git/info/exclude"), "/.local/\n/repositories/\n")?;
+            // Git can initialize a repository with an empty template directory.
+            let info = root.join(".git/info");
+            fs::create_dir_all(&info)?;
+            owned(&info)?;
+            write(&info.join("exclude"), b"/.local/\n/repositories/\n")?;
             fs::create_dir_all(root.join(STATE))?;
             fs::set_permissions(root.join(STATE), fs::Permissions::from_mode(0o700))?;
             let mut b = json!({"local_id":Uuid::new_v4().to_string(),"mode":"personal","format":1});
