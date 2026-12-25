@@ -56,6 +56,28 @@ fn empty_grant(user: &Profile) {
     let status = check(user, &["schedule", "status", "timer"]);
     assert_eq!(status["approval"], "current");
     assert_eq!(status["dispatch"], "pending");
+    let locked = user
+        .secret_cli()
+        .env_remove("TH_TEST_SECRETS_KEY")
+        .args(["--json", "schedule", "status", "timer"])
+        .output()
+        .unwrap();
+    assert!(locked.status.success());
+    let reply: Value = serde_json::from_slice(&locked.stdout).unwrap();
+    assert_eq!(reply["data"]["approval"], "blocked");
+    let blocker = &reply["data"]["blockers"][0];
+    assert_eq!(blocker["code"], "SECRETS_KEYSTORE_LOCKED");
+    assert_eq!(
+        blocker["next_command"],
+        json!([
+            "th",
+            "--workspace",
+            user.root.canonicalize().unwrap(),
+            "sync"
+        ])
+    );
+    assert!(blocker["message"].as_str().unwrap().contains("Keychain"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
     let sync = check(user, &["sync"]);
     assert_eq!(sync["secrets"]["schedules"][0]["status"], "current");
     assert_eq!(fs::read_to_string(path).unwrap(), saved);
@@ -116,6 +138,8 @@ fn check_run(user: &Profile) {
             .unwrap();
         let reply: Value = serde_json::from_slice(&lock.stdout).unwrap();
         assert_eq!(reply["code"], "SECRETS_KEYSTORE_LOCKED");
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains("th sync") && message.contains("upgrade"));
     }
     assert_eq!(check(user, &["schedule", "logs", TASK])["total_items"], 2);
 }

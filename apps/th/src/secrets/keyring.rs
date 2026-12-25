@@ -7,7 +7,7 @@ pub(super) fn locked() -> Error {
     Error::new(
         3,
         "SECRETS_KEYSTORE_LOCKED",
-        "Unlock the OS key store and try again. If the team key is missing, run th sync. On Linux check Secret Service and /usr/bin/secret-tool.",
+        "The OS key store did not grant access. Unlock it and retry. After a th upgrade on macOS, Keychain may deny the new binary access even when unlocked. Run th sync online in this workspace to refresh the key. On Linux check Secret Service and /usr/bin/secret-tool.",
     )
 }
 

@@ -282,7 +282,12 @@ fn details(
             Err(e) => {
                 approval = "blocked";
                 row["secrets"] = json!({"code":e.code});
-                blockers.push(json!({"code":e.code,"requires_user":true}));
+                let mut reason = json!({"code":e.code,"requires_user":true});
+                if e.code == "SECRETS_KEYSTORE_LOCKED" {
+                    reason["message"] = json!(e.message);
+                    reason["next_command"] = json!(["th", "--workspace", w.root, "sync"]);
+                }
+                blockers.push(reason);
             }
         }
     }
