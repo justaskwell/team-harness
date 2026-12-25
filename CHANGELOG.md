@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.4
+
+- Reuse the team service connection during agent discovery. Retry interrupted directory and identity lookups within their time limits, verify current membership and respect server retry delays.
+- Show the failed identity verification stage and attempt count when discovery cannot complete. Check the original request with `th agent status REQUEST_ID` before resubmitting.
+- Explain why macOS Keychain can deny an upgraded client access. If unlocking does not restore access, run `th sync` online in the affected workspace and check `th schedule status` before the next run.
+- Initialize workspace excludes even when Git has no template directory.
+- Upgrade managed installations with `th update`. Existing schedule approvals still apply to unchanged inputs and scope. The v0.6.0 team service remains compatible.
+
 ## 0.6.3
 
 - Allow five minutes for a release download, including metadata and bounded retries. Resume interrupted archives where supported and verify the full checksum before activation.
