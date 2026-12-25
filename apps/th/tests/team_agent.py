@@ -62,7 +62,7 @@ class Device:
         reply = json.loads(p.stdout)
         if denied:
             assert p.returncode != 0 and reply.get("code") == denied, (args[:2], reply.get("code"))
-            return {}
+            return reply["data"]
         if missing and reply.get("code") == "UNKNOWN_REQUEST":
             return {}
         assert p.returncode == 0, (args[:2], reply.get("code"), reply.get("message"))

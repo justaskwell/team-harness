@@ -64,10 +64,14 @@ pub(crate) fn mailbox_session(connection: &Value) -> Result<(String, String)> {
 pub(crate) fn mailbox_members(
     connection: &Value,
     token: &str,
+    service: &reqwest::blocking::Client,
 ) -> Result<std::collections::HashSet<String>> {
-    let api = Api::verify(connection)?;
-    let membership = api.membership(token)?;
-    let rows = members::directory(&api, token, false, &membership["version"])?;
+    let api = Api::verify_via(connection, Some(service))?;
+    let membership = api
+        .membership(token)
+        .map_err(stage("Workspace membership"))?;
+    let rows = members::directory(&api, token, false, &membership["version"])
+        .map_err(stage("Workspace directory"))?;
     let ids = rows
         .iter()
         .map(|row| field(row, "account_id").map(str::to_owned))
@@ -235,6 +239,7 @@ fn login(m: &ArgMatches, interactive: bool) -> Result<Value> {
     let api = Api::discover(
         &target,
         m.get_one::<String>("application").map(String::as_str),
+        None,
     )?;
     if !interactive {
         if target.invitation.is_some() {

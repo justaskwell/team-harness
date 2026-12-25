@@ -17,6 +17,8 @@ use th_mailbox::{
 };
 pub use th_mailbox::{Exchange, MAX_KNOWN, MAX_TEXT, Profile, READ_SCAN, Reply, TTL_SECS};
 
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+
 fn invalid() -> Error {
     Error::new(
         1,
@@ -49,7 +51,7 @@ fn client() -> Result<&'static Client> {
     let client = Client::builder()
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(8))
+        .timeout(REQUEST_TIMEOUT)
         .build()
         .map_err(|_| network())?;
     Ok(HTTP.get_or_init(|| client))
@@ -100,16 +102,35 @@ fn authenticated<T>(c: &TeamConnection, send: impl FnOnce(&str) -> Result<T>) ->
 }
 
 fn accounts(c: &TeamConnection) -> Result<HashSet<String>> {
-    authenticated(c, |token| identity::mailbox_members(&c.record, token))
+    authenticated(c, |token| {
+        identity::mailbox_members(&c.record, token, client()?)
+    })
 }
 
 fn invoke<T: DeserializeOwned>(c: &TeamConnection, command: Command) -> Result<Option<T>> {
-    authenticated(c, |token| request(c, command, token))
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let send = |cmd| authenticated(c, |token| request(c, cmd, token, deadline));
+    // Each foreground command can start with a cold connection. Retry only
+    // the directory lookup, rechecking credentials and the route deadline.
+    // Polling owns its backoff and writes require receipt reconciliation.
+    let retry = matches!(command, Command::Find { .. }).then(|| command.clone());
+    let result = send(command);
+    if let Some(lookup) = retry
+        && result
+            .as_ref()
+            .is_err_and(|e| e.code == "MAILBOX_UNAVAILABLE" && e.data["connection_failed"] == true)
+        && deadline.saturating_duration_since(Instant::now()) > Duration::from_secs(1)
+    {
+        std::thread::sleep(Duration::from_millis(250));
+        return send(lookup);
+    }
+    result
 }
 fn request<T: DeserializeOwned>(
     c: &TeamConnection,
     command: Command,
     token: &str,
+    deadline: Instant,
 ) -> Result<Option<T>> {
     let mut session = HeaderValue::from_str(token).map_err(|_| invalid())?;
     session.set_sensitive(true);
@@ -118,11 +139,17 @@ fn request<T: DeserializeOwned>(
         workspace_id: c.workspace_id.clone(),
         command,
     };
-    let response = client()?
+    let builder = client()?
         .post(format!("{}v1/mailbox", c.server))
         .header("X-Cell-Session", session)
         .header("X-Cell-Workspace", &c.workspace_id)
-        .json(&request)
+        .json(&request);
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(network());
+    }
+    let response = builder
+        .timeout(remaining)
         .send()
         .map_err(|err| network().before_response(&err))?;
     match response.status().as_u16() {
