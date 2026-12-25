@@ -31,6 +31,15 @@ fn local_delivery_order_and_revocation() {
 }
 
 #[test]
+fn worker_parent_admission() {
+    let status = std::process::Command::new("python3")
+        .args(["-IB", "tests/agent_admission.py", env!("CARGO_BIN_EXE_th")])
+        .status()
+        .expect("run isolated worker admission checks");
+    assert!(status.success());
+}
+
+#[test]
 fn team_recovery_and_isolation() {
     let status = std::process::Command::new("python3")
         .args(["-IB", "tests/agent_resilience.py", env!("CARGO_BIN_EXE_th")])

@@ -77,8 +77,18 @@ fn socket_path() -> Result<PathBuf> {
     }
     Ok(socket)
 }
+
+const QUERY_BUDGET: Duration = Duration::from_millis(900);
+
+fn remaining(until: Instant) -> std::io::Result<Duration> {
+    until
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+}
+
 // A full Unix socket backlog can block connect before the I/O timeouts apply.
-fn connect(path: &Path) -> std::io::Result<UnixStream> {
+fn connect(path: &Path, until: Instant) -> std::io::Result<UnixStream> {
     use rustix::{
         event::{PollFd, PollFlags, Timespec, poll},
         net::{self, AddressFamily, SocketAddrUnix, SocketType},
@@ -91,10 +101,8 @@ fn connect(path: &Path) -> std::io::Result<UnixStream> {
         if err != rustix::io::Errno::INPROGRESS {
             return Err(err.into());
         }
-        let timeout = Timespec {
-            tv_sec: 0,
-            tv_nsec: 300_000_000,
-        };
+        let timeout = Timespec::try_from(remaining(until)?.min(Duration::from_millis(300)))
+            .expect("bounded connect timeout");
         if poll(&mut [PollFd::new(&socket, PollFlags::OUT)], Some(&timeout))? == 0 {
             return Err(std::io::ErrorKind::TimedOut.into());
         }
@@ -105,17 +113,24 @@ fn connect(path: &Path) -> std::io::Result<UnixStream> {
     socket.set_nonblocking(false)?;
     Ok(socket)
 }
-pub(crate) fn query(line: &str) -> Result<Value> {
-    let mut sock = connect(&socket_path()?)?;
-    let limit = Some(Duration::from_millis(900));
+
+fn request(line: &str, until: Instant) -> Result<Vec<u8>> {
+    let mut sock = connect(&socket_path()?, until)?;
+    let limit = Some(remaining(until)?);
     sock.set_read_timeout(limit)?;
     sock.set_write_timeout(limit)?;
     sock.write_all(line.as_bytes())?;
     sock.shutdown(Shutdown::Write)?;
     let mut bytes = Vec::new();
     sock.take(4 * 1024 * 1024).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(crate) fn query(line: &str) -> Result<Value> {
+    let bytes = request(line, Instant::now() + QUERY_BUDGET)?;
     Ok(serde_json::from_slice(&bytes)?)
 }
+
 pub(crate) fn worker_parent() -> Result<rustix::process::Pid> {
     let denied = || {
         Error::new(
@@ -125,7 +140,18 @@ pub(crate) fn worker_parent() -> Result<rustix::process::Pid> {
         )
     };
     let parent = rustix::process::getppid().ok_or_else(denied)?;
-    if query("status")?["pid"] != parent.as_raw_pid() {
+    // The daemon can close a slow control connection before receiving EOF.
+    // Repeat only this read-only check, never a notification or host submission.
+    let until = Instant::now() + QUERY_BUDGET;
+    let mut reply = request("status", until)?;
+    if reply.is_empty() && Instant::now() < until {
+        reply = request("status", until)?;
+    }
+    if reply.is_empty() || Instant::now() >= until || rustix::process::getppid() != Some(parent) {
+        return Err(denied());
+    }
+    let status: Value = serde_json::from_slice(&reply)?;
+    if status["protocol"] != 1 || status["pid"] != parent.as_raw_pid() {
         return Err(denied());
     }
     Ok(parent)
