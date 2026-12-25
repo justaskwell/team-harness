@@ -32,6 +32,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         assert self.path == "/service/v1/info"
+        if self.server.drop_info:
+            self.server.drop_info -= 1
+            self.close_connection = True
+            return
         self.send(200, dict(space="demo", workspace_id="team"))
 
     def do_POST(self):
@@ -300,6 +304,28 @@ def pause(d, state):
     d.cli("daemon", "start")
     d.wait(rid, "resumed", lambda r: r.get("stage") == "completed_without_reply")
     assert len(d.turns()) == 1
+
+
+def interrupted_peer_lookup(d, state):
+    peer = notice(d.enroll(), identifier(), "Peer")["sender"]
+    peer["name"] = "remote-delta"
+    state.profiles.append(peer)
+    query = ("agent", "find", peer["name"], "--team", "demo")
+    assert [p["peer_id"] for p in d.cli(*query)["items"]] == [peer["peer_id"]]
+    # The mailbox returned a peer, but both identity discovery reads lost
+    # their connection. Never fall back to the previously verified result.
+    state.drop_info = 2
+    state.actions.clear()
+    d.cli(*query, denied="IDENTITY_UNAVAILABLE")
+    assert state.drop_info == 0 and state.actions == ["find"]
+    assert not d.cli("agent", "inbox")["items"] and not d.turns()
+    state.members.remove("blair")
+    assert not d.cli(*query)["items"]
+    state.members.append("blair")
+    state.drop_info = 1
+    assert [p["peer_id"] for p in d.cli(*query)["items"]] == [peer["peer_id"]]
+    assert state.drop_info == 0 and state.actions == ["find"] * 3
+    assert not d.turns()
 
 
 def removed_member(d, state):
@@ -594,12 +620,13 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        for check in (removed_member, removed_recipient, removed_after_pickup, stopped_team_result,
-                      service_expiry,
+        for check in (interrupted_peer_lookup, removed_member, removed_recipient,
+                      removed_after_pickup, stopped_team_result, service_expiry,
                       interrupted_receipt, expired_while_offline, restart_after_enqueue, reply_during_read,
                       revalidate_at_capacity, late_denial, last_question_withdrawn, terminal_withdrawal, cleanup,
                       rejected, stall, collision, access, throttle, pause, unsupported):
             server.reads, server.actions, server.items, server.profiles = [], [], [], []
+            server.drop_info = 0
             server.denied = server.throttle = server.reject_registration = server.stall = False
             server.members = ["alex", "blair"]
             server.late_denial = server.drop_ack = server.expired = server.quiet = False
