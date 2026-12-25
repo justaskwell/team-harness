@@ -32,6 +32,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         assert self.path == "/service/v1/info"
+        # Discovery must still run. Only the already-open service connection
+        # survives this outage, and mailbox credentials must stay off /info.
+        if self.server.keep_find:
+            self.server.discovery.append((self.connection is self.server.find_socket,
+                                          self.headers.get("X-Cell-Session") is None,
+                                          self.headers.get("X-Cell-Workspace") is None))
+            if self.connection is not self.server.find_socket:
+                self.close_connection = True
+                return
         if self.server.drop_info:
             self.server.drop_info -= 1
             self.close_connection = True
@@ -42,6 +51,13 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         state = self.server
         if self.path.endswith("/auth/applications"):
+            state.application_reads += 1
+            if state.drop_applications:
+                state.drop_applications -= 1
+                self.close_connection = True
+                return
+            if state.retry_after:
+                return self.send(503, retry_after=5)
             return self.send(200, dict(binding_id="binding",
                                       items=[dict(id="app", provider="google", entry="web")]))
         if self.path.endswith("/auth/workspace"):
@@ -63,6 +79,14 @@ class Handler(BaseHTTPRequestHandler):
         if state.denied or action == "register" and state.reject_registration:
             return self.send(403)
         if action == "find":
+            if state.drop_find:
+                state.drop_find -= 1
+                self.close_connection = True
+                return
+            if state.keep_find:
+                state.find_socket = self.connection
+                self.protocol_version = "HTTP/1.1"
+                self.close_connection = False
             return self.send(200, dict(items=state.profiles, next_cursor=None))
         if action in ("register", "unregister"):
             if action == "register":
@@ -312,20 +336,71 @@ def interrupted_peer_lookup(d, state):
     state.profiles.append(peer)
     query = ("agent", "find", peer["name"], "--team", "demo")
     assert [p["peer_id"] for p in d.cli(*query)["items"]] == [peer["peer_id"]]
-    # The mailbox returned a peer, but both identity discovery reads lost
+    # The mailbox returned a peer, but all identity discovery reads lost
     # their connection. Never fall back to the previously verified result.
-    state.drop_info = 2
+    state.drop_info = 3
     state.actions.clear()
-    d.cli(*query, denied="IDENTITY_UNAVAILABLE")
+    error = d.cli(*query, denied="IDENTITY_UNAVAILABLE")
+    assert error["stage"] == "Team service discovery" and error["verified"] is False
     assert state.drop_info == 0 and state.actions == ["find"]
     assert not d.cli("agent", "inbox")["items"] and not d.turns()
     state.members.remove("blair")
     assert not d.cli(*query)["items"]
     state.members.append("blair")
-    state.drop_info = 1
+    state.drop_info = 2
     assert [p["peer_id"] for p in d.cli(*query)["items"]] == [peer["peer_id"]]
     assert state.drop_info == 0 and state.actions == ["find"] * 3
+    state.keep_find = True
+    state.discovery = []
+    assert [p["peer_id"] for p in d.cli(*query)["items"]] == [peer["peer_id"]]
+    state.members.remove("blair")
+    assert not d.cli(*query)["items"]
+    assert state.discovery == [(True, True, True)] * 2
+    assert state.actions == ["find"] * 5
     assert not d.turns()
+
+
+def interrupted_application_lookup(d, state):
+    peer = notice(d.enroll(), identifier(), "Peer")["sender"]
+    state.profiles.append(peer)
+    query = ("agent", "find", "--team", "demo")
+    state.actions.clear()
+    state.application_reads = 0
+    state.drop_applications = 2
+    assert peer["peer_id"] in [p["peer_id"] for p in d.cli(*query)["items"]]
+    assert state.application_reads == 3 and state.actions == ["find"]
+    state.drop_applications = 3
+    error = d.cli(*query, denied="IDENTITY_UNAVAILABLE")
+    assert error["stage"] == "Cell application discovery"
+    assert error["attempts"] == 3 and error["verified"] is False
+    assert state.application_reads == 6
+    state.retry_after = True
+    error = d.cli(*query, denied="IDENTITY_UNAVAILABLE")
+    assert error["retry_after"] == 5 and error["attempts"] == 1
+    d.cli(*query, denied="MAILBOX_THROTTLED")
+    assert state.application_reads == 7 and state.actions == ["find"] * 3
+    assert not d.turns()
+
+
+def interrupted_lookup_before_save(d, state):
+    peer = notice(d.enroll(), identifier(), "Peer")["sender"]
+    state.profiles.append(peer)
+    rid = identifier()
+    ask = ("agent", "ask", peer["peer_id"], "Which rollout?", "--team", "demo",
+           "--request-id", rid)
+    state.actions.clear()
+    state.drop_find = 2
+    error = d.cli(*ask, denied="MAILBOX_UNAVAILABLE")
+    assert error["connection_failed"] and state.actions == ["find", "find"]
+    assert not d.cli("agent", "status", rid, missing=True)
+    # A fresh command loses its first connection. Only repeat the lookup.
+    state.actions.clear()
+    state.drop_find = 1
+    saved = d.cli(*ask)
+    assert saved["request_id"] == rid and not saved["listener_ready"]
+    assert d.cli(*ask)["request_id"] == rid
+    assert state.actions == ["find", "find"] and not d.turns()
+    assert len(list((d.home / ".th/agents/requests").glob("*.json"))) == 1
 
 
 def removed_member(d, state):
@@ -620,13 +695,17 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        for check in (interrupted_peer_lookup, removed_member, removed_recipient,
+        for check in (interrupted_application_lookup, interrupted_peer_lookup, interrupted_lookup_before_save,
+                      removed_member, removed_recipient,
                       removed_after_pickup, stopped_team_result, service_expiry,
                       interrupted_receipt, expired_while_offline, restart_after_enqueue, reply_during_read,
                       revalidate_at_capacity, late_denial, last_question_withdrawn, terminal_withdrawal, cleanup,
                       rejected, stall, collision, access, throttle, pause, unsupported):
             server.reads, server.actions, server.items, server.profiles = [], [], [], []
-            server.drop_info = 0
+            server.drop_info = server.drop_find = 0
+            server.drop_applications = server.application_reads = 0
+            server.retry_after = False
+            server.keep_find = False
             server.denied = server.throttle = server.reject_registration = server.stall = False
             server.members = ["alex", "blair"]
             server.late_denial = server.drop_ack = server.expired = server.quiet = False

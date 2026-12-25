@@ -4,7 +4,7 @@ use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::{header::HeaderValue, redirect};
 use serde_json::{Value, json};
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 
 pub(super) const ORIGIN: &str = "http://127.0.0.1:13315";
@@ -114,24 +114,44 @@ fn network() -> Error {
 }
 
 const MAX: u64 = 1024 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
+const DISCOVERY_RETRY_MS: &[u64] = &[250, 500];
 
-// Only discovery and identity reads are repeatable. Share one deadline even
-// when an intermediary drops the first connection. Never replay a mutation.
-fn read(builder: RequestBuilder) -> Result<Value> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+// Each read has a single deadline. Only discovery gets a third attempt,
+// and only after two failures before headers. Respect every Retry-After.
+fn read(builder: RequestBuilder, retry_ms: &[u64]) -> Result<Value> {
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
     let Some(first) = builder.try_clone() else {
         return response(builder);
     };
-    let result = response(first);
-    if result
-        .as_ref()
-        .is_err_and(|e| e.code == "IDENTITY_UNAVAILABLE" && !e.data["retry_after"].is_u64())
-        && deadline.saturating_duration_since(std::time::Instant::now()) > Duration::from_secs(1)
+    let mut result = response(first);
+    let mut attempts = 1;
+    let mut disconnected = true;
+    for &delay in retry_ms {
+        let Err(error) = &result else { break };
+        disconnected &= error.data["connection_failed"] == true;
+        if error.code != "IDENTITY_UNAVAILABLE"
+            || error.data["retry_after"].is_u64()
+            || (attempts > 1 && !disconnected)
+            || deadline.saturating_duration_since(Instant::now()) <= Duration::from_secs(1)
+        {
+            break;
+        }
+        let Some(next) = builder.try_clone() else {
+            break;
+        };
+        std::thread::sleep(Duration::from_millis(delay));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        attempts += 1;
+        result = response(next.timeout(remaining));
+    }
+    if let Err(error) = &mut result
+        && error.code == "IDENTITY_UNAVAILABLE"
     {
-        std::thread::sleep(Duration::from_millis(250));
-        return response(
-            builder.timeout(deadline.saturating_duration_since(std::time::Instant::now())),
-        );
+        error.data["attempts"] = json!(attempts);
     }
     result
 }
@@ -210,10 +230,18 @@ fn response(builder: RequestBuilder) -> Result<Value> {
 }
 
 impl Api {
-    pub fn discover(target: &Target, selected: Option<&str>) -> Result<Self> {
+    pub fn discover(
+        target: &Target,
+        selected: Option<&str>,
+        service: Option<&Client>,
+    ) -> Result<Self> {
         let mut builder = Client::builder()
-            .timeout(Duration::from_secs(12))
+            .timeout(REQUEST_TIMEOUT)
             .redirect(redirect::Policy::none());
+        if service.is_some() {
+            // Leave room for reconnects during mailbox membership checks.
+            builder = builder.connect_timeout(Duration::from_secs(3));
+        }
         let origin = if target.local {
             builder = builder.no_proxy();
             local_api().ok_or_else(invalid)?
@@ -221,7 +249,17 @@ impl Api {
             CELL.into()
         };
         let http = builder.build().map_err(|_| network())?;
-        let info = read(http.get(format!("{}v1/info", target.server)))?;
+        // Reuse the mailbox connection for this same-origin GET. Build a
+        // fresh request without session headers and keep the identity API
+        // on its own client. Always verify the current binding and members.
+        let info = read(
+            service
+                .unwrap_or(&http)
+                .get(format!("{}v1/info", target.server))
+                .timeout(REQUEST_TIMEOUT),
+            DISCOVERY_RETRY_MS,
+        )
+        .map_err(super::stage("Team service discovery"))?;
         if info.as_object().is_none_or(|o| o.len() != 2) {
             return Err(invalid());
         }
@@ -236,7 +274,7 @@ impl Api {
     pub fn operator(space: &str, selected: Option<&str>) -> Result<Self> {
         let local = local_api();
         let mut builder = Client::builder()
-            .timeout(Duration::from_secs(12))
+            .timeout(REQUEST_TIMEOUT)
             .redirect(redirect::Policy::none());
         if local.is_some() {
             builder = builder.no_proxy();
@@ -272,7 +310,9 @@ impl Api {
             http.post(format!("{base}applications"))
                 .header("Origin", ORIGIN)
                 .json(&json!({})),
-        )?;
+            DISCOVERY_RETRY_MS,
+        )
+        .map_err(super::stage("Cell application discovery"))?;
         let binding = field(&found, "binding_id")?.to_owned();
         let matches: Vec<&str> = found["items"]
             .as_array()
@@ -305,7 +345,15 @@ impl Api {
     }
 
     pub fn verify(c: &Value) -> Result<Self> {
-        let api = Self::discover(&Target::pinned(c)?, Some(field(c, "application_id")?))?;
+        Self::verify_via(c, None)
+    }
+
+    pub fn verify_via(c: &Value, service: Option<&Client>) -> Result<Self> {
+        let api = Self::discover(
+            &Target::pinned(c)?,
+            Some(field(c, "application_id")?),
+            service,
+        )?;
         if !api.matches(c) {
             return Err(Error::new(
                 3,
@@ -347,7 +395,7 @@ impl Api {
                     Some("list" | "get" | "members" | "invite_history" | "preview")
                 ))
         {
-            read(request)
+            read(request, &[250])
         } else {
             response(request)
         }
