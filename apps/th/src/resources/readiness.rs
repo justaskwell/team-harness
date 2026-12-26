@@ -134,10 +134,18 @@ fn references(package: &str, markdown: &str, declared: &str) -> BTreeSet<Option<
 pub(crate) fn inspect(
     name: &str,
     markdown: &str,
+    file: impl FnMut(&str) -> State,
+    local: bool,
+) -> Value {
+    inspect_package(&format!(".agents/skills/{name}"), markdown, file, local)
+}
+
+fn inspect_package(
+    package: &str,
+    markdown: &str,
     mut file: impl FnMut(&str) -> State,
     local: bool,
 ) -> Value {
-    let package = format!(".agents/skills/{name}");
     let mut issues = Vec::new();
     let front = th_resources::frontmatter(markdown).unwrap_or_default();
     let meta = &front["metadata"];
@@ -172,7 +180,7 @@ pub(crate) fn inspect(
         })
         .collect();
     let refs = references(
-        &package,
+        package,
         markdown,
         declarations(meta, "th-files", &mut issues),
     );
@@ -185,7 +193,7 @@ pub(crate) fn inspect(
         .map(|path| {
             let (scope, status) = match path.as_deref() {
                 Some(p) => (
-                    if Path::new(p).starts_with(&package) {
+                    if Path::new(p).starts_with(package) {
                         "package"
                     } else {
                         "workspace"
@@ -251,10 +259,16 @@ pub(crate) fn disk(root: &Path, path: &Path) -> State {
 }
 
 pub(super) fn diagnose(name: &str, root: &Path, markdown: &str, workspace: Option<&Path>) -> Value {
-    let package = format!(".agents/skills/{name}");
-    let work = workspace.filter(|w| w.join(&package) == root);
-    inspect(
-        name,
+    let shared = format!(".agents/skills/{name}");
+    let work = workspace.filter(|w| w.join(&shared) == root);
+    let package = match root.parent() {
+        Some(p) if p.ends_with(crate::guidance::CLAUDE_SKILLS) => {
+            format!("{}/{name}", crate::guidance::CLAUDE_SKILLS)
+        }
+        _ => shared,
+    };
+    inspect_package(
+        &package,
         markdown,
         |path| {
             if let Ok(rel) = Path::new(path).strip_prefix(&package) {

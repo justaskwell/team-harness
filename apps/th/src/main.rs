@@ -334,7 +334,9 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
         && let Err(e) = agent::readiness(id)
     {
         let next = match e.code.as_str() {
-            "AGENT_HOST_PERMISSION_REQUIRED" | "AGENT_HOST_STATE_UNAVAILABLE" => &e.message,
+            "AGENT_HOST_PERMISSION_REQUIRED"
+            | "AGENT_HOST_STATE_UNAVAILABLE"
+            | "AGENT_HOST_UNSUPPORTED" => &e.message,
             _ => "agent.find",
         };
         report.add(&e.code, true, Some(next), true);

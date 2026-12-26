@@ -34,7 +34,15 @@ fn discovery_is_offline_and_covers_the_parser() {
     let home = dir.path();
     let doc = check(home, &["schema"], 0);
     let entries = doc["data"]["operations"].as_array().unwrap();
-    assert_eq!(entries.len(), 67);
+    assert_eq!(entries.len(), 68);
+    let report = entries
+        .iter()
+        .find(|row| row["id"] == "agent.capabilities")
+        .unwrap();
+    assert_eq!(report["effect"], "inspect");
+    assert_eq!(report["authority"], "local");
+    assert_eq!(report["workspace_required"], false);
+    assert!(report.get("team_required").is_none());
     for id in [
         "run",
         "secret.list",
@@ -118,6 +126,15 @@ fn installer_transfer_budget_and_retry() {
         .args(["-IB", "tests/download_fixture.py"])
         .status()
         .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn claude_entries_stay_with_the_selected_checkout() {
+    let status = Command::new("python3")
+        .args(["-IB", "tests/claude_projects.py", env!("CARGO_BIN_EXE_th")])
+        .status()
+        .expect("run the offline Claude project fixture");
     assert!(status.success());
 }
 

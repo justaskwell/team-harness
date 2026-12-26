@@ -1,4 +1,5 @@
 //! One local directory, explicit team enrollments and immutable routes.
+mod capabilities;
 mod delivery;
 mod directory;
 mod gemini;
@@ -21,7 +22,29 @@ pub(crate) use store::compact_message;
 use store::{Binding, Record, Registry, Route, denied, lock, now, parse, records, stale, uuid};
 use th_mailbox::{Exchange, Profile, Reply};
 
+// These are exclusion hints only. A shell may inherit another host's thread
+// or tool metadata. Refuse before registry access, host probes or owner fallback.
+fn check_caller_host() -> Result<()> {
+    use std::env::var_os;
+    if var_os("CLAUDECODE").is_some_and(|v| v == "1")
+        || ["CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"]
+            .iter()
+            .any(|key| var_os(key).is_some_and(|v| !v.is_empty()))
+    {
+        return Err(Error::new(
+            4,
+            "AGENT_HOST_UNSUPPORTED",
+            "Claude conversation identity cannot be verified. Check th agent capabilities. Return to the original verified conversation for messages.",
+        ));
+    }
+    Ok(())
+}
+
 pub fn readiness(op: &str) -> Result<()> {
+    if op == "agent.capabilities" {
+        return Ok(());
+    }
+    check_caller_host()?;
     let reg = Registry::load()?;
     if op == "agent.find" && reg.peers.is_empty() {
         return Err(denied());
@@ -595,6 +618,10 @@ fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
 }
 
 pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
+    if op == "agent.capabilities" {
+        return Ok(capabilities::report());
+    }
+    check_caller_host()?;
     if matches!(
         op,
         "agent.register" | "agent.unregister" | "agent.find" | "agent.ask" | "agent.tell"

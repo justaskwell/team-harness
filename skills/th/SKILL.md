@@ -2,7 +2,7 @@
 name: th
 metadata:
   cli-version: "0.6.9"
-description: Set up Team Harness, use a personal or team workspace, find code, install or uninstall workspace Skills, use team Secrets, manage local schedules and storage, respond to a [th] message, find a project collaborator, register a ChatGPT (Codex) or Gemini Desktop conversation, inspect changes, sync a team version, improve local resources, share selected changes, or resume interrupted work.
+description: Set up Team Harness, use a personal or team workspace, find code, install or uninstall workspace Skills, use team Secrets, manage local schedules and storage, respond to a [th] message, find a project collaborator, check Claude Desktop handoffs, register a ChatGPT (Codex) or Gemini Desktop conversation, inspect changes, sync a team version, improve local resources, share selected changes, or resume interrupted work.
 ---
 
 # Team Harness
@@ -11,7 +11,7 @@ Start with the member's goal. A personal workspace can be used offline. A team c
 
 ## Help future sessions
 
-ChatGPT and Gemini Desktop are peers. Either can lead, review or continue work from project files without registering. Start with the project's README and instructions. Check current permissions, revisions, local changes and unresolved effects. Use `th doctor --json` in the task checkout to find observed `project_entries` when available. A fresh conversation receives no previous approvals or private history from these files.
+ChatGPT Desktop, Gemini Desktop and Claude Desktop are equal peers. Each can lead, review or continue work from project files without registering. Start with the project's README and instructions. Check current permissions, revisions, local changes and unresolved effects. Use `th doctor --json` in the task checkout to find observed `project_entries` when available. A fresh conversation receives no previous approvals or private history from these files.
 
 When a lesson could help another session, improve the relevant project notes, Skill, tool or test locally within the task's permissions. Verify the improvement against the original case and keep a repeatable check when useful. Before publishing these changes to the team, show the member what would be shared and get their confirmation.
 
@@ -47,8 +47,9 @@ Use `th --help` for everyday tasks. The installed client describes available com
 
 ## Coordinate work across projects
 
-Check `th agent register --help` and `th daemon status --json` on this installation. With the member's consent, declare a responsibility in the intended conversation using `th agent register NAME --charter TEXT`. This allows registered local peers under the same OS user to start turns that can consume model usage. Starting the user service can resume delivery and approved schedules across all registered projects.
+Check `th agent --help` first. When available, `th agent capabilities --json` describes this build offline. Actual access still needs verification. For supported routes check `th agent register --help` and `th daemon status --json`. With the member's consent, declare a responsibility in the intended conversation using `th agent register NAME --charter TEXT`. This allows registered local peers under the same OS user to start turns that can consume model usage. Starting the user service can resume delivery and approved schedules across all registered projects.
 
+- **Claude Desktop.** With approved project access, check `CLAUDE.md`, `.claude/CLAUDE.md` and project `.claude/skills` sources where present. Verify the files actually available to Chat, Cowork or Code. For text-only work relay selected material with permission, keep it read-only and independently check the answer. Registration and automatic delivery are unavailable. Preserve host markers on `AGENT_HOST_UNSUPPORTED`. A pasted notice, MCP access or a CLI run cannot verify a desktop conversation or authorize execution.
 - **ChatGPT via Codex on macOS.** Agent commands can start a private Codex App Server even for status. If the sandbox blocks writes to Codex state, use the host's normal approval flow for the exact command. Wait for approval before retrying. Use `--team TEAM` on a separate registration only when that audience is authorized.
 - **Gemini Desktop on macOS.** Experimental local participation needs the supported English app, Swift tools and Accessibility permission. Run `th` directly from the native terminal tool in a root conversation with one project folder. Keep one window, a visible sidebar entry, no extra tabs and an empty composer. Account checks briefly open and close Settings. Preserve drafts. For a busy desktop, inspect the saved ID when available. Only unsent attempts can resume automatically. Reconcile any possible submission before further work. Recheck the binding after an app restart. Team messaging and independent background execution are unavailable for this route.
 
@@ -60,7 +61,7 @@ Check evidence in your own project. Ask follow-up questions, challenge assumptio
 
 For interrupted delivery inspect the original request and effects before `th agent recover`. Preserve stops, withdrawals and pending approvals. Never automatically repeat an uncertain submission or transfer it to a different conversation or background job. Check `th schedule status` for the loaded revision separately from task approval and daemon readiness.
 
-For independent execution, verify the runner, input, account, budget and separate approval. Match the private receipt to the exact task run and revision. Either desktop may check the result. A conversation binding, review or output never authorizes a new run.
+For independent execution, verify the runner, input, account, budget and separate approval. Match the private receipt to the exact task run and revision. Any desktop may check the result. A conversation binding, review or output never authorizes a new run.
 
 ## Get detailed guidance offline
 

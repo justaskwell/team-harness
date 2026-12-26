@@ -2,7 +2,7 @@
 
 Keep the instructions and skills your coding agent uses in a personal Git workspace. When a fix proves useful, review exactly what to share. A teammate can inspect that version, adopt it and run the same check while keeping their own work.
 
-ChatGPT and Gemini Desktop can each lead or [continue work in the same project](docs/getting-started.md#continue-in-another-desktop). Open the workspace README and `AGENTS.md` in either desktop. Use `th doctor` to locate existing project guidance and Skill sources without importing a conversation.
+ChatGPT Desktop, Gemini Desktop and Claude Desktop can each lead or [continue work in the same project](docs/getting-started.md#continue-in-another-desktop). Start with the workspace README and `AGENTS.md` wherever the checkout is available. Use `th doctor` to locate existing project guidance and Skill sources without importing a conversation.
 
 ## Start with the th Skill
 
@@ -27,7 +27,7 @@ For a terminal-first setup, see [install the native client](docs/getting-started
 - **Share a change.** Run `th publish` to choose files. To [share a new file or directory](docs/getting-started.md#share-a-tested-change), name it explicitly, for example `th publish Makefile tools/checks`. Review and confirm the selection. Teammates can pick it up with `th sync`.
 - **Team Secrets.** From a registered team workspace, run `th secret set ISSUES_TOKEN` and preview `th run --dry-run -- python3 tools/count.py`. A trusted program launched with [Team Secrets](docs/secrets.md) keeps its system environment and fills unset names from the selected team.
 - **Local checks.** [Schedule a personal command or a Skill task](docs/schedules.md) on macOS or Linux. Review the code and choose a time for each checkout. Sync leaves execution disabled until you approve it. The [user service](docs/schedules.md#manage-the-user-service) runs approved tasks across your workspaces.
-- **Agent collaboration.** [Connect ChatGPT and Gemini Desktop conversations](docs/agents.md) as local peers on macOS. Either can ask, review or reply. Check `th agent register --help` first. The Gemini adapter is experimental and local only. Team delivery uses ChatGPT's Codex interface with a separate grant for each team.
+- **Agent collaboration.** Run `th agent capabilities` to [compare desktop and background support](docs/agents.md). On macOS, registered ChatGPT and Gemini Desktop conversations can exchange messages locally. Team delivery requires a separate Codex registration. With Claude Desktop, [relay approved material](docs/peer-review.md) for a read-only review. Automatic delivery to Claude is unavailable.
 - **Optional workflows.** [Review code with a peer](docs/peer-review.md) or [hand off a synthetic check](docs/independent-check.md). Both packages are available separately in this repository.
 - **Automation.** An authorized job can run `th publish repositories.yaml --apply --json`. Use `--review` when you want to decide later. Check `th publish --help` for the options supported by your installed version.
 

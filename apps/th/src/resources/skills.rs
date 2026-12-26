@@ -1,5 +1,5 @@
 use super::{filter, links, remote};
-use crate::{Error, Result, Workspace, git, page, workspace};
+use crate::{Error, Result, Workspace, git, guidance, page, workspace};
 use clap::ArgMatches;
 use serde_json::{Value, json};
 use std::{
@@ -97,6 +97,8 @@ fn sources(
     let mut project_entries = Vec::new();
     let mut warnings = Vec::new();
     let codex = env::var_os("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from);
+    let profiles = [home.join(".claude"), guidance::claude_config(&home)]
+        .map(|dir| dir.canonicalize().unwrap_or(dir));
     instruction(&codex, &mut docs);
     let start = if cwd.starts_with(base) { &cwd } else { base };
     // A task worktree may sit inside the main checkout. Include its own
@@ -118,18 +120,63 @@ fn sources(
         } else {
             "workspace"
         };
-        if survey && (w.is_some() || project.is_some() || dir == start) {
-            let scope = if w.is_none() { "project" } else { origin };
-            project_entries.extend(crate::guidance::project_entries(dir, scope));
-        }
         dirs.push((dir.join(".agents/skills"), origin));
+        if w.is_some() || project.is_some() || dir == start {
+            let scope = if w.is_none() { "project" } else { origin };
+            if survey {
+                project_entries.extend(guidance::project_entries(dir, scope));
+            }
+            // Only project declarations participate. A user's Claude profile
+            // remains metadata-only, even when explicitly kept in a checkout.
+            let claude = dir.join(".claude");
+            if !profiles.contains(&claude) && claude.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                dirs.push((dir.join(guidance::CLAUDE_SKILLS), scope));
+            }
+        }
         if dir == base && w.is_some() || w.is_none() && Some(dir) == project {
             break;
         }
     }
+    let mut skills = scan_sources(&dirs, &profiles, w, &diagnose, &mut warnings);
+    installation_status(&mut skills, &home, w, &mut warnings);
+    warnings.sort_by_key(Value::to_string);
+    Ok(Inventory {
+        rows: skills,
+        instructions: docs,
+        project_entries,
+        warnings,
+    })
+}
+
+fn scan_sources(
+    dirs: &[(PathBuf, &str)],
+    profiles: &[PathBuf],
+    w: Option<&Workspace>,
+    diagnose: &impl Fn(&str) -> bool,
+    warnings: &mut Vec<Value>,
+) -> Vec<Value> {
     let mut by_source = BTreeMap::new();
+    // A Claude alias may name another in-scope package, never add a new
+    // discovery root. Keep existing user-managed .agents links independent.
+    let in_scope = |target: &Path| {
+        dirs.iter()
+            .any(|(d, origin)| *origin != "user" && d == target)
+    };
+    let private = |target: &Path| profiles.iter().any(|profile| target.starts_with(profile));
     for (dir, origin) in dirs {
-        let entries = match fs::read_dir(&dir) {
+        let claude = dir.ends_with(guidance::CLAUDE_SKILLS);
+        // A project can redirect either .agents or skills. Reject private
+        // directory aliases before even enumerating the user's package names.
+        if *origin != "user"
+            && (dir.is_symlink() || dir.parent().is_some_and(Path::is_symlink))
+            && !dir
+                .canonicalize()
+                .is_ok_and(|p| !private(&p) && (!claude || in_scope(&p)))
+        {
+            warnings.push(json!({"path":dir,"code":"UNREADABLE_DIRECTORY"}));
+            continue;
+        }
+        let entries = match fs::read_dir(dir) {
             Ok(it) => it,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && !dir.is_symlink() => continue,
             Err(_) => {
@@ -143,7 +190,7 @@ fn sources(
                 warnings.push(json!({"path":dir,"code":"NON_UTF8_SKILL"}));
                 continue;
             }
-            if !(path.is_dir() || path.is_symlink()) {
+            if !(path.is_symlink() || path.is_dir()) {
                 continue;
             }
             let Ok(real) = path.canonicalize() else {
@@ -156,10 +203,16 @@ fn sources(
                 warnings.push(json!({"path":path,"code":"NON_UTF8_SKILL"}));
                 continue;
             }
+            if (*origin != "user" && path != real && private(&real))
+                || (claude && !real.parent().is_some_and(in_scope))
+            {
+                warnings.push(json!({"path":path,"code":"INVALID_SKILL"}));
+                continue;
+            }
             let row = match by_source.entry(real) {
                 std::collections::btree_map::Entry::Occupied(found) => found.into_mut(),
                 std::collections::btree_map::Entry::Vacant(slot) => {
-                    let Some(row) = inspect_source(slot.key(), w, &diagnose) else {
+                    let Some(row) = inspect_source(slot.key(), w, diagnose) else {
                         warnings.push(json!({"path":path,"code":"INVALID_SKILL"}));
                         continue;
                     };
@@ -179,15 +232,9 @@ fn sources(
             .sort_by_key(Value::to_string);
     }
     skills.sort_by_key(|r| r["name"].to_string());
-    installation_status(&mut skills, &home, w, &mut warnings);
-    warnings.sort_by_key(Value::to_string);
-    Ok(Inventory {
-        rows: skills,
-        instructions: docs,
-        project_entries,
-        warnings,
-    })
+    skills
 }
+
 fn installation_status(
     skills: &mut [Value],
     home: &Path,

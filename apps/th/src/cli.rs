@@ -540,6 +540,26 @@ pub fn allows_workspace(id: &str) -> bool {
         )
 }
 
+fn resident_scope(id: &str, v: &mut Value) {
+    if id.starts_with("agent.") || id.starts_with("daemon.") {
+        v["workspace_required"] = json!(false);
+        v["scope"] = json!("os_user");
+        if id.starts_with("agent.") {
+            v["team_scope"] = json!(
+                "ChatGPT via Codex supports explicit --team on registration, discovery or send. Gemini Desktop is local only. Claude Desktop has no automatic route. Existing exchanges retain their original route."
+            );
+            if id != "agent.capabilities" {
+                v["max_text_bytes"] = json!(th_mailbox::MAX_TEXT);
+            }
+            if id == "agent.recover" {
+                v["terminal_only"] = json!(["retry-stopped"]);
+            } else if id == "agent.reply" {
+                v["terminal_only"] = json!(["committed-attempt"]);
+            }
+        }
+    }
+}
+
 fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
     if reviewed {
         let mut required = vec!["review"];
@@ -598,21 +618,7 @@ fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
             _ => {}
         }
     }
-    if id.starts_with("agent.") || id.starts_with("daemon.") {
-        v["workspace_required"] = json!(false);
-        v["scope"] = json!("os_user");
-        if id.starts_with("agent.") {
-            v["team_scope"] = json!(
-                "ChatGPT via Codex supports explicit --team on registration, discovery or send. Gemini Desktop is local only. Other operations retain the original route."
-            );
-            v["max_text_bytes"] = json!(th_mailbox::MAX_TEXT);
-            if id == "agent.recover" {
-                v["terminal_only"] = json!(["retry-stopped"]);
-            } else if id == "agent.reply" {
-                v["terminal_only"] = json!(["committed-attempt"]);
-            }
-        }
-    }
+    resident_scope(id, v);
     if id.starts_with("schedule.") {
         v["workspace_required"] = json!(true);
         if effect(id) == "inspect" || matches!(id, "schedule.run" | "schedule.enable") {
@@ -671,6 +677,8 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 "Check the registered team and th sync. If a program already started, verify its effects before retrying.",
             id if id.starts_with("daemon.") =>
                 "Check th daemon status before changing startup policy.",
+            "agent.capabilities" =>
+                "Use th agent register --help for host prerequisites before registering.",
             id if id.starts_with("agent.") =>
                 "Inspect the original exchange with th agent status ID. Reconcile uncertain effects before any retry.",
             id if id.starts_with("schedule.") =>
@@ -721,6 +729,8 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 "workspace, project_entries, instructions, official_skill, skill_summary, skills, warnings and local tool status. Observed entries do not prove host loading. Each skills[].guide locates SKILL.md. Each skills[].readiness includes static references, tools and an unexecuted check. With --skill, inspect matching sources, schedules and declared team Secrets.",
             "publish" =>
                 "selected changes and skill_impact for the proposed tree, a saved review, an unchanged result or a publication receipt. Check th status after interruption.",
+            "agent.capabilities" =>
+                "Build support by desktop mode and independent-check provider. Runtime identity and permission remain unchecked.",
             "status" => "versions, changes, preview, receipt or operation blockers",
             "init" =>
                 "path, local_id, mode and created, or a stale registration with forget_args and retry_args",

@@ -1,8 +1,10 @@
-# Connect ChatGPT and Gemini Desktop conversations
+# Work with desktop peers
 
-ChatGPT and Gemini Desktop are peers. Either can lead a local task, ask for a review, challenge an assumption, decline a request and deliver a result. The person chooses the goal and permissions. Each agent works in its own project and account.
+ChatGPT Desktop, Gemini Desktop and Claude Desktop are equal peers. Any of them can lead a local task, ask for a review, challenge an assumption, decline a request and deliver a result. The person chooses the goal and permissions. Each agent works in its own project and account.
 
-Check `th agent register --help` and `th daemon status` on the installed client. Conversation delivery requires macOS. The Linux user service supports [schedules](schedules.md). To [continue from project files](getting-started.md#continue-in-another-desktop), either desktop can work independently without registering.
+Start with `th agent --help`. If listed, run `th agent capabilities` or `th agent capabilities --json`. This offline comparison describes the build. It reports `runtime=not_checked` because it does not open a conversation, inspect an account or start a runner. To [continue from project files](getting-started.md#continue-in-another-desktop), any desktop with approved access can work independently without registering.
+
+Automatic conversation delivery requires macOS. Check `th agent register --help` and `th daemon status` before using a supported route. The Linux user service supports [schedules](schedules.md).
 
 ## Check the desktop
 
@@ -10,6 +12,13 @@ Check `th agent register --help` and `th daemon status` on the installed client.
 | --- | --- | --- |
 | ChatGPT via Codex | Uses the experimental Codex queue. This build recognizes `0.179.0-alpha.5.1`, `0.180.0-alpha.5` and `0.180.0-alpha.5.1`. | Separate registration per team and device |
 | Gemini Desktop | Experimental support for the English macOS interface in `1.150.3.1601`. Requires a running app, Swift tools and macOS Accessibility permission. | Unavailable |
+| Claude Desktop · Chat | Relay selected text for a read-only review. Automatic delivery is unavailable. | Unavailable |
+| Claude Desktop · Cowork | Verify which files are visible in the selected workspace. Automatic delivery is unavailable. | Unavailable |
+| Claude Desktop · Code | Check the actual checkout and Skill sources with `th doctor` when a local terminal is available. Automatic delivery is unavailable. | Unavailable |
+
+**Claude Desktop.** Use a [bounded manual review](peer-review.md#relay-one-read-only-review) with explicit permission to share the selected material. The lead checks the answer independently. A pasted notification, a working MCP tool or a CLI session cannot establish a desktop account, project or original turn. A recognized Claude Code environment hint blocks conversation commands with `AGENT_HOST_UNSUPPORTED`, including when the shell inherited a Codex thread. Missing hints prove nothing. Return to the original supported host for a registered exchange. Preserve the caller's environment.
+
+**Independent jobs.** The [optional independent check](independent-check.md) has separate approval, runner identity, working directory and usage limits. It supports a bounded Codex job. Its Antigravity and Claude Code execution routes are blocked. An interrupted conversation gives no permission to start a background task.
 
 **Gemini Desktop.** Use the root conversation of a project with one local folder. Keep one window open with the conversation visible in the sidebar, no extra tabs and no unsent draft. Run `th` directly with that conversation's native terminal tool. A subagent, a separate CLI or a third-party wrapper cannot supply the required proof. The verifier checks the app, tool call, conversation, project and account. Account verification briefly opens and closes Settings, including during inspection. The binding depends on the running app instance and a local digest of the native tool session. Recheck it after an application restart or a session change.
 
@@ -17,7 +26,7 @@ If `AGENT_ACCESS_REQUIRED` reports `trajectory_binding`, the registered conversa
 
 The desktop adapter can briefly switch conversations while Gemini is in the background. It checks the foreground app before pressing a control. It attempts to restore the previous view only when the same window and an empty target composer remain available. A draft, ambiguous view, locked screen or unverified identity can block delivery. Keep your draft and inspect the original request when the desktop is available again. A request to a specific conversation stays there. A timeout, stop or unavailable desktop never delegates the work to an independent background job.
 
-**ChatGPT.** Even read-only agent checks start a private Codex App Server. It needs writable local Codex state. If the tool sandbox prevents this, request approval for the exact `th agent` command through the host. `AGENT_HOST_PERMISSION_REQUIRED` indicates a blocked verification. Repeating it with unchanged permissions cannot resolve the problem. For `AGENT_HOST_STATE_UNAVAILABLE`, check that the original profile can open its database. Keep the same profile and leave sandbox policy intact. After a real disconnect, inspect the request and any effects before retrying.
+**ChatGPT.** Even read-only conversation checks can start a private Codex App Server. It needs writable local Codex state. If the tool sandbox prevents this, request approval for the exact `th agent` command through the host. `AGENT_HOST_PERMISSION_REQUIRED` indicates a blocked verification. Repeating it with unchanged permissions cannot resolve the problem. For `AGENT_HOST_STATE_UNAVAILABLE`, check that the original profile can open its database. Keep the same profile and leave sandbox policy intact. After a real disconnect, inspect the request and any effects before retrying.
 
 Codex can finish discovering the workspace after the first account check. On that notification, th verifies the user, workspace and backend again before trusting the result. `AGENT_HOST_ROUTING_UNAVAILABLE` means the workspace details were incomplete. Restore connectivity and inspect status from the original conversation. For `AGENT_HOST_MISMATCH`, check the selected account and project. A failed check gives no permission to act or to resend a message.
 
@@ -113,4 +122,4 @@ A known denial suspends the affected route across daemon restarts. The local sta
 
 ## Work beyond one message
 
-Use the optional [peer review](peer-review.md) method to compare implementations across project copies. Either desktop can request and inspect a [separately authorized background check](independent-check.md). Registration grants neither a runner login nor a job approval.
+Use the optional [peer review](peer-review.md) method to compare implementations across project copies. Any desktop can request and inspect a [separately authorized background check](independent-check.md). Registration grants neither a runner login nor a job approval.

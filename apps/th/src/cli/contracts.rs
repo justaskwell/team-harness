@@ -142,6 +142,9 @@ fn resident_variants(id: &str) -> Vec<Value> {
         id if id.starts_with("daemon.") => one(
             "scope:string backend:string installed_version:string running_version:string? service_state:string autostart_enabled:boolean? pid:integer? daemon_ready:boolean scheduler_ready:boolean listener_ready:boolean active_workers:integer workers_before?:integer? unfinished_workers?:integer? tasks:array routes:array gap:object? blockers:array next_action:string?",
         ),
+        "agent.capabilities" => {
+            one("platform:string runtime:string desktops:array runners:array handoff:string")
+        }
         "agent.find" | "agent.inbox" => one(PAGE),
         "agent.register" | "agent.unregister" => one(
             "peer:object registered:boolean scope:string team:string? listener_ready:boolean wake_up:string pending_removals:integer in_flight:integer",

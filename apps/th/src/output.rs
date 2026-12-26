@@ -575,11 +575,41 @@ fn finished_task(data: &Value) -> String {
     out
 }
 
+fn capabilities(data: &Value) -> String {
+    let mut out = format!(
+        "Conversation delivery on {} (runtime access not checked)\n",
+        cell(&data["platform"])
+    );
+    for row in data["desktops"].as_array().into_iter().flatten() {
+        let _ = writeln!(
+            out,
+            "  {} / {}    local {}    team {}\n    {}",
+            cell(&row["desktop"]),
+            cell(&row["mode"]),
+            cell(&row["local"]),
+            cell(&row["team"]),
+            cell(&row["guidance"])
+        );
+    }
+    out.push_str("\nOptional independent-check runners\n");
+    for row in data["runners"].as_array().into_iter().flatten() {
+        let _ = writeln!(
+            out,
+            "  {}    {}",
+            cell(&row["provider"]),
+            cell(&row["independent_check"]).replace('_', " ")
+        );
+    }
+    let _ = writeln!(out, "\n{}", cell(&data["handoff"]));
+    out
+}
+
 pub fn list(op: &str, data: Value) -> String {
     if let Some(out) = secret_output(op, &data) {
         return out;
     }
     match op {
+        "agent.capabilities" => return capabilities(&data),
         "login" if data["verified"] == true => return login(&data),
         "status" if data["requests"].is_array() => return team_status(&data),
         "sync" if data["changed"].is_boolean() && data["adopted"].is_string() => {

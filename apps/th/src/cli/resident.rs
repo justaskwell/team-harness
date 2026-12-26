@@ -32,14 +32,16 @@ pub(super) fn agent() -> Command {
                 "Stable UUID for an idempotent submission",
             ))
     };
-    command("agent","Connect ChatGPT and Gemini Desktop conversations as local peers on macOS")
+    command("agent","Check desktop capabilities and connect supported conversations")
         // Preserve INVALID_TARGET for the inherited option without advertising
         // a way to change the identity of a running conversation.
         .arg(opt("workspace", "Unsupported for conversation commands").global(true).hide(true))
-        .before_help("Find a peer: th agent find identity\nAsk a question: th agent ask PEER_ID \"What changed?\"\nCheck progress: th agent status REQUEST_ID")
-        .after_help("Either desktop can lead. Registering permits automatic turns and may consume model usage. Peers retain their own permissions. A stopped daemon keeps durable work pending.\nChatGPT via Codex supports separate team registration. Gemini Desktop support is experimental and local only. See th agent register --help before use.")
+        .before_help("Check support: th agent capabilities\nFind a peer: th agent find identity\nAsk a question: th agent ask PEER_ID \"What changed?\"\nCheck progress: th agent status REQUEST_ID")
+        .after_help("ChatGPT Desktop, Gemini Desktop and Claude Desktop can each lead a review. Registering permits automatic turns and may consume model usage. Peers retain their own permissions. A stopped daemon keeps durable work pending.\nChatGPT via Codex supports separate team registration. Gemini Desktop support is experimental and local only. Claude Desktop uses explicit material handoff without automatic delivery. See th agent register --help before use.")
         .subcommand_required(true)
         .subcommands([
+            command("capabilities","Compare desktop conversation support and independent runners offline")
+                .after_help("Shows client support on this platform. Does not check a login, start an app, contact a service or grant access."),
             scope(command("register","Allow local wake-up of a ChatGPT or Gemini Desktop conversation. Automatic turns can consume model usage"))
                 .after_help("Run in the intended conversation. Use --team separately for ChatGPT via Codex.\nGemini Desktop is local only. Use the native terminal tool of a single-folder root conversation in one English macOS window with its sidebar entry visible and no extra tabs or drafts. Swift and Accessibility authorization are required. Account checks briefly open and close Settings. Recheck the binding after an app restart.")
                 .arg(name()).arg(opt("charter","Responsibility, required on local enrollment and replacement").conflicts_with("team"))

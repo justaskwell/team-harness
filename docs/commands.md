@@ -170,6 +170,10 @@ Start now and automatically in future user sessions.
 
 Stop now and turn off automatic startup, keeping all approvals.
 
+### th agent capabilities
+
+Compare desktop conversation support and independent runners offline.
+
 ### th agent register
 
 Allow local wake-up of a ChatGPT or Gemini Desktop conversation. Automatic turns can consume model usage.
