@@ -265,7 +265,7 @@ Check and activate a managed client release.
 Inspect agent entry points, Git and local setup.
 
 - `--repo` — Check access to a registered GitHub project
-- `--skill` — Inspect local Skill sources, task declarations and scheduler readiness without running tasks
+- `--skill` — Inspect Skill sources, references, tools, check entry and schedules without running Skill code
 
 ### th init
 
@@ -372,7 +372,7 @@ Leave the team and keep local files.
 
 ### th publish
 
-Share selected changes with your team.
+Share selected changes with your team and preview Skill impact.
 
 - `--apply` — Proceed without prompting or a separate review
 - `--dry-run` — Inspect without writing or saving a review

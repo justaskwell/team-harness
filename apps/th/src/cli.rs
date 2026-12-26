@@ -246,8 +246,8 @@ fn schedule() -> Command {
 fn publish() -> Command {
     let confirmation =
         confirm().conflicts_with_all(["paths", "all", "staged", "worktree", "message"]);
-    command("publish", "Share selected changes with your team")
-        .before_help("Choose files: th publish\nShare a new file or directory: th publish Makefile tools/checks\nCheck the changes and confirm once.")
+    command("publish", "Share selected changes with your team and preview Skill impact")
+        .before_help("Choose files: th publish\nShare a new file or directory: th publish Makefile tools/checks\nCheck the proposed Skill files, dependencies and schedule impact before confirming.")
         .arg(apply())
         .arg(dry().conflicts_with_all(["review","confirm","apply"]))
         .arg(paths())
@@ -365,7 +365,7 @@ pub fn cli() -> Command {
         .arg(paths());
     let check = command("doctor", "Inspect agent entry points, Git and local setup")
         .arg(opt("repo", "Check access to a registered GitHub project"))
-        .arg(opt("skill", "Inspect local Skill sources, task declarations and scheduler readiness without running tasks")
+        .arg(opt("skill", "Inspect Skill sources, references, tools, check entry and schedules without running Skill code")
             .conflicts_with("repo"));
     let main = Command::new("th")
         .version(VERSION)
@@ -710,9 +710,9 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             "skill.list" | "skill.search" =>
                 "items with source, entries, target, installed, installation, workspace_source, workspace_link and conflict, plus warnings, total_items and next_cursor",
             "doctor" =>
-                "workspace, instructions, official_skill, skill_summary, skills, warnings and local tool status. With --skill, name, workspace, matching skills, warnings and schedule details.",
+                "workspace, instructions, official_skill, skill_summary, skills, warnings and local tool status. Each skills[].readiness includes static references, tools and an unexecuted check. With --skill, inspect matching sources, schedules and declared team Secrets.",
             "publish" =>
-                "selected changes, a saved review, an unchanged result or a publication receipt. Check th status after interruption.",
+                "selected changes and skill_impact for the proposed tree, a saved review, an unchanged result or a publication receipt. Check th status after interruption.",
             "status" => "versions, changes, preview, receipt or operation blockers",
             "init" =>
                 "path, local_id, mode and created, or a stale registration with forget_args and retry_args",

@@ -152,7 +152,7 @@ th schedule logs catalog-review/check --run "$RUN_ID" --json
 th schedule logs --failed --json
 ```
 
-`doctor --skill` lists matching local sources, installation conflicts and warnings. Only the selected workspace's package supplies tasks. Check `schedule.declaration` for `valid`, `invalid`, `none` (no tasks) or `no_workspace`. A valid declaration includes user scheduler availability, task blockers, approval and the last run if present. Inspection leaves the tasks unchanged and reads no private Skill reports.
+`doctor --skill` lists matching local sources, installation conflicts and warnings. The [static source assessment](getting-started.md#check-a-skill-before-use) is separate from actual execution and task approval. Only the selected workspace's package supplies tasks. Check `schedule.declaration` for `valid`, `invalid`, `none` (no tasks) or `no_workspace`. A valid declaration includes user scheduler availability, task blockers, approval and the last run if present. Inspection leaves the tasks unchanged and reads no private Skill reports.
 
 `schedule logs` returns the newest records first. Use `--failed` to include only `failed` and `timeout` outcomes. Without a task name this searches all retained task histories in the selected workspace, including retired tasks. The filter excludes findings, skipped starts, blocks and unknown outcomes. Inspect these separately with `schedule status` and the task's full history. Combine `--failed` with a task or `--run` to narrow the search. Pass `next_cursor` to `--cursor` with the same query for the next page.
 

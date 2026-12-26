@@ -79,11 +79,7 @@ pub fn inspect(active: &str) -> Result<Value> {
         "absent"
     };
     let file = path.join("SKILL.md");
-    let version = file
-        .metadata()
-        .ok()
-        .filter(|m| m.is_file() && m.len() <= 1024 * 1024)
-        .and_then(|_| fs::read_to_string(file).ok())
+    let version = crate::resources::read_skill(&file)
         .and_then(|s| th_resources::frontmatter(&s))
         .filter(|v| v["name"].as_str() == Some("th"))
         .and_then(|v| v["metadata"]["cli-version"].as_str().map(str::to_owned))

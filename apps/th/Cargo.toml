@@ -14,6 +14,8 @@ clap = { workspace = true, features = ["string"] }
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10"
+pulldown-cmark = { version = "0.13", default-features = false }
+percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 sha1 = "0.10"
 sha2 = "0.10"

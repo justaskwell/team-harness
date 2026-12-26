@@ -100,3 +100,9 @@ fn cli_to_service_team_agents() {
 fn cli_to_service_agent_knowledge() {
     run_clients("team_knowledge.py", 1);
 }
+
+#[test]
+#[ignore = "requires the debug th binary and loopback access"]
+fn cli_to_service_skill_impact() {
+    run_clients("team_skill_impact.py", 2);
+}

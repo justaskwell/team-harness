@@ -9,10 +9,11 @@ use std::{
 };
 
 pub mod links;
+pub(crate) mod readiness;
 mod skills;
 
 use skills::{compare_sources, meta};
-pub use skills::{inspect, valid_metadata};
+pub(crate) use skills::{inspect, read_skill, valid_metadata};
 
 fn filter(items: &mut Vec<Value>, m: &ArgMatches) {
     let query = m

@@ -149,8 +149,17 @@ fn read_recipe(dir: &File, skill: &str) -> Result<Vec<Task>> {
     {
         return Err(invalid("SKILL.md"));
     }
+    parse_recipe(skill, &recipe)
+}
+
+// Publication compares recipe blobs from two Git trees. Use the same field,
+// version and command validation without consulting a recipient's machine.
+pub(crate) fn parse_recipe(skill: &str, recipe: &str) -> Result<Vec<Task>> {
+    if recipe.len() > 1024 * 1024 {
+        return Err(invalid(RECIPE));
+    }
     // Decode scalars according to their YAML types before requiring strings.
-    let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(&recipe).map_err(|e| {
+    let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(recipe).map_err(|e| {
         let mut err = invalid(RECIPE);
         if let Some(loc) = e.location() {
             err.data["line"] = loc.line().into();

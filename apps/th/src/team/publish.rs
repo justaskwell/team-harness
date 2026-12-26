@@ -49,6 +49,9 @@ pub(super) struct Preview {
     patch: String,
     remaining: Vec<String>,
     warnings: Vec<String>,
+    // Keep existing saved review IDs stable. This local explanation never goes on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skill_impact: Option<Vec<Value>>,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Submission {
@@ -141,6 +144,9 @@ impl Preview {
         // Display the current alias without making a rename invalidate a frozen approval.
         let personal = self.head != self.base;
         let mut warnings = self.warnings.clone();
+        if self.skill_impact.is_none() {
+            warnings.push("No Skill impact assessment was saved with this review. Check a fresh preview for dependencies and schedule changes.".into());
+        }
         if bytes > MAX_PUBLICATION_BYTES {
             warnings.push(TOO_LARGE.into());
         }
@@ -157,7 +163,8 @@ impl Preview {
             "files": self.changes.len(), "raw_bytes": raw, "encoded_bytes": bytes,
             "exceeds_size_limit": bytes > MAX_PUBLICATION_BYTES,
             "capacity_verified": false, "selection": selected, "remaining_files": self.remaining.len(),
-            "remaining": self.remaining, "patch": self.patch, "warnings": warnings
+            "remaining": self.remaining, "patch": self.patch, "warnings": warnings,
+            "skill_impact": self.skill_impact.as_deref().unwrap_or_default()
         })
     }
     fn review(&self, team: &Team<'_>, id: &str) -> Result<Value> {
@@ -176,6 +183,23 @@ impl Preview {
         Ok(details)
     }
 }
+fn review_warnings(changes: &[Item], remaining: &[String]) -> BTreeSet<String> {
+    let mut warnings = BTreeSet::new();
+    for item in changes {
+        let p = &item.path;
+        if p == "AGENTS.md" || p.ends_with("/SKILL.md") {
+            warnings.insert(format!("Review instructions and references in {p}"));
+        }
+        if item.selected.as_ref().is_some_and(|e| e.mode == "100755") {
+            warnings.insert(format!("Review executable {p}"));
+        }
+    }
+    if !remaining.is_empty() {
+        warnings.insert("Unselected changes stay local. Only existing team versions remain available to recipients.".to_owned());
+    }
+    warnings
+}
+
 fn too_large(id: Option<&str>, bytes: usize) -> Error {
     let mut data = json!({"encoded_bytes":bytes,"exceeds_size_limit":true});
     if let Some(id) = id {
@@ -379,7 +403,6 @@ impl Team<'_> {
         let mut candidate = v.team.clone();
         let mut changes = vec![];
         let mut remaining = Vec::new();
-        let mut warnings = BTreeSet::new();
         for p in eligible {
             if filters.is_empty() || filters.iter().any(|f| view::within(p, f)) {
                 let staged = select_source(self, &v, p, m, interactive)?;
@@ -388,12 +411,6 @@ impl Team<'_> {
                         || item.index != item.selected && item.index != item.committed
                     {
                         remaining.push(p.clone());
-                    }
-                    if p == "AGENTS.md" || p.ends_with("/SKILL.md") {
-                        warnings.insert(format!("Review instructions and references in {p}"));
-                    }
-                    if item.selected.as_ref().is_some_and(|e| e.mode == "100755") {
-                        warnings.insert(format!("Review executable {p}"));
                     }
                     git::set(&mut candidate, p, item.selected.as_ref());
                     changes.push(item);
@@ -405,11 +422,9 @@ impl Team<'_> {
         if changes.is_empty() {
             return Ok(None);
         }
-        if !remaining.is_empty() {
-            warnings
-                .insert("Unselected companion files will retain their team versions".to_owned());
-        }
-        self.valid_tree(&candidate)?;
+        let mut warnings = review_warnings(&changes, &remaining);
+        let skill_impact =
+            super::impact::validate(self, &v, &candidate, &changes, &remaining, &mut warnings)?;
         let author = match crate::runtime::git_author(self.root) {
             Ok(author) => Some(author),
             Err(e) if m.get_flag("dry-run") && e.code == "GIT_AUTHOR_REQUIRED" => {
@@ -433,6 +448,7 @@ impl Team<'_> {
             patch,
             remaining,
             warnings: warnings.into_iter().collect(),
+            skill_impact: Some(skill_impact),
         }))
     }
     pub(super) fn preview_blockers(&self) -> Result<Vec<Error>> {
@@ -852,6 +868,14 @@ fn apply_receipt(r: &mut Submission, code: u16, data: &Value) -> Result<()> {
 
 impl git::Repository<'_> {
     pub(super) fn valid_tree(&self, tree: &Tree) -> Result<()> {
+        self.validate_and_visit(tree, |_, _| {})
+    }
+
+    pub(super) fn validate_and_visit(
+        &self,
+        tree: &Tree,
+        mut skill: impl FnMut(&str, &str),
+    ) -> Result<()> {
         th_resources::layout(tree.iter().map(|(p, e)| (p.as_str(), e.mode.as_str()))).map_err(
             |error| {
                 let (reason, path) = match error {
@@ -865,11 +889,19 @@ impl git::Repository<'_> {
             },
         )?;
         for (path, e) in tree {
-            if let Some(metadata) = th_resources::metadata(path)
-                && !metadata.valid(&self.contents(e)?)
-            {
-                return Err(invalid("Check repository catalog or Skill metadata")
-                    .data(json!({"path":path})));
+            if let Some(metadata) = th_resources::metadata(path) {
+                let bytes = self.contents(e)?;
+                if !metadata.valid(&bytes) {
+                    return Err(invalid("Check repository catalog or Skill metadata")
+                        .data(json!({"path":path})));
+                }
+                if let th_resources::Metadata::Skill(name) = metadata {
+                    // The metadata validator has already established UTF-8.
+                    skill(
+                        name,
+                        std::str::from_utf8(&bytes).expect("valid Skill metadata"),
+                    );
+                }
             }
         }
         Ok(())

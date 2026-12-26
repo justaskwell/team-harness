@@ -122,6 +122,15 @@ fn installer_transfer_budget_and_retry() {
 }
 
 #[test]
+fn skill_readiness_is_static_and_source_specific() {
+    let status = Command::new("python3")
+        .args(["-IB", "tests/skill_readiness.py", env!("CARGO_BIN_EXE_th")])
+        .status()
+        .expect("run the isolated Skill readiness fixture");
+    assert!(status.success());
+}
+
+#[test]
 fn local_workflows_and_distribution() {
     let status = Command::new("python3")
         .args(["-B", "tests/local_fixture.py", env!("CARGO_BIN_EXE_th")])
