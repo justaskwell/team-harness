@@ -105,6 +105,31 @@ th skill uninstall check-release-notes --json
 
 Uninstall requires names or `--all`. It removes only direct user links to this workspace, including links whose packages were deleted. The source files, commits and team membership stay in place. Run it before moving or retiring the workspace. Forgetting a registration leaves links untouched.
 
+## Check a Skill before use
+
+From a workspace root, run `th doctor --skill check-release-notes` or add `--json`. Use `th doctor` to survey the installation. Check the source and any conflicting copies first. A user link to the same directory adds an entry to that source. Different directories with the same name require a choice.
+
+`skills[].readiness` describes static evidence for **that source**. A missing file, missing declared command or conflicting source gives `blocked`. Otherwise the status is `unverified`. No result proves that a business action will succeed. Check the separate [schedule](schedules.md#read-a-check-result) and [team Secrets](secrets.md) reports for the selected workspace. A successful diagnostic command means the inspection completed.
+
+- `references` lists file links and images in `SKILL.md`, literal inline paths under `scripts/`, `assets/` and `references/`, and explicitly named files. The paths use the logical workspace layout. A `package` path starts at `.agents/skills/<name>/`. A `workspace` path is outside that package and its schedule approval. A source outside this checkout cannot borrow its workspace files.
+- `tools` checks declared command names against absolute directories in the caller's PATH. An executable file can be present even if its version or login is unsuitable. Scheduled tasks use their own restricted PATH.
+- `check` looks for `scripts/check.py` and then `check.py`. An available entry has `executed: false`. Review its code, helper imports, network access and side effects before separately authorizing a run. A Skill can work without a check.
+- The inspector leaves links inside a package, nested checkouts and unsafe targets unverified. An external or private target has no displayed path. Remote URLs, section anchors, directory links ending in a slash and code blocks are skipped. Review `issues` for malformed declarations or a partial scan. Each list is bounded to 128 entries.
+
+A maintainer can add two optional, whitespace-separated strings to the usual `SKILL.md` front matter. Use a Markdown link for a file with spaces. Point to files relative to the Skill directory. Commands are bare names, without flags or shell expressions.
+
+```yaml
+---
+name: release-audit
+description: Check a release candidate
+metadata:
+  th-tools: "python3 git"
+  th-files: "scripts/export.py ../../../tools/report.py"
+---
+```
+
+Here `scripts/export.py` travels inside the Skill when selected. The workspace helper `tools/report.py` needs its own selection if changed. The inspector does not infer arbitrary imports, install tools or run Skill code. Teams can keep their own checks and environment rules.
+
 ## Schedule a local check
 
 Use `th schedule list` inside a registered workspace. To test a recurring check, [create a personal task or inspect a shared recipe](schedules.md). Test one run, review its result, then decide whether to approve recurring execution. Use [the user service](schedules.md#manage-the-user-service) to start automatic dispatch.
@@ -161,6 +186,12 @@ Team `th status` and `th diff` report changes to [default paths and files in the
 The local commit created during team alignment uses your configured Git author. Its `Team-Account` message trailer records the active team member's display name, and `Team-Account-ID` records the account ID.
 
 ## Share a tested change
+
+From the workspace root, preview a change with `th publish .agents/skills/release-audit/SKILL.md --dry-run`. The Skill impact section describes what a teammate would adopt. A file present on your disk can be missing from the proposed version, or your edits can remain local while the previous team version stays in use. Add necessary paths explicitly and preview again. A warning alone never selects a file or runs a check.
+
+In JSON, `skill_impact` includes packages changed directly and packages referencing a selected dependency. Each entry identifies the change, selected paths, retained local changes, the `unpublished` subset with no file in the proposed tree, deletions, executable files and [static evidence](#check-a-skill-before-use). Tools stay unverified on other machines. The report describes the chosen file versions, including staged content. Saved reviews retain that explanation even after later edits. Only the selected content goes to the service.
+
+Check `schedules.review` for tasks that may pause after adoption if already enabled. The whole Skill package counts, including tests and instructions. A change solely to a workspace helper leaves package approval unchanged. Check `added`, `removed`, invalid recipes and missing or non-executable entries separately. Publication and download grant no execution rights. Recipients decide whether to enable or renew a task after inspecting their own checkout.
 
 Run `th publish` in a terminal to choose files. The picker and `--all` include changes to `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml`, files under `docs/` and `.agents/skills/<name>/`, and any file in the adopted team version. Review deletions and supporting files. Use `--staged` or `--worktree` to disambiguate differing versions.
 

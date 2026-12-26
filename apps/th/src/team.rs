@@ -2,6 +2,7 @@
 //! always use the registered connection, never an endpoint from the checkout.
 mod adopt;
 mod git;
+mod impact;
 mod publish;
 mod transport;
 mod view;

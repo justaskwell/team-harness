@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
     env, fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -12,12 +13,23 @@ pub(super) fn meta(path: &Path) -> Option<(String, String)> {
     valid_metadata(&read_skill(path)?)
 }
 
-fn read_skill(path: &Path) -> Option<String> {
-    let target = path.metadata().ok()?;
+pub(crate) fn read_skill(path: &Path) -> Option<String> {
+    use rustix::fs::{Mode, OFlags, open};
+    let file = fs::File::from(
+        open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?,
+    );
+    let target = file.metadata().ok()?;
     if !target.is_file() || target.len() > 1024 * 1024 {
         return None;
     }
-    fs::read_to_string(path).ok()
+    let mut text = String::new();
+    file.take(1024 * 1024 + 1).read_to_string(&mut text).ok()?;
+    (text.len() <= 1024 * 1024).then_some(text)
 }
 
 pub use th_resources::valid_metadata;
@@ -39,7 +51,25 @@ fn keywords(path: &Path) -> String {
     terms.join(" ")
 }
 
-fn sources(w: Option<&Workspace>) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>)> {
+fn inspect_source(
+    root: &Path,
+    w: Option<&Workspace>,
+    diagnose: &impl Fn(&str) -> bool,
+) -> Option<Value> {
+    let guide = read_skill(&root.join("SKILL.md"))?;
+    let (name, description) = valid_metadata(&guide)?;
+    let mut row = json!({"name":name,"description":description,"source":root,"entries":[]});
+    if diagnose(&name) {
+        row["readiness"] =
+            super::readiness::diagnose(&name, root, &guide, w.map(|ws| ws.root.as_path()));
+    }
+    Some(row)
+}
+
+fn sources(
+    w: Option<&Workspace>,
+    diagnose: impl Fn(&str) -> bool,
+) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>)> {
     let home = workspace::home()?;
     let cwd = env::current_dir()?;
     let base = w.map_or(cwd.as_path(), |ws| ws.root.as_path());
@@ -97,22 +127,33 @@ fn sources(w: Option<&Workspace>) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>)
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            if path.to_str().is_none() {
+                warnings.push(json!({"path":dir,"code":"NON_UTF8_SKILL"}));
+                continue;
+            }
             if !(path.is_dir() || path.is_symlink()) {
                 continue;
             }
             let Ok(real) = path.canonicalize() else {
                 warnings.push(
-                    json!({"path":path,"code":"BROKEN_LINK","points_to":fs::read_link(&path).ok()}),
+                    json!({"path":path,"code":"BROKEN_LINK","points_to":fs::read_link(&path).ok().filter(|p|p.to_str().is_some())}),
                 );
                 continue;
             };
-            let Some((name, desc)) = meta(&real.join("SKILL.md")) else {
-                warnings.push(json!({"path":path,"code":"INVALID_SKILL"}));
+            if real.to_str().is_none() {
+                warnings.push(json!({"path":path,"code":"NON_UTF8_SKILL"}));
                 continue;
+            }
+            let row = match by_source.entry(real) {
+                std::collections::btree_map::Entry::Occupied(found) => found.into_mut(),
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    let Some(row) = inspect_source(slot.key(), w, &diagnose) else {
+                        warnings.push(json!({"path":path,"code":"INVALID_SKILL"}));
+                        continue;
+                    };
+                    slot.insert(row)
+                }
             };
-            let row = by_source.entry(real.clone()).or_insert_with(
-                || json!({"name":name,"description":desc,"source":real,"entries":[]}),
-            );
             if let Some(entries) = row["entries"].as_array_mut() {
                 entries.push(json!({"path":path,"origin":origin}));
             }
@@ -201,6 +242,15 @@ fn installation_status(
             row["installation"] = json!(installation);
             row["target"] = json!(target);
             row["conflict"] = json!(duplicate || blocked);
+            if (duplicate || blocked)
+                && let Some(report) = row.get_mut("readiness")
+            {
+                report["status"] = json!("blocked");
+                report["issues"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("source_conflict"));
+            }
         }
     }
 }
@@ -216,7 +266,11 @@ fn resources(root: &Path, dir: &Path, all: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 pub fn inspect(op: &str, m: &ArgMatches, w: Option<&Workspace>) -> Result<Value> {
-    let (mut rows, instructions, warnings) = sources(w)?;
+    let (mut rows, instructions, warnings) = sources(w, |n| {
+        op == "doctor"
+            && m.get_one::<String>("skill")
+                .is_none_or(|wanted| wanted == n)
+    })?;
     match op {
         "doctor" if m.contains_id("skill") => {
             let name = m.get_one::<String>("skill").unwrap();
@@ -245,6 +299,8 @@ pub fn inspect(op: &str, m: &ArgMatches, w: Option<&Workspace>) -> Result<Value>
             let tools = workspace::home()?.join(".th");
             let summary = json!({
                 "sources":rows.len(),
+                "blocked":rows.iter().filter(|r|r["readiness"]["status"]=="blocked").count(),
+                "unverified":rows.iter().filter(|r|r["readiness"]["status"]=="unverified").count(),
                 "workspace_links":rows.iter().filter(|r|r["workspace_link"]==true).count(),
                 "installed":rows.iter().filter(|r|r["installed"]==true).count(),
                 "conflicts":rows.iter().filter(|r|r["conflict"]==true).map(|r| r["name"].as_str()).collect::<HashSet<_>>().len(),
@@ -286,7 +342,8 @@ pub fn inspect(op: &str, m: &ArgMatches, w: Option<&Workspace>) -> Result<Value>
             let mut all = Vec::new();
             resources(root, root, &mut all)?;
             all.sort();
-            let content = fs::read_to_string(root.join("SKILL.md"))?;
+            let content = read_skill(&root.join("SKILL.md"))
+                .ok_or_else(|| Error::input("INVALID_SKILL", "Check the selected Skill source"))?;
             row["content"] = json!(content);
             row["resources"] = json!(all);
             Ok(row)

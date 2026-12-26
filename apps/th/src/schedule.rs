@@ -743,6 +743,7 @@ fn outcome(store: &Store, state: &Settings, op: &str) -> Result<Value> {
 }
 pub use calendar::timing;
 pub use engine::launch;
+pub(crate) use engine::parse_recipe;
 pub use runs::worker;
 
 /// Only a package in the selected checkout can provide scheduled tasks.

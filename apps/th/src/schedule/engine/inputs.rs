@@ -115,6 +115,33 @@ fn external(root: &Path, program: &str, path: &str) -> Result<PathBuf> {
         .ok_or_else(unavailable)
 }
 
+impl Task {
+    fn local_program(&self) -> bool {
+        let program = &self.run[0];
+        program.contains('/') && !Path::new(program).is_absolute()
+    }
+
+    pub(crate) fn script_index(&self) -> Result<Option<usize>> {
+        if self.local_program() {
+            return Ok(Some(0));
+        }
+        if !interpreted(&self.run[0]) {
+            return Ok(None);
+        }
+        if self
+            .run
+            .get(1)
+            .is_none_or(|s| s.is_empty() || s.starts_with('-'))
+        {
+            return Err(Error::input(
+                "SCHEDULE_SCRIPT_REQUIRED",
+                "Pass the relative script file immediately after its interpreter",
+            ));
+        }
+        Ok(Some(1))
+    }
+}
+
 fn interpreted(program: &str) -> bool {
     let name = Path::new(program)
         .file_name()
@@ -270,29 +297,14 @@ pub(super) fn plan(root: &Path, task: &Task, stage: Option<&Path>) -> Result<Val
     }
     let path = execution_path()?;
     let program = &task.run[0];
-    let local = program.contains('/') && !Path::new(program).is_absolute();
+    let local = task.local_program();
     let resolved = if local {
         PathBuf::from(program)
     } else {
         external(root, program, &path)?
     };
-    let mut entry = None;
+    let entry = task.script_index()?;
     let mut loader = None;
-    if local {
-        entry = Some(0);
-    } else if interpreted(program) {
-        if task
-            .run
-            .get(1)
-            .is_none_or(|arg| arg.is_empty() || arg.starts_with('-'))
-        {
-            return Err(Error::input(
-                "SCHEDULE_SCRIPT_REQUIRED",
-                "Pass the relative script file immediately after its interpreter",
-            ));
-        }
-        entry = Some(1);
-    }
     if let Some(index) = entry {
         let name = Path::new(task.run[index].trim_start_matches("./"));
         let file = open(&base, name).map_err(|_| input_error(name))?;

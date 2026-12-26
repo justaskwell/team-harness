@@ -1,4 +1,5 @@
 //! Present the same facts on a terminal without making people read the JSON envelope.
+mod skills;
 use serde_json::Value;
 use std::fmt::Write;
 use unicode_width::UnicodeWidthStr;
@@ -112,17 +113,14 @@ pub fn error_details(code: &str, data: Value) -> String {
 }
 
 pub fn human(mut value: Value) -> String {
+    let mut out = String::new();
+    let focused = value["name"].is_string();
     if let Some(fields) = value.as_object_mut()
         && fields.get("skills").is_some_and(Value::is_array)
         && let Some(Value::Array(rows)) = fields.remove("skills")
     {
-        let conflicts: Vec<_> = rows.iter().filter(|r|r["conflict"]==true)
-            .map(|r|serde_json::json!({"name":r["name"], "source":r["source"], "installation":r["installation"]})).collect();
-        if !conflicts.is_empty() {
-            fields.insert("skill_conflicts".into(), Value::Array(conflicts));
-        }
+        skills::doctor(&mut out, &rows, focused);
     }
-    let mut out = String::new();
     match value["mode"].as_str() {
         Some("dry_run") => out.push_str("Dry run, nothing saved\n"),
         Some("review") => out.push_str("Review saved\n"),
@@ -807,6 +805,7 @@ pub fn publication(details: &Value) -> String {
     for name in details["remaining"].as_array().into_iter().flatten() {
         let _ = writeln!(out, "  {}", cell(name));
     }
+    skills::impact(&mut out, details);
     for warning in details["warnings"].as_array().into_iter().flatten() {
         let _ = writeln!(out, "Warning  {}", cell(warning));
     }
