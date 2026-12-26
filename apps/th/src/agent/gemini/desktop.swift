@@ -101,20 +101,32 @@ func needsApproval(_ labels: Set<String>) -> Bool {
         && !labels.isDisjoint(with: ["Deny", "Reject", "Decline"])
 }
 
-func activity(_ headings: ArraySlice<String>) -> String {
+func nativeFailureButton(_ kind: String, _ title: @autoclosure () -> String) -> Bool {
+    guard kind == "AXButton" else { return false }
+    var text = title()
+    while text.last?.isWhitespace == true { text.removeLast() }
+    return text == "Error Unknown: Agent execution terminated due to error."
+}
+
+func activity(_ headings: ArraySlice<String>, failedButton: (Int) -> Bool = { _ in false }) -> String {
     if headings.contains(where: { ["Agent stopped", "Agent interrupted", "Stopped by you", "Interrupted"].contains($0) }) {
         return "stopped"
     }
     if headings.contains(where: { ["Awaiting approval", "Approval required", "Permission required"].contains($0) }) {
         return "approval"
     }
+    // Only the direct sibling of this turn's native answer heading can
+    // invalidate completion. Never scan the body or read the error ID.
+    if headings.indices.contains(where: { i in
+        headings[i] == "Agent said" && i + 1 < headings.endIndex && failedButton(i + 1)
+    }) { return "unknown" }
     if headings.contains("Agent working") { return "running" }
     return headings.contains("Agent said") ? "completed" : "unknown"
 }
 
 // An earlier exact receipt can establish completion, never a live instruction.
 // Reject ambiguous duplicates rather than attributing a copied input to a turn.
-func receipt(headings: [String], matches: (Int) -> Bool) throws -> String {
+func receipt(headings: [String], failedButton: (Int) -> Bool, matches: (Int) -> Bool) throws -> String {
     let asks = headings.indices.filter { headings[$0] == "You said" }
     guard let last = asks.last, last + 1 < headings.count else { throw Block.target }
     var matched: String?
@@ -123,10 +135,11 @@ func receipt(headings: [String], matches: (Int) -> Bool) throws -> String {
         guard i + 1 < end else { throw Block.target }
         guard matches(i + 1) else { continue }
         if matched != nil { return "unknown" }
-        let state = activity(headings[(i + 2)..<end])
+        let state = activity(headings[(i + 2)..<end], failedButton: failedButton)
         matched = state == "running" && i != last ? "unknown" : state
     }
     if let matched { return matched }
+    // A previous failed turn does not veto a different, unsent request.
     switch activity(headings[(last + 2)...]) {
     case "running": return "busy"
     case "completed": return "absent"
@@ -311,7 +324,9 @@ struct Desktop {
         {
             headings.append("Approval required")
         }
-        return try receipt(headings: headings) { index in
+        return try receipt(headings: headings, failedButton: { i in
+            nativeFailureButton(role(rows[i]), string(rows[i], "AXTitle"))
+        }) { index in
             if notice.isEmpty { return false }
             let parts = find(rows[index]) { _, kind in kind == "AXStaticText" }
             return parts.count == 1 && string(parts[0], "AXValue") == notice

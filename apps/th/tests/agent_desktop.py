@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import time
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_fixture as f
@@ -18,6 +19,46 @@ def record(rid):
 
 def attempts(ids):
     return [(json.loads(record(rid).read_text())["question"] or {}) for rid in ids]
+
+
+def permission_guidance(actor, rid):
+    # Use an attempt the daemon has already inspected. Permission denial
+    # must not cause automatic resubmission or a change of authority.
+    path = record(rid)
+    original = path.read_text()
+    row = json.loads(original)
+    denied = "AGENT_HOST_PERMISSION_REQUIRED"
+
+    def status():
+        f.replace_receipt(path, row)
+        data = f.agent(actor, "status", rid)
+        assert data["blocker"] == denied and not data["current_input"]
+        assert json.loads(path.read_text()) == row
+        return data["next_action"]
+
+    row["question"].update(error=denied)
+    hint = status()
+    assert "Accessibility" in hint and "th daemon status" in hint
+    assert "th daemon restart" in hint and "idle" in hint and "authorized" in hint
+    assert "th agent recover" in hint and "Swift" not in hint
+
+    # The same error code can describe Codex. Follow the delivery direction
+    # rather than inferring the target from either participant's presence.
+    row["answer"] = dict(text="Reviewed", outcome="answered")
+    row["response"] = row["question"]
+    row["question"] = dict(row["question"], id=str(uuid.uuid4()), submitted=True,
+                           stage="completed", error=None)
+    assert "Accessibility" not in status()
+    for obj in (row, row["exchange"]):
+        obj["sender"], obj["recipient"] = obj["recipient"], obj["sender"]
+    assert status() == hint
+    row["response"].update(submitted=True, stage="submitting")
+    submitted = status()
+    assert "Accessibility" in submitted and "Do not resend" in submitted
+    assert "th agent recover" not in submitted
+    row["withdrawn"] = True
+    assert "Accessibility" not in status()
+    f.replace_receipt(path, json.loads(original))
 
 
 def shared_window():
@@ -80,6 +121,7 @@ def shared_window():
         assert old["id"] == new["id"] and new["updated"] >= old["updated"] + 5
         assert not new["submitted"] and not new["native_id"] and not new["turn_id"]
     assert all(not f.submissions(peer) for peer in peers)
+    permission_guidance(sender, ids[0])
     f.th("daemon", "restart")
     marker = f.agent(sender, "tell", "available", "After restart")["request_id"]
     f.wait(sender, marker, "question_attempt", "completed")

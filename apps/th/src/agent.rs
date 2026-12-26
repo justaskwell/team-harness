@@ -277,7 +277,11 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
             a.and_then(|x| x.error.as_deref())
                 .or(r.transfer_error.as_deref())
         });
-    let next = match state {
+    let to_gemini = r
+        .endpoint(r.answer.is_some())
+        .is_some_and(|b| b.gemini.is_some());
+    let permission_hint;
+    let next: &str = match state {
         "shutdown_uncertain" => {
             "Check that the original host exited, then use th agent recover in a personal terminal. No message will be resubmitted."
         }
@@ -301,10 +305,20 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
         "reply_delivered" | "delivered" => "Verify the result against the current goal.",
         _ if !allowed => "Check the original registrations, account and team access.",
         _ if !ready => "Delivery is paused. Use th daemon start when ready.",
-        _ if problem == Some("AGENT_HOST_PAUSED")
-            && r.endpoint(r.answer.is_some())
-                .is_some_and(|b| b.gemini.is_some()) =>
-        {
+        _ if to_gemini && problem == Some("AGENT_HOST_PERMISSION_REQUIRED") => {
+            let recovery = if a.is_some_and(|attempt| attempt.submitted) {
+                "Delivery may have occurred. Inspect the original Gemini conversation and any effects. Do not resend."
+            } else {
+                "After restoring access, use th agent recover with this request ID."
+            };
+            permission_hint = format!(
+                "Check th daemon status and macOS Accessibility for the current th executable. \
+                 If access is already enabled after an upgrade, macOS may still identify the previous process. \
+                 Use th daemon restart only when idle and authorized. {recovery}"
+            );
+            &permission_hint
+        }
+        _ if to_gemini && problem == Some("AGENT_HOST_PAUSED") => {
             "Delivery is waiting for an available desktop. Preserve drafts and check pending decisions. Submitted attempts are only inspected."
         }
         _ if problem.is_some() => {

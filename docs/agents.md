@@ -21,6 +21,16 @@ The desktop adapter can briefly switch conversations while Gemini is in the back
 
 Codex can finish discovering the workspace after the first account check. On that notification, th verifies the user, workspace and backend again before trusting the result. `AGENT_HOST_ROUTING_UNAVAILABLE` means the workspace details were incomplete. Restore connectivity and inspect status from the original conversation. For `AGENT_HOST_MISMATCH`, check the selected account and project. A failed check gives no permission to act or to resend a message.
 
+### Check Gemini Accessibility on macOS
+
+Registration runs in the conversation. Unattended delivery runs through the user service. A successful registration does not establish that the service can operate the window.
+
+If delivery to Gemini reports `AGENT_HOST_PERMISSION_REQUIRED`, run `th daemon status --json`. Check the running and installed versions, PID, workers and next due times. On the same Mac, replace `PID` in `lsof -n -a -p PID -d txt -Fn` with that service PID. Verify the actual release executable and its source before approving it in System Settings → Privacy & Security → Accessibility. A managed install normally resolves to `~/.th/releases/VERSION/th`. Avoid granting access to a shell, Terminal or Swift. Accessibility allows control of other applications. Review the code the service can launch, including scheduled commands.
+
+Older macOS builds could keep the previous release's privacy identity across an in-place upgrade even when the version looked current. If you have permission to restart, wait until both kinds of workers are idle and the next schedule is clear. Run `th daemon restart` once and verify the new PID, version, readiness and task revisions. Check the current executable's switch again. A new binary can need its own approval. Never grant the retired binary access to work around a mismatch.
+
+Inspect `th agent status ID --json` in the original conversation. If delivery was blocked before submission, restore access and use `th agent recover ID` with that same ID. If submission was possible, inspect the original turn and any effects first. An error in the Gemini executor can leave a delivered notification without an answer. Check the Agent sign-in separately and avoid resending the question.
+
 ### Delayed local delivery
 
 A saved request can outlive a busy desktop. The daemon serializes Gemini window operations, checks again with increasing delays and re-verifies the target before sending. If a status check reports `BUSY` at `window_lock`, leave the input intact. Check the same request again when the window is available. A submitted attempt can only be inspected. An ambiguous receipt, interruption or approval needs attention in the original session. Check the native conversation and prior effects before deciding how to continue. Local delivery expires after seven days. Expiration leaves the record available for inspection.

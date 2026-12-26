@@ -9,7 +9,7 @@ use std::{
         net::{UnixListener, UnixStream},
         process::CommandExt,
     },
-    process::{self, Command},
+    process::{self, Command, ExitCode},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -20,13 +20,22 @@ use std::{
 
 struct Owner {
     scheduler: Dispatcher,
-    messages: agent::Listener,
+    // An inherited macOS PID may finish imminent schedules but must not
+    // operate a desktop under the previous release's privacy identity.
+    messages: Option<agent::Listener>,
     stop: Arc<AtomicBool>,
     gap: Value,
     installation: Option<std::path::PathBuf>,
     update_check: Option<thread::JoinHandle<Option<std::path::PathBuf>>>,
 }
 impl Owner {
+    fn message_status(&self) -> Value {
+        self.messages.as_ref().map_or_else(
+            || json!({"listener_ready":false,"active_workers":0,"routes":[],"blockers":["DAEMON_UPDATING"]}),
+            agent::Listener::status,
+        )
+    }
+
     fn respond(&mut self, mut sock: UnixStream) -> Result<()> {
         // macOS can inherit O_NONBLOCK from the listening socket. A worker
         // may connect before writing its first byte.
@@ -41,8 +50,10 @@ impl Owner {
         }
         if let Some(id) = line.strip_prefix("agent ") {
             if id == "registry" || th_mailbox::valid_id(id) {
-                self.messages.notify();
-                let ready = self.messages.status()["listener_ready"] == true;
+                if let Some(messages) = &self.messages {
+                    messages.notify();
+                }
+                let ready = self.message_status()["listener_ready"] == true;
                 sock.write_all(&serde_json::to_vec(&json!({"listener_ready":ready}))?)?;
             }
             return Ok(());
@@ -53,7 +64,7 @@ impl Owner {
             _ => return Ok(()),
         }
         let state = self.scheduler.status();
-        let listener = self.messages.status();
+        let listener = self.message_status();
         let active = state["active_workers"].as_u64().unwrap_or_default()
             + listener["active_workers"].as_u64().unwrap_or_default();
         let mut blockers = state["blockers"].as_array().cloned().unwrap_or_default();
@@ -90,11 +101,13 @@ impl Owner {
     }
     fn drain(&mut self) -> usize {
         self.stop.store(true, Ordering::Release);
-        self.messages.notify();
+        if let Some(messages) = &self.messages {
+            messages.notify();
+        }
         let until = Instant::now() + Duration::from_secs(4);
         loop {
             let remaining = self.scheduler.active()
-                + self.messages.active()
+                + self.messages.as_ref().map_or(0, agent::Listener::active)
                 + usize::from(self.update_check.as_ref().is_some_and(|c| !c.is_finished()));
             if remaining == 0 || Instant::now() >= until {
                 return remaining;
@@ -118,11 +131,11 @@ pub(super) fn drain_result(old: &Value) -> Value {
     read().unwrap_or_default()
 }
 
-fn confirm_manager() -> Result<()> {
+fn confirm_manager() -> Result<bool> {
     let m = Manager::new(Duration::from_secs(2))?;
     for _ in 0..10 {
         if m.observe()?.pid == Some(process::id()) {
-            return Ok(());
+            return Ok(m.backend == "launchd");
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -133,7 +146,62 @@ fn confirm_manager() -> Result<()> {
     ))
 }
 
-pub fn serve() -> Result<()> {
+// The installed launchd definition has KeepAlive.SuccessfulExit=false.
+// Return EX_TEMPFAIL only for a planned, drained update. launchd owns the
+// next process. Its privacy identity starts at the current release path.
+const RELAUNCH: u8 = 75;
+
+fn inherited_pid(path: &std::path::Path, pid: u32) -> bool {
+    // A previous client can exec this one in place. Its private drain
+    // receipt is written immediately before exec. Ignore stale PID reuse.
+    if !private_file(path).unwrap_or(false)
+        || !fs::metadata(path)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < Duration::from_secs(60)))
+    {
+        return false;
+    }
+    fs::read(path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .is_some_and(|r| r["pid"] == pid && r["unfinished_workers"] == 0)
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum Exit {
+    Stop,
+    FailedDrain,
+    Relaunch,
+    Exec,
+}
+
+fn exit_mode(launchd: bool, upgrade: bool, requested: bool, remaining: usize) -> Exit {
+    if requested || !upgrade {
+        Exit::Stop
+    } else if remaining != 0 {
+        Exit::FailedDrain
+    } else if launchd {
+        Exit::Relaunch
+    } else {
+        Exit::Exec
+    }
+}
+
+fn wait_for_request(sock: &UnixListener) -> Result<()> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let timeout = Timespec {
+        tv_sec: 0,
+        tv_nsec: 500_000_000,
+    };
+    if let Err(err) = poll(&mut [PollFd::new(sock, PollFlags::IN)], Some(&timeout))
+        && err != rustix::io::Errno::INTR
+    {
+        return Err(std::io::Error::from(err).into());
+    }
+    Ok(())
+}
+
+pub fn serve() -> Result<ExitCode> {
     let home = dir(true)?;
     let _lease = workspace::lock(&home.join("owner.lock"))?;
     let stop = Arc::new(AtomicBool::new(false));
@@ -142,7 +210,11 @@ pub fn serve() -> Result<()> {
         signal_hook::flag::register(signum, requested.clone())?;
         signal_hook::flag::register(signum, stop.clone())?;
     }
-    confirm_manager()?;
+    let launchd = confirm_manager()?;
+    let installation = update::release_root();
+    let inherited = launchd
+        && installation.is_some()
+        && inherited_pid(&home.join("drained.json"), process::id());
     let path = socket_path()?;
     if path.try_exists()? {
         fs::remove_file(&path)?;
@@ -160,12 +232,14 @@ pub fn serve() -> Result<()> {
     };
     let mut owner = Owner {
         scheduler: Dispatcher::new(),
-        messages: agent::Listener::new(stop.clone())?,
+        messages: (!inherited)
+            .then(|| agent::Listener::new(stop.clone()))
+            .transpose()?,
         stop: stop.clone(),
         gap,
         // On macOS the executable path can follow a later change of the
         // current symlink. Pin the verified installation at service startup.
-        installation: update::release_root(),
+        installation,
         update_check: None,
     };
     workspace::write(&last, now().as_bytes())?;
@@ -181,11 +255,17 @@ pub fn serve() -> Result<()> {
             heartbeat = Instant::now() + Duration::from_secs(15);
         }
         if owner.scheduler.active() == 0
-            && owner.messages.status()["active_workers"] == 0
-            && let Some(bin) = owner.check_version(&mut next_check)
-            && owner.messages.stop_if_idle(&stop)
+            && owner.message_status()["active_workers"] == 0
+            && (inherited || {
+                new_client = owner.check_version(&mut next_check);
+                new_client.is_some()
+            })
+            && (!launchd || owner.scheduler.has_relaunch_window())
+            && owner
+                .messages
+                .as_ref()
+                .is_none_or(|m| m.stop_if_idle(&stop))
         {
-            new_client = Some(bin);
             break;
         }
         match sock.accept() {
@@ -193,16 +273,7 @@ pub fn serve() -> Result<()> {
                 let _ = owner.respond(stream);
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                use rustix::event::{PollFd, PollFlags, Timespec, poll};
-                let timeout = Timespec {
-                    tv_sec: 0,
-                    tv_nsec: 500_000_000,
-                };
-                if let Err(err) = poll(&mut [PollFd::new(&sock, PollFlags::IN)], Some(&timeout))
-                    && err != rustix::io::Errno::INTR
-                {
-                    return Err(std::io::Error::from(err).into());
-                }
+                wait_for_request(&sock)?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
@@ -214,16 +285,69 @@ pub fn serve() -> Result<()> {
     drop(sock);
     let _ = fs::remove_file(path);
     let remaining = owner.drain();
+    let exit = exit_mode(
+        launchd,
+        inherited || new_client.is_some(),
+        requested.load(Ordering::Acquire),
+        remaining,
+    );
     workspace::write(
         &home.join("drained.json"),
-        &serde_json::to_vec(&json!({"pid":process::id(),"unfinished_workers":remaining}))?,
+        &serde_json::to_vec(&json!({"pid":process::id(),"unfinished_workers":remaining,
+            "relaunch_for_update":exit == Exit::Relaunch}))?,
     )?;
     workspace::write(&last, now().as_bytes())?;
-    if let Some(bin) = new_client
-        && !requested.load(Ordering::Acquire)
-    {
-        // exec retains the supervised PID. The close-on-exec lock is reacquired at startup.
-        return Err(Command::new(bin).arg("__daemon").exec().into());
+    if requested.load(Ordering::Acquire) {
+        return Ok(ExitCode::SUCCESS);
     }
-    Ok(())
+    match (exit, new_client) {
+        (Exit::FailedDrain, _) => Ok(ExitCode::FAILURE),
+        (Exit::Relaunch, _) => Ok(ExitCode::from(RELAUNCH)),
+        (Exit::Exec, Some(bin)) => Err(Command::new(bin).arg("__daemon").exec().into()),
+        _ => Ok(ExitCode::SUCCESS),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_pid_is_reserved_for_drained_launchd_updates() {
+        assert_eq!(exit_mode(true, true, false, 0), Exit::Relaunch);
+        assert_eq!(exit_mode(false, true, false, 0), Exit::Exec);
+        assert_ne!(RELAUNCH, 0);
+        for mac in [false, true] {
+            assert_eq!(exit_mode(mac, true, true, 0), Exit::Stop);
+            assert_eq!(exit_mode(mac, false, false, 0), Exit::Stop);
+            assert_eq!(exit_mode(mac, true, false, 1), Exit::FailedDrain);
+            assert_eq!(exit_mode(mac, true, true, 1), Exit::Stop);
+        }
+    }
+
+    #[test]
+    fn only_a_recent_same_process_completed_drain_indicates_an_inherited_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("drained.json");
+        assert!(!inherited_pid(&file, 42));
+        for body in [
+            r#"{"pid":42,"unfinished_workers":1}"#,
+            r#"{"pid":42}"#,
+            "invalid",
+        ] {
+            workspace::write(&file, body.as_bytes()).unwrap();
+            assert!(!inherited_pid(&file, 42));
+        }
+        workspace::write(&file, br#"{"pid":42,"unfinished_workers":0}"#).unwrap();
+        assert!(inherited_pid(&file, 42));
+        assert!(!inherited_pid(&file, 43));
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(!inherited_pid(&link, 42));
+        fs::File::open(&file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(65))
+            .unwrap();
+        assert!(!inherited_pid(&file, 42));
+    }
 }

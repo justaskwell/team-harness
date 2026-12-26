@@ -26,6 +26,13 @@ fn stamp(time: Time) -> String {
     time.to_rfc3339_opts(SecondsFormat::Secs, false)
 }
 
+// A fresh service starts with future slots only. Leave room for launchd's
+// five-second throttle and the normal readiness check.
+fn relaunch_window(now: Time, mut due: impl Iterator<Item = Time>) -> bool {
+    let until = now + chrono::Duration::seconds(10);
+    due.all(|next| next > until)
+}
+
 struct Clock {
     calendar: Calendar,
     next: Time,
@@ -239,6 +246,14 @@ impl Dispatcher {
         self.worker_count()
     }
 
+    pub(crate) fn has_relaunch_window(&self) -> bool {
+        let due = self
+            .slots
+            .values()
+            .filter_map(|slot| Some(slot.clock.as_ref()?.next));
+        relaunch_window(Local::now(), due)
+    }
+
     pub(crate) fn tick(&mut self) {
         let mut active = self.active();
         let now = Local::now();
@@ -341,6 +356,22 @@ mod tests {
 
     fn at(time: &str) -> Time {
         time.parse().unwrap()
+    }
+
+    #[test]
+    fn relaunch_waits_for_every_imminent_or_overdue_slot() {
+        let now = at("2026-01-01T01:00:50Z");
+        let later = at("2026-01-01T01:02:00Z");
+        let next = at("2026-01-01T01:01:00Z");
+        assert!(relaunch_window(now, std::iter::empty()));
+        assert!(relaunch_window(
+            now - chrono::Duration::seconds(1),
+            [next].into_iter()
+        ));
+        for t in [now, next, next + chrono::Duration::seconds(1)] {
+            assert!(!relaunch_window(t, [later, next].into_iter()));
+        }
+        assert!(relaunch_window(next, [later].into_iter()));
     }
 
     #[test]
