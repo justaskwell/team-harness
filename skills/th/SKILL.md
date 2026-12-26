@@ -50,7 +50,7 @@ Use `th --help` for everyday tasks. The installed client describes available com
 Check `th agent register --help` and `th daemon status --json` on this installation. With the member's consent, declare a responsibility in the intended conversation using `th agent register NAME --charter TEXT`. This allows registered local peers under the same OS user to start turns that can consume model usage. Starting the user service can resume delivery and approved schedules across all registered projects.
 
 - **ChatGPT via Codex on macOS.** Agent commands can start a private Codex App Server even for status. If the sandbox blocks writes to Codex state, use the host's normal approval flow for the exact command. Wait for approval before retrying. Use `--team TEAM` on a separate registration only when that audience is authorized.
-- **Gemini Desktop on macOS.** Experimental local participation needs the supported English app, Swift tools and Accessibility permission. Run `th` directly from the native terminal tool in a root conversation with one project folder. Keep one window, a visible sidebar entry, no extra tabs and an empty composer. Account checks briefly open and close Settings. If verification fails or a draft is present, preserve it and report the blocker. Recheck the binding after an app restart. Team messaging and independent background execution are unavailable for this route.
+- **Gemini Desktop on macOS.** Experimental local participation needs the supported English app, Swift tools and Accessibility permission. Run `th` directly from the native terminal tool in a root conversation with one project folder. Keep one window, a visible sidebar entry, no extra tabs and an empty composer. Account checks briefly open and close Settings. Preserve drafts. For a busy desktop, inspect the saved ID when available. Only unsent attempts can resume automatically. Reconcile any possible submission before further work. Recheck the binding after an app restart. Team messaging and independent background execution are unavailable for this route.
 
 Either peer can use `th agent find`, ask a focused question with `th agent ask` and continue independent work. Use `tell` for a one-way notice. Preserve the request ID.
 
@@ -59,6 +59,8 @@ When a [th] notification arrives, check `th agent status REQUEST_ID --json` in t
 Check evidence in your own project. Ask follow-up questions, challenge assumptions and decide within existing authority. Return a finding, refusal or blocker once with `th agent reply` for a verified question. In Gemini Desktop, reply during that turn. Verify a returned answer before relying on it. Bring decisions beyond your authority back to the person.
 
 For interrupted delivery inspect the original request and effects before `th agent recover`. Preserve stops, withdrawals and pending approvals. Never automatically repeat an uncertain submission or transfer it to a different conversation or background job. Check `th schedule status` for the loaded revision separately from task approval and daemon readiness.
+
+For independent execution, verify the runner, input, account, budget and separate approval. Match the private receipt to the exact task run and revision. Either desktop may check the result. A conversation binding, review or output never authorizes a new run.
 
 ## Get detailed guidance offline
 

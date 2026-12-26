@@ -1,0 +1,7 @@
+version: 1
+schedules:
+  - name: review
+    description: Consume at most one separately approved synthetic text check.
+    cron: "0 9 * * 1-5"
+    timeout: 300
+    run: ["python3", "scripts/job.py", "run"]

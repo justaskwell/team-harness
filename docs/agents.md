@@ -15,11 +15,15 @@ Check `th agent register --help` and `th daemon status` on the installed client.
 
 If `AGENT_ACCESS_REQUIRED` reports `trajectory_binding`, the registered conversation and the current tool session disagree. Return to the original conversation and check the project. If the original session is gone, inspect outstanding effects in a personal terminal before retiring its registration and registering a replacement. Earlier requests stay with their original participants. As with all local developer tools, protect the OS login and its private state. Local registration assumes a trusted OS user.
 
-The desktop adapter can change the visible conversation while delivering a notification. A draft, ambiguous view, locked screen or unverified identity can block delivery. Keep your draft and inspect the original request when the desktop is available again. A request to a specific conversation stays there. A timeout, stop or unavailable desktop never delegates the work to an independent background job.
+The desktop adapter can briefly switch conversations while Gemini is in the background. It checks the foreground app before pressing a control. It attempts to restore the previous view only when the same window and an empty target composer remain available. A draft, ambiguous view, locked screen or unverified identity can block delivery. Keep your draft and inspect the original request when the desktop is available again. A request to a specific conversation stays there. A timeout, stop or unavailable desktop never delegates the work to an independent background job.
 
 **ChatGPT.** Even read-only agent checks start a private Codex App Server. It needs writable local Codex state. If the tool sandbox prevents this, request approval for the exact `th agent` command through the host. `AGENT_HOST_PERMISSION_REQUIRED` indicates a blocked verification. Repeating it with unchanged permissions cannot resolve the problem. For `AGENT_HOST_STATE_UNAVAILABLE`, check that the original profile can open its database. Keep the same profile and leave sandbox policy intact. After a real disconnect, inspect the request and any effects before retrying.
 
 Codex can finish discovering the workspace after the first account check. On that notification, th verifies the user, workspace and backend again before trusting the result. `AGENT_HOST_ROUTING_UNAVAILABLE` means the workspace details were incomplete. Restore connectivity and inspect status from the original conversation. For `AGENT_HOST_MISMATCH`, check the selected account and project. A failed check gives no permission to act or to resend a message.
+
+### Delayed local delivery
+
+A saved request can outlive a busy desktop. The daemon serializes Gemini window operations, checks again with increasing delays and re-verifies the target before sending. If a status check reports `BUSY` at `window_lock`, leave the input intact. Check the same request again when the window is available. A submitted attempt can only be inspected. An ambiguous receipt, interruption or approval needs attention in the original session. Check the native conversation and prior effects before deciding how to continue. Local delivery expires after seven days. Expiration leaves the record available for inspection.
 
 ## Choose who can wake a conversation
 
@@ -96,3 +100,7 @@ A known denial suspends the affected route across daemon restarts. The local sta
 - To move a local name to another conversation in the same project and account, inspect the registration and use `th agent register NAME --replace REVISION --charter "Responsibility"` in the replacement. Existing exchanges keep their original endpoints. Enroll the replacement separately for team use.
 - Use `th agent unregister identity --team atlas` to withdraw only that team grant or `th agent unregister identity` to retire the name and all its grants. Check `pending_removals` after reconnecting. When a retired name is reused, select the new peer ID explicitly.
 - Local records and recovery evidence are private to the OS account under `~/.th/agents/`. Keep them intact during recovery. The remote expiry does not erase local history. Preview `th cleanup --dry-run` before using `th cleanup`. After 30 days of inactivity, resolved messages can be reduced to private duplicate and withdrawal markers. Pending answers, unresolved attempts and attended retry evidence remain available. An owner who lost a binding can confirm a specific inspection, cancellation, retirement or recovery interactively in a terminal.
+
+## Work beyond one message
+
+Use the optional [peer review](peer-review.md) method to compare implementations across project copies. Either desktop can request and inspect a [separately authorized background check](independent-check.md). Registration grants neither a runner login nor a job approval.
