@@ -366,7 +366,8 @@ pub fn cli() -> Command {
     let check = command("doctor", "Inspect agent entry points, Git and local setup")
         .arg(opt("repo", "Check access to a registered GitHub project"))
         .arg(opt("skill", "Inspect Skill sources, references, tools, check entry and schedules without running Skill code")
-            .conflicts_with("repo"));
+            .conflicts_with("repo"))
+        .after_help("Run in a task checkout to locate project and workspace guidance. Observed paths cannot prove a desktop loaded them. Use th doctor --skill NAME to locate each SKILL.md and inspect dependencies.");
     let main = Command::new("th")
         .version(VERSION)
         .about(env!("CARGO_PKG_DESCRIPTION"))
@@ -602,7 +603,7 @@ fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
         v["scope"] = json!("os_user");
         if id.starts_with("agent.") {
             v["team_scope"] = json!(
-                "explicit --team on registration, discovery or send. Other operations retain the original route"
+                "ChatGPT via Codex supports explicit --team on registration, discovery or send. Gemini Desktop is local only. Other operations retain the original route."
             );
             v["max_text_bytes"] = json!(th_mailbox::MAX_TEXT);
             if id == "agent.recover" {
@@ -646,7 +647,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     let mut v = json!({"action_kind":if reviewed {"reviewed"}else{"direct"},"id":id,"group":if id.starts_with("operator.") {"operator"} else {"member"},"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
     "interaction":match id {
     "agent.status"|"agent.cancel"|"agent.recover"|"agent.unregister"=>"verified participant or one attended owner decision",
-    "agent.register"|"agent.ask"|"agent.tell"|"agent.reply"|"agent.inbox"=>"verified Codex conversation",
+    "agent.register"|"agent.find"|"agent.ask"|"agent.tell"|"agent.reply"|"agent.inbox"=>"verified desktop conversation",
     "login"=>"browser authorization may be required",
     "skill.install"=>"optional terminal selection, explicit names or --all for automation",
     "init"=>"may prompt to replace a stale registration in a terminal",
@@ -717,7 +718,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             "skill.list" | "skill.search" =>
                 "items with source, entries, target, installed, installation, workspace_source, workspace_link and conflict, plus warnings, total_items and next_cursor",
             "doctor" =>
-                "workspace, instructions, official_skill, skill_summary, skills, warnings and local tool status. Each skills[].readiness includes static references, tools and an unexecuted check. With --skill, inspect matching sources, schedules and declared team Secrets.",
+                "workspace, project_entries, instructions, official_skill, skill_summary, skills, warnings and local tool status. Observed entries do not prove host loading. Each skills[].guide locates SKILL.md. Each skills[].readiness includes static references, tools and an unexecuted check. With --skill, inspect matching sources, schedules and declared team Secrets.",
             "publish" =>
                 "selected changes and skill_impact for the proposed tree, a saved review, an unchanged result or a publication receipt. Check th status after interruption.",
             "status" => "versions, changes, preview, receipt or operation blockers",

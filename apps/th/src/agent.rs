@@ -1,6 +1,7 @@
 //! One local directory, explicit team enrollments and immutable routes.
 mod delivery;
 mod directory;
+mod gemini;
 mod host;
 mod listener;
 mod mailbox;
@@ -152,9 +153,23 @@ impl Send {
             ));
         }
         if let Some(target) = &binding {
-            let verified = host::verify(&target.thread)?;
-            if target.cwd != verified.cwd || target.account != verified.account {
-                return Err(denied());
+            if target.gemini.is_some() {
+                if route.is_some() {
+                    return Err(denied());
+                }
+                // A registered address can be saved while the window is busy.
+                // The worker still has to verify the actual account and target
+                // immediately before issuing a single send permit.
+                if let Err(e) = gemini::verify(target)
+                    && !matches!(e.code.as_str(), "AGENT_HOST_PAUSED" | "BUSY")
+                {
+                    return Err(e);
+                }
+            } else {
+                let verified = host::verify(&target.thread)?;
+                if target.cwd != verified.cwd || target.account != verified.account {
+                    return Err(denied());
+                }
             }
         }
         let _reg = lock("registry")?;
@@ -277,12 +292,21 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
         "pending_approval" | "stopped" => {
             "Open the original conversation to check the pending decision or stop."
         }
+        "completed_without_reply" if r.recipient.as_ref().is_some_and(|b| b.gemini.is_some()) => {
+            "A Gemini reply requires the original active turn. Verify any effects before asking again."
+        }
         "completed_without_reply" => {
             "The original recipient can still reply. Check results before repeating any work."
         }
         "reply_delivered" | "delivered" => "Verify the result against the current goal.",
         _ if !allowed => "Check the original registrations, account and team access.",
         _ if !ready => "Delivery is paused. Use th daemon start when ready.",
+        _ if problem == Some("AGENT_HOST_PAUSED")
+            && r.endpoint(r.answer.is_some())
+                .is_some_and(|b| b.gemini.is_some()) =>
+        {
+            "Delivery is waiting for an available desktop. Preserve drafts and check pending decisions. Submitted attempts are only inspected."
+        }
         _ if problem.is_some() => {
             "Check the blocker and prior effects before using th agent recover."
         }
@@ -316,13 +340,18 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
 fn participant(b: Option<&Binding>, r: &Record) -> bool {
     b.is_some_and(|v| r.sender.as_ref() == Some(v) || r.recipient.as_ref() == Some(v))
 }
-fn inspect(r: &Record, reg: &Registry, caller: Option<(Binding, host::Reader)>) -> Result<Value> {
+fn inspect(
+    r: &Record,
+    reg: &Registry,
+    caller: Option<(Binding, directory::Reader)>,
+) -> Result<Value> {
     let reply = r.answer.is_some();
     if let Some((b, mut reader)) = caller
         && r.endpoint(reply) == Some(&b)
         && let Some(attempt) = r.attempt(reply)
         && r.shutdown().is_none()
         && attempt.submitted
+        && (b.gemini.is_none() || (attempt.stage == "running" && attempt.error.is_none()))
         && !attempt.stopped()
         && !attempt.stalled()
         && !matches!(
@@ -342,7 +371,7 @@ fn inspect(r: &Record, reg: &Registry, caller: Option<(Binding, host::Reader)>) 
         }
         let latest = Registry::load()?;
         let mut row = view(&fresh, &latest, daemon::listening());
-        // A worker may refresh its lease while Codex answers. Compare the
+        // A worker may refresh its lease while the desktop answers. Compare the
         // complete receipt except for a forward tick of this one timestamp.
         if let Some(a) = fresh.slot(reply)
             && a.updated >= attempt.updated
@@ -355,7 +384,7 @@ fn inspect(r: &Record, reg: &Registry, caller: Option<(Binding, host::Reader)>) 
                 Err(error) if row["blocker"].is_null() => {
                     row["blocker"] = json!(error.code);
                     row["next_action"] =
-                        json!("Check the original Codex session and inspect status again.");
+                        json!("Check the original desktop session and inspect status again.");
                 }
                 Err(_) => (),
             }
@@ -414,7 +443,7 @@ fn modify(op: &str, r: &mut Record, reg: &Registry, reply: Option<Reply>) -> Res
 }
 // Only an attended non-reply command can fall back to owner approval.
 // Preserve the verification failure for an unattended caller.
-fn receipt_caller(allow_owner: bool) -> Result<Option<(Binding, host::Reader)>> {
+fn receipt_caller(allow_owner: bool) -> Result<Option<(Binding, directory::Reader)>> {
     match directory::caller_with_reader() {
         Ok(binding) => Ok(Some(binding)),
         Err(_) if allow_owner => Ok(None),
@@ -431,12 +460,21 @@ fn reply_evidence(a: &store::Attempt) -> (&str, Option<&str>, bool) {
 fn verify_reply(
     first: &Registry,
     initial: &Record,
-    verified: &mut (Binding, host::Reader),
+    verified: &mut (Binding, directory::Reader),
 ) -> Result<()> {
     if !first.authorized(initial) {
         return Err(denied());
     }
     let (b, reader) = verified;
+    if b.gemini.is_some()
+        && initial.answer.is_none()
+        && !initial
+            .question
+            .as_ref()
+            .is_some_and(|a| a.submitted && a.stage == "running" && a.error.is_none())
+    {
+        return Err(denied());
+    }
     if initial.answer.is_none()
         && let Some(a) = &initial.question
         && a.submitted
@@ -543,6 +581,17 @@ fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
 }
 
 pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
+    if matches!(
+        op,
+        "agent.register" | "agent.unregister" | "agent.find" | "agent.ask" | "agent.tell"
+    ) && m.get_one::<String>("team").is_some()
+        && gemini::detected()
+    {
+        return Err(Error::input(
+            "AGENT_LOCAL_ONLY",
+            "Gemini Desktop participation is local only.",
+        ));
+    }
     match op {
         "agent.register" | "agent.unregister" => {
             directory::registration(m, op == "agent.register", interactive)

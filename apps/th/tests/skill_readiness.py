@@ -74,6 +74,77 @@ def without_workspace():
     assert not (home / ".th").exists()
 
 
+def project_entries():
+    # A fresh conversation may start in a task worktree and have no host-specific
+    # instructions, links or chat history. Exercise both the folder and CLI routes.
+    guide = workspace / "AGENTS.md"
+    original = guide.read_text()
+    assert "AGENTS.md" in (workspace / "README.md").read_text()
+    assert "th skill search" in original and "docs/<project>/" in original
+    assert not (workspace / "GEMINI.md").exists()
+    # Inspection never launches either desktop or a related CLI.
+    for binary in ("codex", "gemini", "agy"):
+        executable(tools / binary)
+    repo = workspace / "repositories/example/site"
+    project = repo / ".worktrees/change"
+    here = project / "src"
+    here.mkdir(parents=True)
+    (repo / ".git").mkdir()
+    (repo / "GEMINI.md").write_text(PRIVATE)
+    (project / ".git").write_text("gitdir: ../.git/worktrees/change\n")
+    (project / "README.md").write_text(PRIVATE)
+    (project / "GEMINI.md").write_text(PRIVATE)
+    (project / "AGENTS.override.md").write_text(PRIVATE)
+    (project / "AGENTS.md").write_text(PRIVATE)
+    (project / "docs").symlink_to(home / PRIVATE)
+    (here / "GEMINI.md").symlink_to(project / "GEMINI.md")
+    (workspace / "GEMINI.md").write_text(PRIVATE)
+    # A customized older workspace keeps its own guidance intact.
+    guide.write_text(PRIVATE)
+    try:
+        result = doctor(cwd=here)
+        observed = {Path(row["path"]): (row["origin"], row["status"])
+                    for row in result["project_entries"]}
+        assert observed == {
+            here / "GEMINI.md": ("project", "link"),
+            project / "GEMINI.md": ("project", "file"),
+            project / "AGENTS.override.md": ("project", "file"),
+            project / "AGENTS.md": ("project", "file"),
+            project / "README.md": ("project", "file"),
+            project / "docs": ("project", "link"),
+            workspace / "GEMINI.md": ("workspace", "file"),
+            guide: ("workspace", "file"),
+            workspace / "README.md": ("workspace", "file"),
+            workspace / "repositories.yaml": ("workspace", "file"),
+            workspace / "docs": ("workspace", "directory"),
+        }, observed
+        assert result["instructions"] == [str(project / "AGENTS.override.md"), str(guide)]
+        text = doctor(cwd=here, human=True)
+        assert str(project / "GEMINI.md") in text and str(guide) in text
+        root_entries = doctor()["project_entries"]
+        assert all(e["origin"] == "workspace" for e in root_entries)
+        explicit = json.loads(run("--workspace", workspace, "doctor", "--json", cwd=home))
+        assert explicit["data"]["project_entries"] == root_entries
+        name = "check-release-notes"
+        source = workspace / SKILLS / name
+        selected, = doctor(name, cwd=here)["skills"]
+        assert selected["guide"] == str(source / "SKILL.md")
+        assert selected["workspace_source"] and not selected["installed"]
+        readiness = selected["readiness"]
+        assert any(r["path"].endswith("/check.py") and r["status"] == "present"
+                   for r in readiness["references"])
+        assert [tool["name"] for tool in readiness["tools"]] == ["python3"]
+        assert not readiness["check"]["executed"]
+        found, = json.loads(run("skill", "search", "release", "--json", cwd=here))["data"]["items"]
+        assert found["source"] == str(source)
+        assert selected["guide"] in doctor(name, cwd=here, human=True)
+        result = json.loads(run("skill", "show", name, "--source", source, "--json", cwd=here))
+        assert result["data"]["content"] == Path(selected["guide"]).read_text()
+        assert guide.read_text() == PRIVATE
+    finally:
+        guide.write_text(original)
+
+
 def sources():
     folder = package(workspace, "demo", """[Input](references/guide.md#details)
 See `assets/template.txt` and `scripts/check.py`. [Template](assets/template.txt)
@@ -262,6 +333,7 @@ with tempfile.TemporaryDirectory() as tmp:
                       GIT_CONFIG_NOSYSTEM="1", TH_AUTO_UPDATE="0", TH_TEST_MANAGER="/usr/bin/false")
     without_workspace()
     run("init", workspace, "--json", cwd=home)
+    project_entries()
     sources()
     declarations()
     scheduled_check()

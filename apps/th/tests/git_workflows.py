@@ -170,6 +170,12 @@ def nested_sources(profile):
     doctor = profile.th("doctor", cwd=task)
     assert doctor["workspace"] == str(profile.root.resolve())
     assert doctor["instructions"] == [str(d.resolve() / "AGENTS.md") for d in (task, profile.root)]
+    entries = {Path(row["path"]): row["origin"] for row in doctor["project_entries"]}
+    assert entries[task / "AGENTS.md"] == "project"
+    assert entries[profile.root / "AGENTS.md"] == "workspace"
+    assert repo / "AGENTS.md" not in entries
+    assert {Path(row["guide"]) for row in doctor["skills"] if row["name"] == "demo"} == {
+        root / ".agents/skills/demo/SKILL.md" for root in (task, profile.root, profile.home)}
     duplicate = {"code": "DUPLICATE_SKILL", "name": "demo"}
     assert doctor["warnings"].count(duplicate) == 1
     sources = profile.th("skill", "show", "demo", cwd=task, exit_code=2)["candidates"]

@@ -1,0 +1,134 @@
+"""Isolated desktop admission with no live application, display or model."""
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_fixture as f
+from agent_orders import register, until
+
+
+def record(rid):
+    return f.home / ".th/agents/requests" / (rid + ".json")
+
+
+def attempts(ids):
+    return [(json.loads(record(rid).read_text())["question"] or {}) for rid in ids]
+
+
+def shared_window():
+    sender, _ = register("author")
+    reviewer, _ = register("reviewer")
+    local, _ = register("available")
+    names = ["one", "two"]
+    peers = [register(name)[0] for name in names]
+    root = f.home / ".th/agents"
+    # Invalid project and process IDs fail the adapter's preflight before it
+    # can even build a Swift command. The private lock is the only contention.
+    path = root / "registry.json"
+    registry = json.loads(path.read_text())
+    for peer in registry["peers"]:
+        if peer["profile"]["name"] in names:
+            peer["binding"]["gemini"] = dict(project="invalid", pid=0, helper=0, trajectory=[0] * 32)
+    f.replace_receipt(path, registry)
+    assert f.agent(sender, "ask", names[0], "Invalid host", reject=True) == "AGENT_ACCESS_REQUIRED"
+    lock = root / "locks/gemini-window"
+    with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR, 0o600), "r+") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Persist both requests while the application is busy, even with the
+        # service stopped. Different Gemini threads still share one window.
+        with ThreadPoolExecutor(2) as pool:
+            requests = [pool.submit(f.agent, actor, "ask", name, "Review locally")
+                        for actor, name in zip((sender, reviewer), names)]
+            ids = [request.result()["request_id"] for request in requests]
+        assert attempts(ids) == [{}, {}]
+        f.th("daemon", "start")
+        other = f.agent(sender, "tell", "available", "Independent host")["request_id"]
+
+        def blocked():
+            rows = attempts(ids)
+            # Reading two files can straddle a worker handoff. Confirm any
+            # apparent overlap against the first record before failing.
+            if all(row.get("owner") for row in rows):
+                assert attempts(ids)[0].get("owner") != rows[0]["owner"], rows
+            return all(row.get("error") == "BUSY" and not row["owner"] for row in rows)
+
+        until(blocked, 14)
+        held = attempts(ids)
+        assert all(not row["submitted"] and row["stage"] == "blocked" for row in held)
+        # Exercise the other preflight deferral (locked, focused or a draft).
+        # The most recent blocked record has no active worker and is still
+        # waiting on the five-second delay. Preserve its attempt and timestamp.
+        index = max(range(len(ids)), key=lambda i: held[i]["updated"])
+        target = record(ids[index])
+        paused = json.loads(target.read_text())
+        assert paused["question"] == held[index]
+        paused["question"]["error"] = "AGENT_HOST_PAUSED"
+        f.replace_receipt(target, paused)
+
+    f.wait(sender, other, "question_attempt", "completed")
+    assert len(f.submissions(local)) == 1
+    # Deferral must retry on its own using the same attempt, never fall back
+    # to the fake Codex host. An identity failure then ends automatic retry.
+    until(lambda: all(row.get("error") == "AGENT_ACCESS_REQUIRED" for row in attempts(ids)), 22)
+    refused = attempts(ids)
+    for old, new in zip(held, refused):
+        assert old["id"] == new["id"] and new["updated"] >= old["updated"] + 5
+        assert not new["submitted"] and not new["native_id"] and not new["turn_id"]
+    assert all(not f.submissions(peer) for peer in peers)
+    f.th("daemon", "restart")
+    marker = f.agent(sender, "tell", "available", "After restart")["request_id"]
+    f.wait(sender, marker, "question_attempt", "completed")
+    assert attempts(ids) == refused and len(f.submissions(local)) == 2
+    f.th("daemon", "stop")
+
+    # Restoring terminal receipts at startup cannot prompt the UI. Even the
+    # original lead's ordinary recover command must leave both records intact.
+    terminal = []
+    for rid, stage, code in zip(ids, ("pending_approval", "stopped"),
+                                ("AGENT_HOST_APPROVAL", "AGENT_HOST_STOPPED")):
+        row = json.loads(record(rid).read_text())
+        row["question"].update(submitted=True, stage=stage, error=code)
+        terminal.append(row["question"])
+        f.replace_receipt(record(rid), row)
+    f.th("daemon", "start")
+    for actor, rid, expected in zip((sender, reviewer), ids, terminal):
+        assert f.agent(actor, "recover", rid)["stage"] == expected["stage"]
+    marker = f.agent(sender, "tell", "available", "After recovery")["request_id"]
+    f.wait(sender, marker, "question_attempt", "completed")
+    assert attempts(ids) == terminal and len(f.submissions(local)) == 3
+    assert all(not f.submissions(peer) for peer in peers)
+
+
+def expired_reply():
+    sender, _ = register("lead")
+    peer, _ = register("assessor")
+    f.th("daemon", "start")
+    rid = f.agent(sender, "ask", "assessor", "Check the result")["request_id"]
+    f.wait(sender, rid, "question_attempt", "completed")
+    path, original = f.settled_question(rid)
+    f.th("daemon", "stop")
+    f.agent(peer, "reply", rid, "Verified")
+    saved = json.loads(path.read_text())
+    assert saved["answer"] and saved["response"] is None
+    saved["exchange"]["expires_at"] = int(time.time()) - 1
+    f.replace_receipt(path, saved)
+    assert f.agent(sender, "status", rid)["stage"] == "expired"
+    assert f.agent(peer, "recover", rid, reject=True) == "AGENT_ACCESS_REQUIRED"
+    assert f.agent(peer, "reply", rid, "Verified", reject=True) == "AGENT_ACCESS_REQUIRED"
+    f.th("daemon", "start")
+    marker = f.agent(peer, "tell", "lead", "Still available")["request_id"]
+    sent = f.wait(peer, marker, "question_attempt", "completed")
+    assert json.loads(path.read_text()) == saved
+    assert [x["clientUserMessageId"] for x in f.submissions(sender)] == [sent["question_attempt"]["id"]]
+    assert [x["clientUserMessageId"] for x in f.submissions(peer)] == [original["question"]["id"]]
+
+
+if __name__ == "__main__":
+    for case in (expired_reply, shared_window):
+        with f.session():
+            case()

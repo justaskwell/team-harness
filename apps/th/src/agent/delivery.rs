@@ -170,6 +170,12 @@ fn run_job(job: &Job) -> Result<()> {
         body: &r.body(job.reply),
         submitted: r.attempt(job.reply).is_some_and(|a| a.submitted),
     };
+    if target.gemini.is_some() {
+        if r.route.is_some() {
+            return Err(denied());
+        }
+        return super::gemini::deliver(target, &delivery, job, history_only(&r));
+    }
     if history_only(&r) {
         host::check_receipt(&delivery, job)
     } else {
@@ -338,6 +344,30 @@ impl Workers {
             && now().saturating_sub(a.updated) >= 30;
         startup || observing
     }
+    // Temporary UI contention never discards the original request. Age the
+    // checks while a user is working. A submitted attempt remains inspect-only.
+    fn desktop_due(a: &Attempt, issued: u64, time: u64) -> bool {
+        if a.stopped() || !matches!(a.error.as_deref(), Some("AGENT_HOST_PAUSED" | "BUSY")) {
+            return false;
+        }
+        let interval = match a.updated.saturating_sub(issued) {
+            0..=30 => 5,
+            31..=120 => 15,
+            121..=600 => 30,
+            _ => 60,
+        };
+        time.saturating_sub(a.updated) >= interval
+    }
+
+    fn worker_key(target: &super::store::Binding) -> &str {
+        // All Gemini conversations share the same application window.
+        if target.gemini.is_some() {
+            "gemini-window"
+        } else {
+            &target.thread
+        }
+    }
+
     pub fn admit(&mut self, r: &Record, rows: &[Record], network: &polling::Poller) -> Result<()> {
         if self.running.len() >= 4 {
             return Ok(());
@@ -346,7 +376,8 @@ impl Workers {
             return Ok(());
         };
         let target = r.endpoint(reply).ok_or_else(stale)?;
-        if self.running.contains_key(&target.thread) {
+        let worker_key = Self::worker_key(target);
+        if self.running.contains_key(worker_key) {
             return Ok(());
         }
         let mut retry_preflight = false;
@@ -356,7 +387,11 @@ impl Workers {
             }
             if a.owner.is_none() && !a.retry {
                 retry_preflight = self.retry_preflight(a);
-                if !retry_preflight && !self.reconcile(a) && !network.reconnected(r, a) {
+                let eligible = retry_preflight
+                    || self.reconcile(a)
+                    || network.reconnected(r, a)
+                    || target.gemini.is_some() && Self::desktop_due(a, r.issued, now());
+                if !eligible {
                     return Ok(());
                 }
             }
@@ -415,7 +450,7 @@ impl Workers {
         match spawned {
             Ok(child) => {
                 self.running.insert(
-                    target.thread.clone(),
+                    worker_key.to_owned(),
                     Running {
                         job,
                         child,
@@ -457,4 +492,35 @@ fn preflight_retry_is_bounded_and_cannot_repeat_a_possible_write() {
     a.native_id = None;
     workers.retried.insert(a.id.clone());
     assert!(!workers.retry_preflight(&a));
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_deferral_respects_age_and_never_resets_submission_or_stop() {
+    let mut a = Attempt::new();
+    a.error = Some("AGENT_HOST_PAUSED".into());
+    for (age, delay) in [(1, 5), (40, 15), (140, 30), (3600, 60)] {
+        a.updated = 100 + age;
+        assert!(!Workers::desktop_due(&a, 100, a.updated + delay - 1));
+        assert!(Workers::desktop_due(&a, 100, a.updated + delay));
+    }
+    a.submitted = true;
+    a.stage = "submitting".into();
+    assert!(Workers::desktop_due(&a, 100, a.updated + 60));
+    assert!(a.submitted);
+    for stage in ["pending_approval", "stopped", "completed"] {
+        a.stage = stage.into();
+        assert!(!Workers::desktop_due(&a, 100, u64::MAX));
+    }
+    a.stage = "blocked".into();
+    for code in [
+        "AGENT_ACCESS_REQUIRED",
+        "AGENT_HOST_APPROVAL",
+        "AGENT_OUTCOME_UNCERTAIN",
+        "AGENT_HOST_STOPPED",
+        "AGENT_HOST_PERMISSION_REQUIRED",
+    ] {
+        a.error = Some(code.into());
+        assert!(!Workers::desktop_due(&a, 100, u64::MAX));
+    }
 }

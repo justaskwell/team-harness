@@ -1,4 +1,4 @@
-//! Report observed user entry points without evaluating agent configuration.
+//! Report observed entry points without evaluating agent configuration.
 use crate::{Result, update, workspace};
 use serde_json::{Value, json};
 use std::{
@@ -12,6 +12,37 @@ fn location(var: &str, default: PathBuf) -> PathBuf {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or(default)
+}
+
+fn status(path: &Path) -> &'static str {
+    match path.symlink_metadata() {
+        Ok(m) if m.is_symlink() => "link",
+        Ok(m) if m.is_file() => "file",
+        Ok(m) if m.is_dir() => "directory",
+        Ok(_) => "other",
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "absent",
+        Err(_) => "unreadable",
+    }
+}
+
+// List the shared entry even when an individual host selects an override.
+// Metadata alone says nothing about a desktop's loading order or permissions.
+pub fn project_entries(dir: &Path, origin: &str) -> Vec<Value> {
+    [
+        "AGENTS.md",
+        "AGENTS.override.md",
+        "GEMINI.md",
+        "README.md",
+        "docs",
+        "repositories.yaml",
+    ]
+    .into_iter()
+    .filter_map(|name| {
+        let path = dir.join(name);
+        let status = status(&path);
+        (status != "absent").then(|| json!({"path":path,"status":status,"origin":origin}))
+    })
+    .collect()
 }
 
 pub fn entries(home: &Path) -> Vec<Value> {
@@ -50,20 +81,9 @@ pub fn entries(home: &Path) -> Vec<Value> {
     paths
         .into_iter()
         .filter_map(|path| {
-            let status = match path.symlink_metadata() {
-                Ok(m) if m.is_symlink() => "link",
-                Ok(m) if m.is_file() => "file",
-                Ok(m) if m.is_dir() => "directory",
-                Ok(_) => "other",
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    if path != home.join(".agents/skills") {
-                        return None;
-                    }
-                    "absent"
-                }
-                Err(_) => "unreadable",
-            };
-            Some(json!({"path":path,"status":status}))
+            let status = status(&path);
+            (status != "absent" || path == home.join(".agents/skills"))
+                .then(|| json!({"path":path,"status":status}))
         })
         .collect()
 }

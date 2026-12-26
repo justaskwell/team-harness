@@ -153,6 +153,14 @@ impl Server {
         if own_group {
             command.process_group(0);
         }
+        // The other desktop's private tool environment belongs to its host.
+        for (key, _) in std::env::vars_os() {
+            if key.as_encoded_bytes().starts_with(b"ANTIGRAVITY_")
+                || key.as_encoded_bytes().starts_with(b"AGY_")
+            {
+                command.env_remove(key);
+            }
+        }
         let mut process = command
             .args(["app-server", "--stdio"])
             .env_remove("CODEX_THREAD_ID")

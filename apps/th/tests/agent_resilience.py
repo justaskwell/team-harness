@@ -107,6 +107,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(204)
                 return
             state.reads.append(cmd["cursor"])
+            if state.issue_on_read is not None:
+                # Publish once at the first actual mailbox read. Later polls
+                # must see the original deadline, even after a restart.
+                item, lifetime = state.issue_on_read
+                state.issue_on_read = None
+                item["expires_at"] = int(time.time()) + lifetime
+                state.items.append(item)
             known = {item[0]: item[1] for item in cmd["known"]}
             start = 3 if cmd["cursor"] else 0
             items = [e for e in state.items[start:start+3]
@@ -519,11 +526,15 @@ def expired_while_offline(d, state):
     # retention period on the incoming exchange, with no clock override.
     rid = identifier()
     item = notice(d.enroll(), rid, "Expires before handoff")
-    item["expires_at"] = int(time.time()) + 4
-    state.items = [item]
+    # Startup and the first staggered poll can outlast the entire lifetime.
+    # The exchange must only start aging when the server first offers it.
+    state.issue_on_read = (item, 4)
     state.drop_ack = True
     d.cli("daemon", "start")
-    d.wait(rid, "ack interrupted", lambda r: r.get("blocker") == "MAILBOX_UNAVAILABLE")
+    before = d.wait(rid, "ack interrupted", lambda r: r.get("blocker") == "MAILBOX_UNAVAILABLE")
+    assert state.issue_on_read is None and state.actions.count("update") >= 1
+    assert not before["remote"]["received"] and not before["question_attempt"]
+    assert before["remote"]["expires_at"] == item["expires_at"]
     d.cli("daemon", "stop")
     time.sleep(max(0, item["expires_at"] + .1 - time.time()))
     state.drop_ack = False
@@ -533,6 +544,7 @@ def expired_while_offline(d, state):
     assert not row["authorized"] and not row["question_attempt"]
     d.cli("agent", "reply", rid, "Expired", denied="AGENT_ACCESS_REQUIRED")
     d.cli("agent", "recover", rid, denied="AGENT_ACCESS_REQUIRED")
+    assert row["remote"]["expires_at"] == before["remote"]["expires_at"]
     assert state.actions.count("update") == calls and not d.turns()
 
 
@@ -702,6 +714,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                       revalidate_at_capacity, late_denial, last_question_withdrawn, terminal_withdrawal, cleanup,
                       rejected, stall, collision, access, throttle, pause, unsupported):
             server.reads, server.actions, server.items, server.profiles = [], [], [], []
+            server.issue_on_read = None
             server.drop_info = server.drop_find = 0
             server.drop_applications = server.application_reads = 0
             server.retry_after = False

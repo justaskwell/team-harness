@@ -6,7 +6,7 @@ Use Git with a configured author identity for personal commits. Team adoption ne
 
 ### Install the Skill first
 
-Follow the [Codex setup](../README.md#start-with-the-th-skill). This option needs Node.js for `npx`. If you have the source locally, you can instead copy the complete `skills/th/` directory to an unused `~/.agents/skills/th/` path. Keep both scripts in that copy. In a fresh session ask the agent to identify its Skill and client. The standalone launcher looks for `th` on PATH and then `~/.th/bin/th`. With your approval, it can download a published client if both are absent. The standalone Skill stays under your control.
+Read the [official Skill](../skills/th/SKILL.md) from a trusted checkout. For hosts that load user Skills from `~/.agents/skills/`, you can copy the complete `skills/th/` directory to an unused `~/.agents/skills/th/` path. Keep both scripts in that copy. The [Codex installer example](../README.md#start-with-the-th-skill) uses Node.js for `npx`. In a fresh session ask the agent to identify its Skill and client. The standalone launcher looks for `th` on PATH and then `~/.th/bin/th`. With your approval, it can download a published client if both are absent. The standalone Skill stays under your control.
 
 ### Install the native client
 
@@ -65,6 +65,16 @@ th diff
 Keep workspace project notes in `docs/<project>/`, for example `docs/gateway/README.md`. Create the folder when needed. Link to documentation already maintained in the source repository. Use Git to commit documents locally. A team connection adds [selective publication](#share-a-tested-change) and sync. The [repository catalog template](../examples/workspace/repositories.yaml) starts empty at the workspace root.
 
 Keep everyday guidance in `AGENTS.md`. For a code project, `th repo add owner/name` records a GitHub project in `repositories.yaml`. Pass `--description "Local purpose"` to override the GitHub description. A blank override is rejected. Search offline with quoted terms such as `th skill search "release 检查"`. All terms must match, and exact names sort first. Read the catalog with `th repo list` or `th repo search <keyword>`. Use `th repo ensure owner/name` to obtain a checkout and `th repo sync owner/name` for an explicit update. These operations use your own GitHub CLI and Git access. Removing a catalog entry leaves the checkout on disk.
+
+## Continue in another desktop
+
+ChatGPT and Gemini Desktop are peers. Either can start a project, leave evidence and complete the next authorized change. Open the checkout in the other desktop with just the current goal and permissions. Use the same project files and Skill packages in both. This workflow also works offline without registering a conversation or running the daemon.
+
+Run `th doctor --json` in the task checkout. `project_entries` shows the paths, types and origins of observed guidance, READMEs, documentation directories and catalogs. An independent worktree uses its own entries and the enclosing workspace's. The list can show `GEMINI.md`, `AGENTS.override.md` and the shared `AGENTS.md` together. `instructions` retains the existing AGENTS selection with overrides. A path or user configuration in `agent_entries` cannot establish which instructions a desktop loaded. Check the actual source and resolve any conflicting guidance before relying on it.
+
+If automatic discovery misses a package, use `th skill search release` and `th doctor --skill check-release-notes --json`. Each matching source provides an absolute `guide` path to its `SKILL.md`. For ambiguous names, compare `th skill show <name> --source <directory>` for each source. Read the selected guide and verify the result on a safe input with the member's permissions. This needs no user-wide installation.
+
+For example, an author can record a decision in `docs/gateway/README.md` with the tested revision and a missing regression case. The next session can check the current changes, add the case and verify the fix. A prior test result gives evidence for that revision. Recheck uncertain effects and obtain any missing authorization before acting.
 
 ## Fill missing template files
 
@@ -134,7 +144,7 @@ Here `scripts/export.py` travels inside the Skill when selected. The workspace h
 
 Use `th schedule list` inside a registered workspace. To test a recurring check, [create a personal task or inspect a shared recipe](schedules.md). Test one run, review its result, then decide whether to approve recurring execution. Use [the user service](schedules.md#manage-the-user-service) to start automatic dispatch.
 
-On macOS the same service can [deliver messages between registered Codex conversations](agents.md). Team access requires an additional registration on each device.
+On macOS the same service can [deliver messages between registered ChatGPT and Gemini Desktop conversations](agents.md). Gemini Desktop delivery is experimental and local only. Team access uses the Codex interface with an additional registration on each device. Approving a schedule grants no permission to wake a conversation.
 
 ## Connect to a team
 

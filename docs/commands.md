@@ -172,9 +172,9 @@ Stop now and turn off automatic startup, keeping all approvals.
 
 ### th agent register
 
-Allow local wake-up of this conversation or add it to one team. Automatic turns use your Codex account.
+Allow local wake-up of a ChatGPT or Gemini Desktop conversation. Automatic turns can consume model usage.
 
-- `--team` — Connection alias or ID
+- `--team` — Connection alias or ID for ChatGPT via Codex only
 - `<name>` — Stable local name
 - `--charter` — Responsibility, required on local enrollment and replacement
 - `--doing` — Describe current activity locally
@@ -184,7 +184,7 @@ Allow local wake-up of this conversation or add it to one team. Automatic turns 
 
 Retire this binding and all team access or withdraw one team only.
 
-- `--team` — Connection alias or ID
+- `--team` — Connection alias or ID for ChatGPT via Codex only
 - `<name>` — Stable local name
 - `--revision` — Require the expected registration revision
 
@@ -192,7 +192,7 @@ Retire this binding and all team access or withdraw one team only.
 
 Browse or search by responsibility, name, project or activity.
 
-- `--team` — Connection alias or ID
+- `--team` — Connection alias or ID for ChatGPT via Codex only
 - `<text>` — Search the selected directory
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page
@@ -201,7 +201,7 @@ Browse or search by responsibility, name, project or activity.
 
 Save a question for a verified peer and notify the daemon.
 
-- `--team` — Connection alias or ID
+- `--team` — Connection alias or ID for ChatGPT via Codex only
 - `<target>` — Peer ID or unique name in this scope
 - `<text>` — Up to 8192 UTF-8 bytes, or - for stdin
 - `--request-id` — Stable UUID for an idempotent submission
@@ -210,7 +210,7 @@ Save a question for a verified peer and notify the daemon.
 
 Save a one-way notice and notify the daemon.
 
-- `--team` — Connection alias or ID
+- `--team` — Connection alias or ID for ChatGPT via Codex only
 - `<target>` — Peer ID or unique name in this scope
 - `<text>` — Up to 8192 UTF-8 bytes, or - for stdin
 - `--request-id` — Stable UUID for an idempotent submission
