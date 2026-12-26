@@ -47,3 +47,12 @@ fn team_recovery_and_isolation() {
         .expect("run isolated mailbox recovery checks");
     assert!(status.success());
 }
+
+#[test]
+fn local_desktop_deferral_and_expired_reply() {
+    let status = std::process::Command::new("python3")
+        .args(["-IB", "tests/agent_desktop.py", env!("CARGO_BIN_EXE_th")])
+        .status()
+        .expect("run isolated desktop admission checks");
+    assert!(status.success());
+}

@@ -519,8 +519,8 @@ impl Record {
                 .any(|a| a.error.as_deref() == Some(code))
     }
     pub fn expired(&self) -> bool {
-        self.route.is_some()
-            && (self.exchange.expires_at <= now() || self.mailbox_denied("MAILBOX_EXPIRED"))
+        self.exchange.expires_at <= now()
+            || self.route.is_some() && self.mailbox_denied("MAILBOX_EXPIRED")
     }
     pub fn attempt(&self, reply: bool) -> Option<&Attempt> {
         if reply {

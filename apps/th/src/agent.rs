@@ -157,7 +157,14 @@ impl Send {
                 if route.is_some() {
                     return Err(denied());
                 }
-                gemini::verify(target)?;
+                // A registered address can be saved while the window is busy.
+                // The worker still has to verify the actual account and target
+                // immediately before issuing a single send permit.
+                if let Err(e) = gemini::verify(target)
+                    && !matches!(e.code.as_str(), "AGENT_HOST_PAUSED" | "BUSY")
+                {
+                    return Err(e);
+                }
             } else {
                 let verified = host::verify(&target.thread)?;
                 if target.cwd != verified.cwd || target.account != verified.account {
@@ -294,6 +301,12 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
         "reply_delivered" | "delivered" => "Verify the result against the current goal.",
         _ if !allowed => "Check the original registrations, account and team access.",
         _ if !ready => "Delivery is paused. Use th daemon start when ready.",
+        _ if problem == Some("AGENT_HOST_PAUSED")
+            && r.endpoint(r.answer.is_some())
+                .is_some_and(|b| b.gemini.is_some()) =>
+        {
+            "Delivery is waiting for an available desktop. Preserve drafts and check pending decisions. Submitted attempts are only inspected."
+        }
         _ if problem.is_some() => {
             "Check the blocker and prior effects before using th agent recover."
         }

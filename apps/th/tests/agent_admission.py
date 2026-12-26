@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import sys
 import threading
+import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -61,6 +62,13 @@ def check(fault):
                 response = receive(server)
                 if checking:
                     assert json.loads(response)["pid"] == parent
+                    if fault == "expired":
+                        # The durable intent exists, but the worker is still
+                        # waiting for this response before its last live check.
+                        record = json.loads(path.read_text())
+                        assert record["route"] is None
+                        record["exchange"]["expires_at"] = int(time.time()) - 1
+                        f.replace_receipt(path, record)
                     if len(checks) == 1 and fault == "wrong":
                         response = b'{"protocol":1,"pid":0}'
                     if len(checks) == 1 and fault == "malformed":
@@ -94,11 +102,25 @@ def check(fault):
         assert len(adds) == 1 and adds[0]["clientUserMessageId"] == current["id"]
     else:
         assert not adds and current["stage"] == "submitting" and not current["native_id"]
-        assert current["error"] == ("INVALID_RECORD" if fault == "malformed" else "DAEMON_REQUIRED")
+        expected_error = {"malformed": "INVALID_RECORD", "expired": "AGENT_ACCESS_REQUIRED"}
+        assert current["error"] == expected_error.get(fault, "DAEMON_REQUIRED")
+    if fault == "expired":
+        status = f.agent(sender, "status", rid)
+        assert status["stage"] == "expired" and not status["authorized"] and not status["current_input"]
+        assert f.agent(sender, "recover", rid, reject=True) == "AGENT_ACCESS_REQUIRED"
+        # The same ID still denotes the expired request. A fresh, unrelated
+        # request to the same destination can run after service recovery.
+        replay = f.agent(sender, "tell", "owner", "Check once", "--request-id", rid)
+        assert replay["stage"] == "expired"
+        f.th("daemon", "restart")
+        other = f.agent(sender, "tell", "owner", "Fresh request")["request_id"]
+        fresh = f.wait(sender, other, "question_attempt", "completed")
+        assert attempt() == current
+        assert [x["clientUserMessageId"] for x in f.submissions(owner)] == [fresh["question_attempt"]["id"]]
     print("Worker admission", fault, "checks", len(checks), "submissions", len(adds))
 
 
 if __name__ == "__main__":
-    for fault in ("empty", "twice", "wrong", "malformed"):
+    for fault in ("empty", "twice", "wrong", "malformed", "expired"):
         with f.session():
             check(fault)

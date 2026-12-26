@@ -8,6 +8,7 @@ import Security
 typealias Element = AXUIElement
 enum Block: String, Error {
     case permission, window, focus, draft, identity, account, target, busy, uncertain
+    case locked, stopped, approval
 }
 
 func attribute(_ e: Element, _ key: String) -> CFTypeRef? {
@@ -34,8 +35,16 @@ func one(_ list: [Element], _ why: Block) throws -> Element {
     guard list.count == 1 else { throw why }
     return list[0]
 }
-func press(_ button: Element, _ why: Block) throws {
-    guard AXUIElementPerformAction(button, "AXPress" as CFString) == .success else { throw why }
+func locked(_ session: [String: Any]?) -> Bool {
+    guard let session, session[kCGSessionOnConsoleKey as String] as? Bool == true,
+        session[kCGSessionLoginDoneKey as String] as? Bool == true
+    else { return true }
+    return session["CGSSessionScreenIsLocked"] as? Bool == true
+}
+
+func stillAttached(_ parent: pid_t, worker: Bool = false) throws {
+    guard parent > 1, getppid() == parent, !worker || getpgrp() == parent else { throw Block.uncertain }
+    if locked(CGSessionCopyCurrentDictionary() as? [String: Any]) { throw Block.locked }
 }
 
 func authentic(_ pid: pid_t, _ identifier: String) -> Bool {
@@ -71,6 +80,38 @@ struct Address: Equatable {
     }
 }
 
+// Walking the accessibility tree can cross a user's navigation or keystroke.
+// Check the live address and focus again at the end of every composer lookup.
+func checkInput(_ target: Address, current: Address, expected: String, value: String?,
+                front: pid_t?, active: pid_t?) throws {
+    guard let front, front == active else { throw Block.focus }
+    guard current == target else { throw Block.target }
+    guard value == expected else { throw Block.draft }
+}
+
+// Gemini can put a native cancellation under "Agent said". Look only at
+// a standalone status group between the two empty groups in that turn.
+// Do not search for words in a response, tool output or an earlier turn.
+func nativeCancellation(_ text: String, surrounded: Bool) -> Bool {
+    surrounded && text == "User cancelled agent execution."
+}
+
+func needsApproval(_ labels: Set<String>) -> Bool {
+    !labels.isDisjoint(with: ["Allow", "Allow once", "Allow Once", "Approve", "Accept"])
+        && !labels.isDisjoint(with: ["Deny", "Reject", "Decline"])
+}
+
+func activity(_ headings: ArraySlice<String>) -> String {
+    if headings.contains(where: { ["Agent stopped", "Agent interrupted", "Stopped by you", "Interrupted"].contains($0) }) {
+        return "stopped"
+    }
+    if headings.contains(where: { ["Awaiting approval", "Approval required", "Permission required"].contains($0) }) {
+        return "approval"
+    }
+    if headings.contains("Agent working") { return "running" }
+    return headings.contains("Agent said") ? "completed" : "unknown"
+}
+
 // An earlier exact receipt can establish completion, never a live instruction.
 // Reject ambiguous duplicates rather than attributing a copied input to a turn.
 func receipt(headings: [String], matches: (Int) -> Bool) throws -> String {
@@ -82,17 +123,17 @@ func receipt(headings: [String], matches: (Int) -> Bool) throws -> String {
         guard i + 1 < end else { throw Block.target }
         guard matches(i + 1) else { continue }
         if matched != nil { return "unknown" }
-        let results = headings[(i + 2)..<end]
-        if results.contains("Agent working") {
-            matched = i == last ? "running" : "unknown"
-        } else {
-            matched = results.contains("Agent said") ? "completed" : "unknown"
-        }
+        let state = activity(headings[(i + 2)..<end])
+        matched = state == "running" && i != last ? "unknown" : state
     }
     if let matched { return matched }
-    let active = headings[(last + 2)...]
-    if active.contains("Agent working") { return "busy" }
-    return active.contains("Agent said") ? "absent" : "unknown"
+    switch activity(headings[(last + 2)...]) {
+    case "running": return "busy"
+    case "completed": return "absent"
+    case "approval": throw Block.approval
+    case "stopped": throw Block.stopped
+    default: return "unknown"
+    }
 }
 
 struct Desktop {
@@ -100,8 +141,11 @@ struct Desktop {
     let win: Element
     let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
     let pid: pid_t
+    let parent: pid_t
 
-    init(_ pid: pid_t) throws {
+    init(_ pid: pid_t, parent: pid_t) throws {
+        self.parent = parent
+        try stillAttached(parent)
         guard AXIsProcessTrusted() else { throw Block.permission }
         let hosts = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS")
         guard hosts.count == 1, hosts[0].processIdentifier == pid,
@@ -113,24 +157,46 @@ struct Desktop {
         win = try one(attribute(app, "AXWindows") as? [Element] ?? [], .window)
     }
 
+    func buttons(_ container: Element) -> Set<String> {
+        Set(find(container) { _, k in k == "AXButton" }.flatMap {
+            [string($0, "AXTitle"), string($0, "AXDescription")]
+        })
+    }
+
     func page() throws -> Element {
+        try stillAttached(parent)
         guard let front, front == NSWorkspace.shared.frontmostApplication?.processIdentifier else {
             throw Block.focus
         }
         guard let windows = attribute(app, "AXWindows") as? [Element], windows.count == 1,
-            CFEqual(windows[0], win), !children(win).contains(where: { role($0) == "AXSheet" })
+            CFEqual(windows[0], win)
         else { throw Block.window }
+        for e in children(win) where ["AXSheet", "AXDialog"].contains(role(e)) {
+            throw needsApproval(buttons(e)) ? Block.approval : Block.window
+        }
         return try one(find(win) { _, kind in kind == "AXWebArea" }, .window)
+    }
+
+    func press(_ button: Element, _ why: Block) throws {
+        try stillAttached(parent)
+        guard front == NSWorkspace.shared.frontmostApplication?.processIdentifier else { throw Block.focus }
+        guard AXUIElementPerformAction(button, "AXPress" as CFString) == .success else { throw why }
     }
 
     func composer(_ expected: Address, text: String = "") throws -> Element {
         let p = try page()
         guard try Address(p) == expected else { throw Block.target }
+        if let sidebar = children(p).first, children(sidebar).contains(where: {
+            role($0) == "AXGroup" && [string($0, "AXDescription"), string($0, "AXTitle")].contains("Settings")
+        }) { throw Block.window }
         let box = try one(
             find(p) { _, kind in ["AXTextArea", "AXTextField", "AXComboBox"].contains(kind) }, .draft)
         guard role(box) == "AXComboBox", string(box, "AXDescription") == "Message input",
-            attribute(box, "AXValue") as? String == text
+            CFEqual(p, try page())
         else { throw Block.draft }
+        try checkInput(expected, current: Address(p), expected: text,
+            value: attribute(box, "AXValue") as? String,
+            front: front, active: NSWorkspace.shared.frontmostApplication?.processIdentifier)
         return box
     }
 
@@ -139,7 +205,7 @@ struct Desktop {
         guard let sidebar = children(try page()).first else { throw Block.account }
         let button = try one(
             find(sidebar) { e, k in k == "AXButton" && string(e, "AXTitle") == "Settings" }, .account)
-        guard !children(try page()).isEmpty, try Address(page()) == current else { throw Block.focus }
+        _ = try composer(current)
         try press(button, .account)
         for _ in 0..<15 {
             usleep(80000)
@@ -176,7 +242,12 @@ struct Desktop {
         guard let sidebar = children(try page()).first else { throw Block.target }
         return try one(
             find(sidebar) { e, k in
-                k == "AXLink" && route(e)?.path == "/c/" + to.thread
+                guard k == "AXLink", let url = route(e), url.host == "127.0.0.1",
+                    url.path == "/c/" + to.thread
+                else { return false }
+                return !(url.queryItems ?? []).contains {
+                    $0.name == "tab" || ($0.name == "project" && $0.value != to.project)
+                }
             }, .target)
     }
 
@@ -216,7 +287,31 @@ struct Desktop {
                 k == "AXGroup" && children(e).prefix(3).contains { heading($0) == "Conversation Log" }
             }, .target)
         let rows = children(log)
-        return try receipt(headings: rows.map(heading)) { index in
+        var headings = rows.map(heading)
+        func emptyGroup(_ row: Element) -> Bool {
+            role(row) == "AXGroup" && children(row).isEmpty
+        }
+        var inAnswer = false
+        for i in rows.indices {
+            if headings[i] == "You said" { inAnswer = false }
+            if headings[i] == "Agent said" { inAnswer = true }
+            guard inAnswer, i > 0, i + 1 < rows.count, role(rows[i]) == "AXGroup" else { continue }
+            let line = children(rows[i])
+            guard line.count == 1, role(line[0]) == "AXStaticText" else { continue }
+            if nativeCancellation(string(line[0], "AXValue"),
+                surrounded: emptyGroup(rows[i-1]) && emptyGroup(rows[i+1])) {
+                headings[i] = "Agent stopped"
+            }
+        }
+        // A fresh approval can coexist with the running heading. Look for
+        // controls only inside this turn, never in a sidebar or another chat.
+        if let i = headings.lastIndex(of: "You said"), i + 2 < rows.count,
+            headings[(i+2)...].contains("Agent working"),
+            rows[(i+2)...].contains(where: { needsApproval(buttons($0)) })
+        {
+            headings.append("Approval required")
+        }
+        return try receipt(headings: headings) { index in
             if notice.isEmpty { return false }
             let parts = find(rows[index]) { _, kind in kind == "AXStaticText" }
             return parts.count == 1 && string(parts[0], "AXValue") == notice
@@ -226,22 +321,44 @@ struct Desktop {
     func send(_ target: Address, _ notice: String) throws -> String {
         guard !notice.isEmpty, try state(target, notice) == "absent" else { throw Block.busy }
         let input = try composer(target)
+        try stillAttached(parent, worker: true)
         _ = AXUIElementSetAttributeValue(input, "AXFocused" as CFString, kCFBooleanTrue)
         usleep(80000)
-        guard try CFEqual(input, composer(target)),
-            AXUIElementSetAttributeValue(input, "AXValue" as CFString, notice as CFString) == .success
+        guard try CFEqual(input, composer(target)) else { throw Block.draft }
+        try stillAttached(parent, worker: true)
+        var attempted = false
+        defer {
+            // Only undo our own exact, unsubmitted draft. Once the click may
+            // have landed, the native view is evidence and must be left alone.
+            if !attempted, let same = try? composer(target, text: notice), CFEqual(input, same) {
+                _ = AXUIElementSetAttributeValue(input, "AXValue" as CFString, "" as CFString)
+            }
+        }
+        guard AXUIElementSetAttributeValue(input, "AXValue" as CFString, notice as CFString) == .success
         else { throw Block.draft }
         usleep(260000)
-        let button = try one(
-            find(page()) { e, k in k == "AXButton" && string(e, "AXDescription") == "Send message" }, .uncertain)
-        guard attribute(button, "AXEnabled") as? Bool == true,
-            try CFEqual(input, composer(target, text: notice))
-        else { throw Block.uncertain }
+        func sendButton() throws -> Element {
+            let button = try one(
+                find(page()) { e, k in k == "AXButton" && string(e, "AXDescription") == "Send message" }, .busy)
+            guard attribute(button, "AXEnabled") as? Bool == true,
+                try CFEqual(input, composer(target, text: notice))
+            else { throw Block.draft }
+            return button
+        }
+        let button = try sendButton()
+        guard try state(target, notice) == "absent" else { throw Block.busy }
+        // Rust checks the live request and writes its submission intent before
+        // granting one click. No other action or copied prompt carries a grant.
+        FileHandle.standardOutput.write(Data("ready\n".utf8))
+        guard readLine() == "press" else { throw Block.uncertain }
+        guard try CFEqual(button, sendButton()) else { throw Block.focus }
+        try stillAttached(parent, worker: true)
+        attempted = true
         try press(button, .uncertain)
         for _ in 0..<24 {
             usleep(150000)
             let status = try state(target, notice)
-            if ["running", "completed"].contains(status) {
+            if ["running", "completed", "approval", "stopped"].contains(status) {
                 _ = try composer(target)
                 return status
             }
@@ -250,6 +367,7 @@ struct Desktop {
     }
 
     func run(target: Address, mode: String, notice: String, expected: String) throws {
+        if ["inspect", "send", "verify"].contains(mode), front == pid { throw Block.focus }
         let original = try Address(page())
         if original.thread == target.thread && original != target { throw Block.identity }
         if original != target {
@@ -273,7 +391,7 @@ struct Desktop {
             status = "verified"
         case "verify": status = "verified"
         case "send": status = try send(target, notice)
-        case "inspect": status = try state(target, notice)
+        case "inspect", "current": status = try state(target, notice)
         default: throw Block.target
         }
         print(token, status)
@@ -283,8 +401,9 @@ struct Desktop {
 #if !RECEIPT_TEST
     do {
         let env = ProcessInfo.processInfo.environment
-        guard let pid = pid_t(env["TH_PID"] ?? "") else { throw Block.identity }
-        try Desktop(pid).run(
+        guard let pid = pid_t(env["TH_PID"] ?? ""),
+            let parent = pid_t(env["TH_PARENT_PID"] ?? "") else { throw Block.identity }
+        try Desktop(pid, parent: parent).run(
             target: Address(thread: env["TH_THREAD"] ?? "", project: env["TH_PROJECT"] ?? ""),
             mode: env["TH_MODE"] ?? "", notice: env["TH_NOTICE"] ?? "", expected: env["TH_ACCOUNT"] ?? "")
     } catch let reason as Block {
