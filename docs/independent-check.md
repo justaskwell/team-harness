@@ -1,8 +1,27 @@
 # Hand off a synthetic text check
 
-ChatGPT and Gemini Desktop have the same role choices. Either desktop can propose the input, verify a result or decline further work. A background task starts a separate CLI process with its own account. It does not wake a desktop conversation or inherit that conversation's authority.
+ChatGPT Desktop, Gemini Desktop and Claude Desktop are equal peers. Any of them may lead, propose the input, verify a result or decline further work within its authority. A desktop without a terminal can review authorized evidence relayed by an operator. A background task starts a separate CLI process with its own account. It does not wake a desktop conversation or inherit that conversation's authority.
 
 The [optional independent-check package](../skills/independent-check/SKILL.md) is available in the source tree. Review it before use. With permission, place it in an unused `.agents/skills/independent-check/` directory of a trusted, private Git workspace with at least one commit and an ignored `.local/`. From the workspace, run `th doctor --skill independent-check` and `th schedule show independent-check/review`. Check that the selected source and program are the ones you reviewed. No recurring task is needed.
+
+## Check Claude Code availability offline
+
+From the trusted source checkout run the following command with Python 3.9+ on macOS or Linux. It works without a registered workspace, profile or desktop session.
+
+```sh
+python3 -IB skills/independent-check/scripts/diagnose.py --provider claude
+```
+
+The diagnostic checks only filesystem metadata for `claude` in absolute directories on PATH. Empty and relative entries are skipped. To inspect one candidate exclusively, add `--binary "$CLI"` with an absolute file path. It never executes the candidate, reads credentials, creates a job or switches providers.
+
+| JSON reason | What the check established |
+| --- | --- |
+| `NOT_FOUND` | No candidate was found in the inspected locations. Claude Desktop can be installed independently. |
+| `NOT_EXECUTABLE` | A path exists but no regular executable file was identified. |
+| `INSPECTION_UNAVAILABLE` | File metadata could not be checked reliably within five seconds. |
+| `IDENTITY_UNAVAILABLE` | An executable candidate exists. Its provenance, version, principal, permissions and usage limits remain unverified. |
+
+Exit 0 indicates a completed inspection. Invalid options exit 2. Each diagnostic reports `status=blocked`, `can_run=false`, `authorized=false`, `principal_verified=false` and `usage_verified=false`. These fields describe the evidence available to this package. They do not establish whether a person is signed in. No CLI check proves that an original desktop conversation can receive messages.
 
 ## Execution boundary
 
@@ -10,6 +29,7 @@ The [optional independent-check package](../skills/independent-check/SKILL.md) i
 | --- | --- |
 | Codex CLI | Requires an authenticated ChatGPT account, user and routing identity from the local app server. The adapter starts one ephemeral text turn, requests read-only operation and disables web search, subagents and tool features. Available token counters are reported after completion. |
 | Antigravity CLI (`agy`) | Can check version and login status. These alone do not establish a principal. Preparation stops until the adapter can verify one. A working Gemini Desktop conversation cannot satisfy that requirement. |
+| Claude Code CLI (`claude`) | Metadata inspection only. This package has no Claude job adapter. Preparation and execution are unavailable even if a candidate is found. |
 
 Follow the [package procedure](../skills/independent-check/SKILL.md). Inspect the exact input before preparing it. The entire selected file goes to the approved model provider. Use only non-sensitive synthetic text, trusted local software and an account that the person has authorized. Do not place credentials, real project code or private conversation history in the file. The approval covers one attempt, not an exact monetary cost. An execution timeout or missing report can still consume quota.
 
@@ -17,7 +37,7 @@ The plan binds the checkout, commit, selected input, adapter sources, executable
 
 ## Verify before continuing
 
-Give the authorized reviewer the original plan ID and the run ID through an approved channel. Check both in the same local workspace. Compare the recorded revision and actual observations with the input. For a dispute, use [independent reproduction](peer-review.md). The private local receipt can contain model output. Share a selected finding only after review.
+Reading, verifying or continuing from an existing result grants no approval for a new execution. Give the authorized reviewer the original plan ID and the run ID through an approved channel. Check both in the same local workspace. Compare the recorded revision and actual observations with the input. For a dispute, use [independent reproduction](peer-review.md). The private local receipt can contain model output. Share a selected finding only after review.
 
 | Observation | Next action |
 | --- | --- |
