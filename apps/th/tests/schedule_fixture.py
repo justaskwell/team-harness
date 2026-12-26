@@ -105,6 +105,8 @@ def commands():
         assert "Usage:" in invoke(CLI, "schedule", name, "--help")
         schema = th("schema", "schedule", name)["operations"][0]
         assert schema["id"] == f"schedule.{name}" and schema["authority"] == "local", schema
+        if name in ("run", "enable", "logs", "show", "status", "list"):
+            assert {"coverage", "verification_required", "with_secrets"} <= schema["task_report"].keys()
         if name in ("run", "enable"):
             assert "TH_RUN_ID" in schema["child_environment"]
             assert "TH_RUN_ID" in invoke(CLI, "schedule", name, "--help")
@@ -817,6 +819,47 @@ def rescan():
         th("daemon", "disable", cwd=home)
 
 
+def report_progress():
+    path = root / "partial.sh"
+    path.write_text("cat status.json\nif test -e interrupted; then exit 7; fi\n")
+    apply("add", "partial", "--cron", CRON, "--", "sh", path.name)
+    payload = root / "status.json"
+    partial = {"coverage": "incomplete", "verification_required": True}
+    complete = {"coverage": "complete", "verification_required": False}
+    cases = [
+        (0, partial, partial),
+        (2, partial, partial),
+        (47, complete, complete),
+        (1, {}, {}),
+        (2, {"coverage": SECRET, "verification_required": True}, {"verification_required": True}),
+        (0, {"coverage": "incomplete", "verification_required": 1}, {"coverage": "incomplete"}),
+        (0, {"coverage": [], "verification_required": "false"}, {}),
+    ]
+    for count, fields, expected in cases:
+        payload.write_text(json.dumps(dict(fields, findings=count, extra=SECRET)))
+        run = apply("run", "partial")
+        logged, = job("logs", "partial", "--run", run["run_id"])["items"]
+        for row in (run, logged, job("status", "partial")["last_run"]):
+            assert row["findings"] == count
+            assert row["outcome"] == ("findings" if count else "success")
+            assert {k: row[k] for k in partial if k in row} == expected, row
+    assert not job("logs", "partial", "--failed")["items"]
+    payload.write_text('{"findings":3,"summary":"Done","coverage":"complete","coverage":"incomplete"}')
+    duplicate = apply("run", "partial")
+    assert duplicate["findings"] == 3 and duplicate["summary"] == "Done" and "coverage" not in duplicate
+    payload.write_text(json.dumps(dict(partial, findings=0)))
+    run_text = invoke(CLI, "schedule", "run", "partial", "--apply")
+    assert "incomplete" in run_text and "Verify" in run_text, run_text
+    status = invoke(CLI, "schedule", "status")
+    assert any("partial" in line and "incomplete" in line for line in status.splitlines()), status
+    logs = invoke(CLI, "schedule", "logs", "partial", "--limit", "1")
+    assert "coverage" in logs and "incomplete" in logs and "verification required" in logs
+    (root / "interrupted").touch()
+    failed = apply("run", "partial", code=1, error="SCHEDULE_RUN_FAILED")
+    assert failed["findings"] is None and not partial.keys() & failed.keys()
+    assert len(job("logs", "partial", "--failed")["items"]) == 1
+
+
 def findings_reports():
     path = root / "report.sh"
     path.write_text('cat report.json\nif test -e fail; then exit 7; fi\n')
@@ -909,6 +952,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
     with worker_parent() as parent:
         recurring(parent)
         coexistence()
+    report_progress()
     findings_reports()
     log_retention()
     assert not (root / "leaked").exists()

@@ -235,7 +235,7 @@ fn schedule() -> Command {
             direct(command("remove","Retire local settings while keeping Skill files").arg(name())),
             reviewed(command("run","Run once without changing the schedule")),
             paged(command("status","Compare saved and loaded revisions, daemon readiness and run results").arg(name().required(false))),
-            paged(command("logs","Inspect recent run summaries, newest first")
+            paged(command("logs","Inspect recent runs, including reported coverage and verification needs, newest first")
                 .arg(arg("task", "Personal name or skill/task. Required unless --failed is set")
                     .required(false).required_unless_present("failed"))
                 .arg(opt("run","Filter by one run ID"))
@@ -614,6 +614,13 @@ fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
     }
     if id.starts_with("schedule.") {
         v["workspace_required"] = json!(true);
+        if effect(id) == "inspect" || matches!(id, "schedule.run" | "schedule.enable") {
+            v["task_report"] = json!({
+                "coverage":"Optional complete or incomplete. Missing means unknown.",
+                "verification_required":"Optional boolean. If true, verify effects before continuing. No report authorizes a retry.",
+                "with_secrets":"Only the findings count is retained."
+            });
+        }
         if matches!(id, "schedule.run" | "schedule.enable") {
             v["child_environment"] = json!({
                 "TH_RUN_ID":"The run_id recorded before this start",

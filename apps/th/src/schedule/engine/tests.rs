@@ -217,13 +217,49 @@ fn preserve_exit_and_bound_output() {
 }
 
 #[test]
+fn secrets_run_retains_only_the_count_from_a_report() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("entry.sh"),
+        r#"test "$TH_SECRETS_CONTEXT" = synthetic || exit 1
+printf '{"findings":2,"summary":"private-output","coverage":"incomplete","verification_required":true}'"#,
+    )
+    .unwrap();
+    let task = personal(&["sh", "entry.sh"]);
+    let plan = inspect(root, &task).unwrap();
+    let copy = stage(root, &task, &plan).unwrap();
+    let table = crate::secrets::Table {
+        entries: th_secrets::Entries::new(),
+        revision: "1".into(),
+        team: "test".into(),
+        binding: "synthetic".into(),
+        checked_at: "2026-01-01T00:00:00Z".into(),
+    };
+    let result = process::run(
+        root,
+        &task,
+        &plan,
+        copy.path(),
+        "test-run",
+        None,
+        Some(table),
+    )
+    .unwrap();
+    assert_eq!(result["findings"], 2);
+    for field in ["summary", "coverage", "verification_required"] {
+        assert!(result.get(field).is_none());
+    }
+}
+
+#[test]
 fn bound_process_group_and_cleanup_after_leader_exit() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     for (last, expected) in [("wait", "timeout"), ("exit 0", "success")] {
         fs::write(
             root.join("entry.sh"),
-            format!("(sleep 2 && touch leaked) &\n{last}\n"),
+            format!("echo '{{\"findings\":0,\"coverage\":\"complete\"}}'\n(sleep 2 && touch leaked) &\n{last}\n"),
         )
         .unwrap();
         let mut task = personal(&["sh", "entry.sh"]);
@@ -231,6 +267,7 @@ fn bound_process_group_and_cleanup_after_leader_exit() {
         let start = Instant::now();
         let result = execute(root, &task, &inspect(root, &task).unwrap()).unwrap();
         assert_eq!(result["outcome"], expected, "{result}");
+        assert_eq!(result.get("coverage").is_some(), expected == "success");
         assert!(start.elapsed() < Duration::from_secs(5));
         assert!(!root.join("leaked").exists());
     }

@@ -551,6 +551,30 @@ fn secret_output(op: &str, data: &Value) -> Option<String> {
     Some(out)
 }
 
+fn finished_task(data: &Value) -> String {
+    let mut out = format!("{} finished. Schedule unchanged.\n", cell(&data["task"]));
+    if let Some(n) = data["findings"].as_u64() {
+        let _ = writeln!(out, "Findings  {n}");
+    }
+    if let Some(coverage) = data["coverage"].as_str() {
+        let _ = writeln!(out, "Reported coverage  {}", single_line(coverage));
+    }
+    if data["verification_required"] == true {
+        let _ = writeln!(
+            out,
+            "Verify the effects of run {} before continuing.",
+            cell(&data["run_id"])
+        );
+    }
+    if let Some(s) = data["summary"].as_str() {
+        let _ = writeln!(out, "{}", escape(s, false));
+    }
+    if !data["log_warning"].is_null() {
+        out.push_str("Could not save the run log.\n");
+    }
+    out
+}
+
 pub fn list(op: &str, data: Value) -> String {
     if let Some(out) = secret_output(op, &data) {
         return out;
@@ -622,19 +646,7 @@ pub fn list(op: &str, data: Value) -> String {
                 cell(&data["next_run_at"])
             );
         }
-        "schedule.run" if data["outcome"].is_string() => {
-            let mut out = format!("{} finished. Schedule unchanged.\n", cell(&data["task"]));
-            if let Some(n) = data["findings"].as_u64() {
-                let _ = writeln!(out, "Findings  {n}");
-            }
-            if let Some(s) = data["summary"].as_str() {
-                let _ = writeln!(out, "{}", escape(s, false));
-            }
-            if !data["log_warning"].is_null() {
-                out.push_str("Could not save the run log.\n");
-            }
-            return out;
-        }
+        "schedule.run" if data["outcome"].is_string() => return finished_task(&data),
         "schedule.show" | "schedule.status" if data["task"].is_string() => {
             let mut out = String::new();
             schedule_guidance(&mut out, &data);
@@ -719,7 +731,17 @@ fn table(op: &str, data: Value) -> String {
                     "outcome" if item["active_run"].is_object() => {
                         cell(&item["active_run"]["outcome"])
                     }
-                    "outcome" => cell(&item["last_run"]["outcome"]),
+                    "outcome" => {
+                        let last = &item["last_run"];
+                        let mut state = cell(&last["outcome"]);
+                        if last["coverage"] == "incomplete" {
+                            state.push_str(" (incomplete)");
+                        }
+                        if last["verification_required"] == true {
+                            state.push_str(" (verify)");
+                        }
+                        state
+                    }
                     _ => cell(&item[*key]),
                 })
                 .collect(),

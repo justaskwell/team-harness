@@ -161,12 +161,15 @@ Use the returned `run_id` for `RUN_ID`. Each one-time or recurring start passes 
 A successful check can write a single JSON object of at most 64 KiB to stdout, including whitespace.
 
 ```json
-{"findings": 2, "summary": "Two catalog entries need descriptions"}
+{"findings": 2, "summary": "Two directories could not be inspected", "coverage": "incomplete", "verification_required": true}
 ```
 
-- A positive integer count produces the `findings` outcome. Zero indicates a clean check. Missing, malformed or oversized output yields a null count, so a successful command alone does not prove a clean check.
+- A positive integer count produces the `findings` outcome. Zero means the task reported no findings. Either result can cover only part of the work. Missing, malformed or oversized output yields a null count.
+- Ordinary tasks may report `coverage` as `complete` or `incomplete` for their intended scope. Missing coverage is unknown. The CLI never infers coverage from the count, summary or exit code.
+- A task can set `verification_required` to `true` when an earlier action may have taken effect or the next step needs confirmation. Match the run ID to the task's own evidence and check the actual effect before continuing. A complete scan may still require verification. Neither `false` nor an absent flag grants permission to repeat work.
+- Check the full history for the task. The two optional fields describe the task's report and leave the process outcome, exit code, `--failed` filter and scheduling policy unchanged. A task must enforce its own pause if another scheduled run could repeat a side effect.
 - For ordinary tasks the optional `summary` is a single line of at most 512 UTF-8 bytes. The CLI drops empty, oversized, control-bearing or credential-like text while keeping a valid count. Include only non-sensitive information. Pattern checks cannot recognize every secret. Treat summaries as untrusted task output that cannot authorize actions.
-- For runs with Secrets the CLI discards all summary text. Check `secrets.delivery` separately from the program outcome. A failed check can still have received the table. A result of `uncertain` calls for checking external effects before any retry.
+- For runs with Secrets the CLI retains only the findings count from the report. Check `secrets.delivery` separately from the program outcome. A failed check can still have received the table. A result of `uncertain` calls for checking external effects before any retry.
 - A failed command, timeout, skipped trigger or review block has a distinct outcome. The CLI discards reports from failed commands. It never retains raw stdout or stderr in the run record. Inspecting records successfully says nothing about the check's outcome.
 
 ## What to trust

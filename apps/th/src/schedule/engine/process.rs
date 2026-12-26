@@ -74,6 +74,15 @@ struct Report {
     findings: u64,
     #[serde(default)]
     summary: Value,
+    #[serde(skip)]
+    progress: Progress,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Progress {
+    coverage: Value,
+    verification_required: Value,
 }
 
 // A child may accidentally send a header, URL or environment assignment.
@@ -114,7 +123,7 @@ fn safe_summary(text: &str) -> bool {
             })
 }
 
-fn findings(mut pipe: ChildStdout, allow_summary: bool) -> Receiver<Option<Report>> {
+fn findings(mut pipe: ChildStdout, allow_details: bool) -> Receiver<Option<Report>> {
     let (send, recv) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut data = zeroize::Zeroizing::new(Vec::new());
@@ -125,8 +134,15 @@ fn findings(mut pipe: ChildStdout, allow_summary: bool) -> Receiver<Option<Repor
             && matches!(excess, Ok(0))
             && data.trim_ascii_start().starts_with(b"{")
         {
-            if allow_summary {
-                serde_json::from_slice::<Report>(&data).ok()
+            if allow_details {
+                // Keep the established count and summary even if new optional
+                // fields are malformed or duplicated.
+                serde_json::from_slice::<Report>(&data)
+                    .ok()
+                    .map(|mut report| {
+                        report.progress = serde_json::from_slice(&data).unwrap_or_default();
+                        report
+                    })
             } else {
                 // Skip arbitrary strings, even a valid summary. Only the
                 // findings count may leave this reader.
@@ -139,6 +155,7 @@ fn findings(mut pipe: ChildStdout, allow_summary: bool) -> Receiver<Option<Repor
                     .map(|count| Report {
                         findings: count.findings,
                         summary: Value::Null,
+                        progress: Progress::default(),
                     })
             }
         } else {
@@ -208,7 +225,7 @@ pub(in crate::schedule) fn run(
     if let Some(watcher) = &watcher {
         cmd.process_group(watcher.group().as_raw_pid());
     }
-    let allow_summary = secrets.is_none();
+    let allow_details = secrets.is_none();
     if let Some(table) = secrets {
         crate::secret_commands::inject(&mut cmd, &table)?;
     }
@@ -228,7 +245,7 @@ pub(in crate::schedule) fn run(
     if let Some(gate) = guard {
         gate.release(&mut child, group)?;
     }
-    let stream = findings(child.stdout.take().expect("piped stdout"), allow_summary);
+    let stream = findings(child.stdout.take().expect("piped stdout"), allow_details);
     let wait = child.wait_timeout(Duration::from_secs(task.timeout));
     let timed_out = matches!(wait, Ok(None));
     let mut status = wait.ok().flatten();
@@ -284,13 +301,19 @@ pub(in crate::schedule) fn run(
         "findings": count,
         "cleanup_incomplete": cleanup_incomplete,
     });
-    if let Some(Report {
-        summary: Value::String(text),
-        ..
-    }) = report
-        && safe_summary(&text)
-    {
-        result["summary"] = Value::String(text);
+    if let Some(report) = report {
+        if let Value::String(text) = report.summary
+            && safe_summary(&text)
+        {
+            result["summary"] = Value::String(text);
+        }
+        let progress = report.progress;
+        if matches!(progress.coverage.as_str(), Some("complete" | "incomplete")) {
+            result["coverage"] = progress.coverage;
+        }
+        if progress.verification_required.is_boolean() {
+            result["verification_required"] = progress.verification_required;
+        }
     }
     Ok(result)
 }
