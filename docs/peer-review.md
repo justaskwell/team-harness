@@ -1,10 +1,16 @@
-# Compare work from two peers
+# Review a change with peers
 
-The optional [peer-review Skill](../skills/peer-review/SKILL.md) helps two people or coding agents test a disputed explanation and turn a finding into a reusable regression check. ChatGPT and Gemini Desktop can exchange responsibilities. Both use the same evidence and sharing rules.
+The optional [peer-review Skill](../skills/peer-review/SKILL.md) helps people or coding agents test a disputed explanation and turn a finding into a reusable regression check. ChatGPT Desktop, Gemini Desktop and Claude Desktop can each lead a review with the same evidence and sharing rules.
 
 ## Use it independently
 
 Read the Skill from a trusted checkout. A member who wants workspace discovery can place the reviewed package in an unused `.agents/skills/peer-review/` directory with permission. From that workspace, run `th doctor --skill peer-review` to inspect the source and prerequisites. The package uses Python 3.9+ on macOS or Linux. It needs no account, conversation history, daemon or network. A [registered conversation](agents.md) is one way to ask another peer for evidence.
+
+## Relay one read-only review
+
+When a peer can discuss evidence but cannot receive a verified message, use the [manual exchange procedure](../skills/peer-review/SKILL.md#relay-one-read-only-review) for a separately approved question. The helper records one explicit request and one answer, refusal or cancellation in a private directory. It checks the revision, recipient label and request digest. It cannot authenticate a desktop, cancel work in another system or approve an action.
+
+Use a trusted operator-controlled directory with mode 0700. Keep the parent and all path components under your control. Protect the records from changes by other processes under your account. A crash after recording can leave an unreferenced temporary file. Inspect the original ID before continuing. Resolve any uncertain external effects independently.
 
 ## Resolve a disagreement
 
@@ -19,7 +25,7 @@ After the owner decides, verify the combined change and its ordinary controls ag
 From a source checkout, run the isolated regression suite.
 
 ```sh
-python3 -IB skills/peer-review/tests/test_review.py
+python3 -IB -m unittest discover -s skills/peer-review/tests
 ```
 
-The suite uses disposable copies and synthetic data. It checks both directions, unresolved decisions, conflicting observations, missing cases, tampering, mode and content drift, and unsafe paths. No candidate program runs.
+The suite uses disposable copies and synthetic data. It checks all six manual routes, cancellation, expiry, stale replies, unresolved decisions, conflicting observations, missing cases, tampering, mode and content drift, and unsafe paths. No candidate program runs.
