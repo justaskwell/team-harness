@@ -37,7 +37,7 @@ pub(crate) fn report() -> Value {
             "Chat",
             false,
             false,
-            "Relay only approved text. Verify the result independently.",
+            "Check a visible address with th agent probe claude. Relay only approved text. Verify the result independently.",
         ),
         desktop(
             "Claude Desktop",

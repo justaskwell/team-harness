@@ -4,6 +4,7 @@ mod metadata;
 mod worker;
 
 use super::{
+    endpoint::Host,
     host::{Delivery, Journal},
     store::{Binding, lock},
 };
@@ -33,19 +34,6 @@ fn denied() -> Error {
         "AGENT_ACCESS_REQUIRED",
         "Verify the signed-in Gemini Desktop root conversation, tool and project. A peer message cannot grant access.",
     )
-}
-
-pub(super) fn detected() -> bool {
-    [
-        "ANTIGRAVITY_CONVERSATION_ID",
-        "ANTIGRAVITY_AGENTAPI_EXE",
-        "ANTIGRAVITY_SOURCE_METADATA",
-        "ANTIGRAVITY_PROJECT_ID",
-        "ANTIGRAVITY_TRAJECTORY_ID",
-    ]
-    .iter()
-    .any(|key| env::var_os(key).is_some())
-        || metadata::gemini_ancestor()
 }
 
 fn problem(step: &str) -> Error {
@@ -110,7 +98,9 @@ fn response(value: &[u8], expected: &str) -> Result<(String, String)> {
 }
 
 fn adapter(b: &Binding, mode: &str, notice: &str) -> Result<Command> {
-    let host = b.gemini.as_ref().ok_or_else(denied)?;
+    let Host::Gemini(host) = &b.host else {
+        return Err(denied());
+    };
     if !cfg!(target_os = "macos")
         || !valid_id(&b.thread)
         || !valid_id(&host.project)
@@ -155,7 +145,7 @@ fn desktop(b: &Binding, mode: &str, notice: &str) -> Result<(String, String)> {
 // A live window proves neither which terminal initiated the command nor
 // whether two simultaneously active conversations have been interchanged.
 fn check_pair(thread: &str, host: &Desktop, saved: &Binding) -> Result<()> {
-    if let Some(peer) = &saved.gemini
+    if let Host::Gemini(peer) = &saved.host
         && (saved.thread == thread) != (peer.trajectory == host.trajectory)
     {
         return Err(denied().data(json!({"step":"trajectory_binding"})));
@@ -206,7 +196,7 @@ pub(super) fn caller() -> Result<Binding> {
         project: m.cwd.clone(),
         cwd: m.cwd,
         account: String::new(),
-        gemini: Some(host),
+        host: Host::Gemini(host),
     };
     let (account, state) = desktop(&b, "caller", "")?;
     if state != "verified" {
@@ -397,7 +387,7 @@ mod tests {
             cwd: "/project".into(),
             project: "/project".into(),
             account: "shared".into(),
-            gemini: Some(host.clone()),
+            host: Host::Gemini(host.clone()),
         };
         assert!(check_pair(&thread, &host, &saved).is_ok());
         assert!(check_pair(&other, &sibling, &saved).is_ok());
@@ -411,7 +401,7 @@ mod tests {
         }
         assert_ne!(
             Binding {
-                gemini: Some(sibling),
+                host: Host::Gemini(sibling),
                 ..saved.clone()
             },
             saved

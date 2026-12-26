@@ -84,3 +84,74 @@ fn capabilities_are_offline_and_separate_desktop_authority_from_runners() {
     assert!(!dir.path().join(".th").exists());
     assert!(!dir.path().join("unexpected").exists());
 }
+
+#[test]
+fn claude_probe_requires_an_explicit_target_and_preserves_offline_inspection() {
+    let temp = tempfile::tempdir().unwrap();
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_th"))
+            .env_clear()
+            .env("HOME", temp.path())
+            .env("PATH", temp.path())
+            .env("CLAUDECODE", "1")
+            .current_dir(temp.path())
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap()
+    };
+    for args in [
+        vec!["agent", "probe", "claude"],
+        vec![
+            "agent",
+            "probe",
+            "claude",
+            "--conversation",
+            "private-input",
+        ],
+        vec![
+            "agent",
+            "probe",
+            "claude",
+            "--conversation",
+            "00000000-0000-0000-0000-000000000000",
+        ],
+        vec![
+            "agent",
+            "probe",
+            "claude",
+            "--conversation",
+            "13c7411d-10fd-4541-9941-5b24eaf5bd2a",
+            "--team",
+            "example",
+        ],
+        vec![
+            "agent",
+            "probe",
+            "claude",
+            "--conversation",
+            "13c7411d-10fd-4541-9941-5b24eaf5bd2a",
+            "--workspace",
+            ".",
+        ],
+    ] {
+        let output = cli(&args);
+        assert_eq!(output.status.code(), Some(2));
+        for bytes in [output.stdout, output.stderr] {
+            assert!(!String::from_utf8_lossy(&bytes).contains("private-input"));
+        }
+    }
+    let schema = cli(&["schema", "agent.probe"]);
+    assert!(schema.status.success());
+    let index: Value = serde_json::from_slice(&schema.stdout).unwrap();
+    let op = &index["data"]["operations"][0];
+    assert_eq!(op["effect"], "inspect");
+    assert_eq!(op["workspace_required"], false);
+    let ready = cli(&["status", "--for", "agent.probe"]);
+    assert!(ready.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&ready.stdout).unwrap()["data"]["prerequisites_met"],
+        true
+    );
+    assert!(temp.path().read_dir().unwrap().next().is_none());
+}

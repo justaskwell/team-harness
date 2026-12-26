@@ -40,12 +40,15 @@ impl Reader {
     }
 }
 pub(super) fn caller_with_reader() -> Result<(Binding, Reader)> {
-    if super::gemini::detected() {
-        let binding = super::gemini::caller()?;
-        return Ok((binding.clone(), Reader::Gemini(binding)));
-    }
-    let thread = env::var("CODEX_THREAD_ID").map_err(|_| denied())?;
-    let thread = parse(&thread).map_err(|_| denied())?;
+    use super::ancestry::{Source, source};
+    let thread = match source(false)? {
+        Source::Gemini => {
+            let binding = super::gemini::caller()?;
+            return Ok((binding.clone(), Reader::Gemini(binding)));
+        }
+        Source::Codex(id) => parse(id.to_str().ok_or_else(denied)?).map_err(|_| denied())?,
+        _ => return Err(denied()),
+    };
     let current = env::current_dir()?.canonicalize()?;
     let (found, reader) = host::Reader::open(&thread)?;
     let root = project(&found.cwd).unwrap_or_else(|| found.cwd.clone());
@@ -54,7 +57,7 @@ pub(super) fn caller_with_reader() -> Result<(Binding, Reader)> {
     }
     Ok((
         Binding {
-            gemini: None,
+            host: super::endpoint::Host::Codex,
             thread,
             cwd: found.cwd,
             project: root,
@@ -109,7 +112,7 @@ fn enroll(reg: &mut Registry, m: &ArgMatches, b: Binding, name: &str) -> Result<
     if reg
         .peers
         .iter()
-        .any(|p| p.binding.thread == b.thread && p.profile.name != name)
+        .any(|p| p.binding.same_conversation(&b) && p.profile.name != name)
     {
         return Err(Error::new(
             4,
@@ -122,7 +125,10 @@ fn enroll(reg: &mut Registry, m: &ArgMatches, b: Binding, name: &str) -> Result<
             if replace.as_deref() != Some(&p.profile.revision) {
                 return Err(Error::new(4,"AGENT_REPLACEMENT_REQUIRED","Review the current project and revision before using --replace REV with a charter.").data(json!({"name":name,"peer_id":p.profile.peer_id,"project":p.binding.project,"revision":p.profile.revision})));
             }
-            if p.binding.project != b.project || p.binding.account != b.account {
+            if !p.binding.same_host(&b)
+                || p.binding.project != b.project
+                || p.binding.account != b.account
+            {
                 return Err(denied());
             }
             p.profile.revision = uuid();

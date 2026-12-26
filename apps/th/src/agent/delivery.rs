@@ -1,9 +1,9 @@
 //! The daemon issues a durable attempt before spawning a worker. Only that
 //! attempt may submit. Queue and turn observations survive cancellation.
 use super::{
-    host::{self, Journal},
+    host::Journal,
     mailbox, polling,
-    store::{Attempt, Record, Registry, denied, group_live, lock, now, parse, stale},
+    store::{Attempt, Binding, Record, Registry, denied, group_live, lock, now, parse, stale},
 };
 use crate::{Error, Result, daemon};
 use nix::{
@@ -21,7 +21,7 @@ use std::{
 struct Job {
     id: String,
     attempt: String,
-    thread: String,
+    target: Binding,
     reply: bool,
 }
 impl Job {
@@ -57,7 +57,8 @@ impl Job {
     fn live(&self) -> Result<Record> {
         let r = Record::get(&self.id)?;
         let a = r.attempt(self.reply).ok_or_else(stale)?;
-        if a.id != self.attempt
+        if r.endpoint(self.reply) != Some(&self.target)
+            || a.id != self.attempt
             || a.owner != Some(std::process::id())
             || a.stopped()
             || r.work_direction() != Some(self.reply)
@@ -70,7 +71,7 @@ impl Job {
 }
 impl Journal for Job {
     fn lock(&self) -> Result<File> {
-        lock(&format!("destination-{}", parse(&self.thread)?))
+        self.target.lock_destination()
     }
     fn check(&self) -> Result<()> {
         daemon::worker_parent()?;
@@ -98,7 +99,7 @@ impl Journal for Job {
             let Some(reply) = r.direction() else {
                 return false;
             };
-            r.endpoint(reply).is_some_and(|b| b.thread == self.thread)
+            r.endpoint(reply) == Some(&self.target)
                 && r.attempt(reply)
                     .is_some_and(|a| a.id == attempt && a.submitted && !a.stopped() && !a.stalled())
                 && reg.authorized(&r)
@@ -162,25 +163,15 @@ fn run_job(job: &Job) -> Result<()> {
         r = job.live()?;
     }
     let target = r.endpoint(job.reply).ok_or_else(stale)?;
-    let delivery = host::Delivery {
-        thread: &target.thread,
-        cwd: &target.cwd,
-        account: &target.account,
-        attempt: &job.attempt,
-        body: &r.body(job.reply),
-        submitted: r.attempt(job.reply).is_some_and(|a| a.submitted),
-    };
-    if target.gemini.is_some() {
-        if r.route.is_some() {
-            return Err(denied());
-        }
-        return super::gemini::deliver(target, &delivery, job, history_only(&r));
+    if r.route.is_some() && !target.accepts_team() {
+        return Err(denied());
     }
-    if history_only(&r) {
-        host::check_receipt(&delivery, job)
-    } else {
-        host::deliver(delivery, job)
-    }
+    target.deliver(
+        &r.body(job.reply),
+        r.attempt(job.reply).ok_or_else(stale)?,
+        job,
+        history_only(&r),
+    )
 }
 pub fn worker(id: &str, attempt: &str) -> Result<()> {
     let id = parse(id)?;
@@ -192,11 +183,11 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
     let _lease = lock(&format!("attempt-{attempt}"))?;
     let r = Record::get(&id)?;
     let reply = r.work_direction().ok_or_else(stale)?;
-    let thread = r.endpoint(reply).ok_or_else(stale)?.thread.clone();
+    let target = r.endpoint(reply).ok_or_else(stale)?.clone();
     let job = Job {
         id,
         attempt,
-        thread,
+        target,
         reply,
     };
     job.with_claim(true, |a| {
@@ -359,15 +350,6 @@ impl Workers {
         time.saturating_sub(a.updated) >= interval
     }
 
-    fn worker_key(target: &super::store::Binding) -> &str {
-        // All Gemini conversations share the same application window.
-        if target.gemini.is_some() {
-            "gemini-window"
-        } else {
-            &target.thread
-        }
-    }
-
     pub fn admit(&mut self, r: &Record, rows: &[Record], network: &polling::Poller) -> Result<()> {
         if self.running.len() >= 4 {
             return Ok(());
@@ -376,7 +358,7 @@ impl Workers {
             return Ok(());
         };
         let target = r.endpoint(reply).ok_or_else(stale)?;
-        let worker_key = Self::worker_key(target);
+        let worker_key = target.worker_key();
         if self.running.contains_key(worker_key) {
             return Ok(());
         }
@@ -390,7 +372,7 @@ impl Workers {
                 let eligible = retry_preflight
                     || self.reconcile(a)
                     || network.reconnected(r, a)
-                    || target.gemini.is_some() && Self::desktop_due(a, r.issued, now());
+                    || target.uses_window() && Self::desktop_due(a, r.issued, now());
                 if !eligible {
                     return Ok(());
                 }
@@ -400,7 +382,7 @@ impl Workers {
             [false, true].iter().any(|&side| {
                 other
                     .endpoint(side)
-                    .is_some_and(|p| p.thread == target.thread)
+                    .is_some_and(|p| p.same_conversation(target))
                     && other
                         .attempt(side)
                         .is_some_and(|a| a.uncertain_shutdown() || a.in_use())
@@ -435,7 +417,7 @@ impl Workers {
         let job = Job {
             id: r.id().into(),
             attempt: id.clone(),
-            thread: target.thread.clone(),
+            target: target.clone(),
             reply,
         };
         let spawned = std::env::current_exe().and_then(|exe| {

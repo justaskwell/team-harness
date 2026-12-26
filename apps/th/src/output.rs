@@ -609,6 +609,13 @@ pub fn list(op: &str, data: Value) -> String {
         return out;
     }
     match op {
+        "agent.probe" => {
+            return format!(
+                "Claude Desktop / Chat    address check: {}    delivery: blocked\n{}\nAccount, project, caller and current turn remain unverified. No permission was granted.\n",
+                cell(&data["observation"]),
+                cell(&data["guidance"])
+            );
+        }
         "agent.capabilities" => return capabilities(&data),
         "login" if data["verified"] == true => return login(&data),
         "status" if data["requests"].is_array() => return team_status(&data),

@@ -170,6 +170,13 @@ Start now and automatically in future user sessions.
 
 Stop now and turn off automatic startup, keeping all approvals.
 
+### th agent probe
+
+Check one visible Claude Chat address without registering or sending.
+
+- `<desktop>` — Desktop to inspect (`claude`)
+- `--conversation` — Expected Claude Chat UUID
+
 ### th agent capabilities
 
 Compare desktop conversation support and independent runners offline.

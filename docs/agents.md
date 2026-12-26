@@ -16,6 +16,14 @@ Automatic conversation delivery requires macOS. Check `th agent register --help`
 | Claude Desktop · Cowork | Verify which files are visible in the selected workspace. Automatic delivery is unavailable. | Unavailable |
 | Claude Desktop · Code | Check the actual checkout and Skill sources with `th doctor` when a local terminal is available. Automatic delivery is unavailable. | Unavailable |
 
+### Check a Claude Chat address
+
+On macOS with Swift and existing Accessibility access, select a known conversation in Claude Desktop. Run `th agent probe claude --conversation UUID --json` with its lowercase conversation UUID. The probe checks the signature, build, window and address. It does not open the application, switch views, read messages, enroll a peer or send input. The tested build is 20.3155.1.
+
+A successful inspection reports `observation`. A value of `matched` means the selected address was visible twice in the same signed application window. Check `missing_proof` and `delivery` separately. All Claude routes remain blocked until a verified original conversation can call the local service with evidence of its account, project and active turn. The command never grants access. Do not approve a general interpreter or disable native controls for this check.
+
+### Choose a route
+
 **Claude Desktop.** Use a [bounded manual review](peer-review.md#relay-one-read-only-review) with explicit permission to share the selected material. The lead checks the answer independently. A pasted notification, a working MCP tool or a CLI session cannot establish a desktop account, project or original turn. A recognized Claude Code environment hint blocks conversation commands with `AGENT_HOST_UNSUPPORTED`, including when the shell inherited a Codex thread. Missing hints prove nothing. Return to the original supported host for a registered exchange. Preserve the caller's environment.
 
 **Independent jobs.** The [optional independent check](independent-check.md) has separate approval, runner identity, working directory and usage limits. It supports a bounded Codex job. Its Antigravity and Claude Code execution routes are blocked. An interrupted conversation gives no permission to start a background task.
@@ -25,6 +33,8 @@ Automatic conversation delivery requires macOS. Check `th agent register --help`
 If `AGENT_ACCESS_REQUIRED` reports `trajectory_binding`, the registered conversation and the current tool session disagree. Return to the original conversation and check the project. If the original session is gone, inspect outstanding effects in a personal terminal before retiring its registration and registering a replacement. Earlier requests stay with their original participants. As with all local developer tools, protect the OS login and its private state. Local registration assumes a trusted OS user.
 
 The desktop adapter can briefly switch conversations while Gemini is in the background. It checks the foreground app before pressing a control. It attempts to restore the previous view only when the same window and an empty target composer remain available. A draft, ambiguous view, locked screen or unverified identity can block delivery. Keep your draft and inspect the original request when the desktop is available again. A request to a specific conversation stays there. A timeout, stop or unavailable desktop never delegates the work to an independent background job.
+
+**Caller identity.** A conversation belongs to a specific host, account, project and thread. Conflicting host signals block access before registry lookup. A failed host check cannot use an owner prompt. For attended recovery use a separate personal terminal. Moving a registration across hosts requires retiring the old one and registering the new one separately. Existing messages keep their original addresses.
 
 **ChatGPT.** Even read-only conversation checks can start a private Codex App Server. It needs writable local Codex state. If the tool sandbox prevents this, request approval for the exact `th agent` command through the host. `AGENT_HOST_PERMISSION_REQUIRED` indicates a blocked verification. Repeating it with unchanged permissions cannot resolve the problem. For `AGENT_HOST_STATE_UNAVAILABLE`, check that the original profile can open its database. Keep the same profile and leave sandbox policy intact. After a real disconnect, inspect the request and any effects before retrying.
 

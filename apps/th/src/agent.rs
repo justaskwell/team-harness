@@ -1,7 +1,10 @@
 //! One local directory, explicit team enrollments and immutable routes.
+mod ancestry;
 mod capabilities;
+mod claude;
 mod delivery;
 mod directory;
+mod endpoint;
 mod gemini;
 mod host;
 mod listener;
@@ -22,29 +25,11 @@ pub(crate) use store::compact_message;
 use store::{Binding, Record, Registry, Route, denied, lock, now, parse, records, stale, uuid};
 use th_mailbox::{Exchange, Profile, Reply};
 
-// These are exclusion hints only. A shell may inherit another host's thread
-// or tool metadata. Refuse before registry access, host probes or owner fallback.
-fn check_caller_host() -> Result<()> {
-    use std::env::var_os;
-    if var_os("CLAUDECODE").is_some_and(|v| v == "1")
-        || ["CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"]
-            .iter()
-            .any(|key| var_os(key).is_some_and(|v| !v.is_empty()))
-    {
-        return Err(Error::new(
-            4,
-            "AGENT_HOST_UNSUPPORTED",
-            "Claude conversation identity cannot be verified. Check th agent capabilities. Return to the original verified conversation for messages.",
-        ));
-    }
-    Ok(())
-}
-
 pub fn readiness(op: &str) -> Result<()> {
-    if op == "agent.capabilities" {
+    if matches!(op, "agent.capabilities" | "agent.probe") {
         return Ok(());
     }
-    check_caller_host()?;
+    ancestry::source(false)?;
     let reg = Registry::load()?;
     if op == "agent.find" && reg.peers.is_empty() {
         return Err(denied());
@@ -176,24 +161,7 @@ impl Send {
             ));
         }
         if let Some(target) = &binding {
-            if target.gemini.is_some() {
-                if route.is_some() {
-                    return Err(denied());
-                }
-                // A registered address can be saved while the window is busy.
-                // The worker still has to verify the actual account and target
-                // immediately before issuing a single send permit.
-                if let Err(e) = gemini::verify(target)
-                    && !matches!(e.code.as_str(), "AGENT_HOST_PAUSED" | "BUSY")
-                {
-                    return Err(e);
-                }
-            } else {
-                let verified = host::verify(&target.thread)?;
-                if target.cwd != verified.cwd || target.account != verified.account {
-                    return Err(denied());
-                }
-            }
+            target.preflight(route.is_some())?;
         }
         let _reg = lock("registry")?;
         let _guard = lock(&self.id)?;
@@ -302,7 +270,7 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
         });
     let to_gemini = r
         .endpoint(r.answer.is_some())
-        .is_some_and(|b| b.gemini.is_some());
+        .is_some_and(Binding::uses_window);
     let permission_hint;
     let next: &str = match state {
         "shutdown_uncertain" => {
@@ -319,7 +287,7 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
         "pending_approval" | "stopped" => {
             "Open the original conversation to check the pending decision or stop."
         }
-        "completed_without_reply" if r.recipient.as_ref().is_some_and(|b| b.gemini.is_some()) => {
+        "completed_without_reply" if r.recipient.as_ref().is_some_and(Binding::uses_window) => {
             "A Gemini reply requires the original active turn. Verify any effects before asking again."
         }
         "completed_without_reply" => {
@@ -388,7 +356,7 @@ fn inspect(
         && let Some(attempt) = r.attempt(reply)
         && r.shutdown().is_none()
         && attempt.submitted
-        && (b.gemini.is_none() || (attempt.stage == "running" && attempt.error.is_none()))
+        && b.accepts_turn(attempt)
         && !attempt.stopped()
         && !attempt.stalled()
         && !matches!(
@@ -503,12 +471,12 @@ fn verify_reply(
         return Err(denied());
     }
     let (b, reader) = verified;
-    if b.gemini.is_some()
+    if b.uses_window()
         && initial.answer.is_none()
         && !initial
             .question
             .as_ref()
-            .is_some_and(|a| a.submitted && a.stage == "running" && a.error.is_none())
+            .is_some_and(|a| a.submitted && b.accepts_turn(a))
     {
         return Err(denied());
     }
@@ -621,18 +589,14 @@ pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
     if op == "agent.capabilities" {
         return Ok(capabilities::report());
     }
-    check_caller_host()?;
-    if matches!(
+    if op == "agent.probe" {
+        return claude::probe(m.get_one::<String>("conversation").expect("required"));
+    }
+    let team = matches!(
         op,
         "agent.register" | "agent.unregister" | "agent.find" | "agent.ask" | "agent.tell"
-    ) && m.get_one::<String>("team").is_some()
-        && gemini::detected()
-    {
-        return Err(Error::input(
-            "AGENT_LOCAL_ONLY",
-            "Gemini Desktop participation is local only.",
-        ));
-    }
+    ) && m.get_one::<String>("team").is_some();
+    let interactive = ancestry::source(team)?.allow_prompt(op, interactive);
     match op {
         "agent.register" | "agent.unregister" => {
             directory::registration(m, op == "agent.register", interactive)

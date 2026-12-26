@@ -74,7 +74,7 @@ def shared_window():
     registry = json.loads(path.read_text())
     for peer in registry["peers"]:
         if peer["profile"]["name"] in names:
-            peer["binding"]["gemini"] = dict(project="invalid", pid=0, helper=0, trajectory=[0] * 32)
+            peer["binding"]["host"] = {"gemini": dict(project="invalid", pid=0, helper=0, trajectory=[0] * 32)}
     f.replace_receipt(path, registry)
     assert f.agent(sender, "ask", names[0], "Invalid host", reject=True) == "AGENT_ACCESS_REQUIRED"
     lock = root / "locks/gemini-window"

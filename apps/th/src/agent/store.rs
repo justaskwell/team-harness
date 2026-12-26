@@ -103,8 +103,7 @@ pub(super) fn lock(key: &str) -> Result<File> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Binding {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gemini: Option<super::gemini::Desktop>,
+    pub host: super::endpoint::Host,
     pub thread: String,
     pub cwd: PathBuf,
     pub project: PathBuf,
@@ -250,6 +249,7 @@ impl Registry {
             || record.peers.iter().any(|p| {
                 !p.profile.valid()
                     || p.profile.device_id != record.device
+                    || !p.teams.is_empty() && !p.binding.accepts_team()
                     || p.teams.iter().any(|t| {
                         !t.profile.valid()
                             || t.route.device != record.device
@@ -283,7 +283,13 @@ impl Registry {
             return false;
         }
         if let Some(route) = &r.route {
-            if route.device != self.device || route.access().is_err() {
+            if [&r.sender, &r.recipient]
+                .into_iter()
+                .flatten()
+                .any(|b| !b.accepts_team())
+                || route.device != self.device
+                || route.access().is_err()
+            {
                 return false;
             }
             return [(&e.sender, &r.sender), (&e.recipient, &r.recipient)]
@@ -581,7 +587,7 @@ impl Record {
                     .is_some_and(|a| a.stage == "completed"))
             && self.question.as_ref().is_some_and(|a| {
                 a.has_receipt()
-                    || self.recipient.as_ref().is_some_and(|b| b.gemini.is_some())
+                    || self.recipient.as_ref().is_some_and(Binding::uses_window)
                         && a.submitted
                         && a.stage == "running"
             })
@@ -623,7 +629,7 @@ impl Record {
         if [&self.sender, &self.recipient]
             .into_iter()
             .flatten()
-            .any(|b| b.gemini.is_some())
+            .any(Binding::uses_window)
         {
             let attempt = self.attempt(reply).map_or("pending", |a| a.id.as_str());
             return local_notice(name, id, attempt);

@@ -142,7 +142,7 @@ def exit_lock_conflict(sender):
     rid = agent(sender, "tell", "contended", "Wait for the lock")["request_id"]
     wait(sender, rid, "question_attempt", "running")
     root = home / ".th/agents"
-    with (root / "locks" / ("destination-" + peer)).open("r+") as lock:
+    with (root / "locks" / ("destination-codex-" + peer)).open("r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = native(peer)
         state["turns"][-1].update(status="completed", completedAt=1)

@@ -548,7 +548,7 @@ fn resident_scope(id: &str, v: &mut Value) {
             v["team_scope"] = json!(
                 "ChatGPT via Codex supports explicit --team on registration, discovery or send. Gemini Desktop is local only. Claude Desktop has no automatic route. Existing exchanges retain their original route."
             );
-            if id != "agent.capabilities" {
+            if !matches!(id, "agent.capabilities" | "agent.probe") {
                 v["max_text_bytes"] = json!(th_mailbox::MAX_TEXT);
             }
             if id == "agent.recover" {
@@ -677,6 +677,8 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 "Check the registered team and th sync. If a program already started, verify its effects before retrying.",
             id if id.starts_with("daemon.") =>
                 "Check th daemon status before changing startup policy.",
+            "agent.probe" =>
+                "Check the selected conversation. A visible address cannot authorize delivery.",
             "agent.capabilities" =>
                 "Use th agent register --help for host prerequisites before registering.",
             id if id.starts_with("agent.") =>
@@ -729,6 +731,8 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 "workspace, project_entries, instructions, official_skill, skill_summary, skills, warnings and local tool status. Observed entries do not prove host loading. Each skills[].guide locates SKILL.md. Each skills[].readiness includes static references, tools and an unexecuted check. With --skill, inspect matching sources, schedules and declared team Secrets.",
             "publish" =>
                 "selected changes and skill_impact for the proposed tree, a saved review, an unchanged result or a publication receipt. Check th status after interruption.",
+            "agent.probe" =>
+                "Read-only target observation and missing evidence. Check delivery separately from command success.",
             "agent.capabilities" =>
                 "Build support by desktop mode and independent-check provider. Runtime identity and permission remain unchecked.",
             "status" => "versions, changes, preview, receipt or operation blockers",

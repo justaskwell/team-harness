@@ -209,7 +209,7 @@ pub(super) fn reconcile_shutdown(
         )?;
     }
     let _lease = a.lease()?;
-    let _destination = lock(&format!("destination-{}", parse(&target.thread)?))?;
+    let _destination = target.lock_destination()?;
     let _reg = lock("registry")?;
     let _guard = lock(original.id())?;
     let mut r = Record::get(original.id())?;

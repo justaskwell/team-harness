@@ -40,6 +40,10 @@ pub(super) fn agent() -> Command {
         .after_help("ChatGPT Desktop, Gemini Desktop and Claude Desktop can each lead a review. Registering permits automatic turns and may consume model usage. Peers retain their own permissions. A stopped daemon keeps durable work pending.\nChatGPT via Codex supports separate team registration. Gemini Desktop support is experimental and local only. Claude Desktop uses explicit material handoff without automatic delivery. See th agent register --help before use.")
         .subcommand_required(true)
         .subcommands([
+            command("probe","Check one visible Claude Chat address without registering or sending")
+                .arg(arg("desktop","Desktop to inspect").value_parser(["claude"]))
+                .arg(opt("conversation","Expected Claude Chat UUID").required(true))
+                .after_help("Read-only macOS check. Does not switch conversations or inspect message contents. Address matching cannot verify a caller or enable delivery."),
             command("capabilities","Compare desktop conversation support and independent runners offline")
                 .after_help("Shows client support on this platform. Does not check a login, start an app, contact a service or grant access."),
             scope(command("register","Allow local wake-up of a ChatGPT or Gemini Desktop conversation. Automatic turns can consume model usage"))
