@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.6
+
+- Check local Skill sources, referenced files, declared tools and check entries with `th doctor --skill NAME`. Inspection leaves runtime behavior unverified and never runs Skill code.
+- Preview the files teammates would receive, including omitted changes, missing dependencies and tasks that may need renewed approval after adoption. Saved reviews keep the assessment for the selected versions.
+- Upgrade with `th update`. Existing task grants still apply to unchanged inputs and access scope. The v0.6.0 team service remains compatible.
+
 ## 0.6.5
 
 - Report an unknown declaration status to Viewers before the first team version is adopted. Resolve approved Secrets declarations from the exact team reference. A similarly named local branch cannot supply them.
