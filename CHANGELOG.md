@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.8
+
+- ChatGPT and Gemini Desktop are equal peers. Continue a project from its files, inspect the selected Skill and ask or answer in a registered local conversation. Gemini support is experimental on macOS and requires a running app, a supported project window and Accessibility permission.
+- A busy Gemini window or draft can delay a notification. Inspect the saved request before recovery. Local questions and replies now honor their seven-day expiry.
+- Two optional source packages support independent review and separately approved synthetic checks. Neither is installed automatically. Independent Gemini execution and cross-device Gemini messaging are unavailable.
+- Run `th update` and check `th daemon status`. Existing approvals still apply to unchanged tasks. Review [desktop prerequisites](docs/agents.md) before registering. Earlier clients cannot read records with Gemini bindings. Keep a compatible client for those records. The v0.6.0 team service remains compatible.
+
 ## 0.6.7
 
 - Check a scheduled task's reported coverage separately from its exit code and findings. A successful command can leave work incomplete.
