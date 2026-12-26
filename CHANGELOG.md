@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.7
+
+- Check a scheduled task's reported coverage separately from its exit code and findings. A successful command can leave work incomplete.
+- A task can ask you to verify previous effects before continuing. Match the run ID with the task's own records. This signal never triggers a retry or grants permission.
+- Upgrade with `th update`. Existing histories and approvals remain usable. Tasks using Secrets still retain only the count from a successful report. The v0.6.0 team service remains compatible.
+
 ## 0.6.6
 
 - Check local Skill sources, referenced files, declared tools and check entries with `th doctor --skill NAME`. Inspection leaves runtime behavior unverified and never runs Skill code.
