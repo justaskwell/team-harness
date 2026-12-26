@@ -404,7 +404,14 @@ fn main() -> ExitCode {
     let mut operation = String::new();
     let result = match cli::cli().try_get_matches_from(&args) {
         Ok(m) => {
-            operation = cli::leaf(&m).0;
+            let (id, command) = cli::leaf(&m);
+            operation = id;
+            if operation == "agent.capabilities" && command.get_flag("mcp-stdio") {
+                return match agent::serve_capabilities() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(_) => ExitCode::FAILURE,
+                };
+            }
             if !inspect && !secret_commands::handles(&operation) {
                 update::schedule(&operation);
             }

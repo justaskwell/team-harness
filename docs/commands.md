@@ -181,6 +181,8 @@ Check one visible Claude Chat address without registering or sending.
 
 Compare desktop conversation support and independent runners offline.
 
+- `--mcp-stdio` — Serve only th_capabilities over local MCP stdio until EOF
+
 ### th agent register
 
 Allow local wake-up of a ChatGPT or Gemini Desktop conversation. Automatic turns can consume model usage.

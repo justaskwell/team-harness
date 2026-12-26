@@ -45,6 +45,7 @@ pub(super) fn agent() -> Command {
                 .arg(opt("conversation","Expected Claude Chat UUID").required(true))
                 .after_help("Read-only macOS check. Does not switch conversations or inspect message contents. Address matching cannot verify a caller or enable delivery."),
             command("capabilities","Compare desktop conversation support and independent runners offline")
+                .arg(super::flag("mcp-stdio", "Serve only th_capabilities over local MCP stdio until EOF").conflicts_with_all(["json","workspace"]))
                 .after_help("Shows client support on this platform. Does not check a login, start an app, contact a service or grant access."),
             scope(command("register","Allow local wake-up of a ChatGPT or Gemini Desktop conversation. Automatic turns can consume model usage"))
                 .after_help("Run in the intended conversation. Use --team separately for ChatGPT via Codex.\nGemini Desktop is local only. Use the native terminal tool of a single-folder root conversation in one English macOS window with its sidebar entry visible and no extra tabs or drafts. Swift and Accessibility authorization are required. Account checks briefly open and close Settings. Recheck the binding after an app restart.")

@@ -734,7 +734,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             "agent.probe" =>
                 "Read-only target observation and missing evidence. Check delivery separately from command success.",
             "agent.capabilities" =>
-                "Build support by desktop mode and independent-check provider. Runtime identity and permission remain unchecked.",
+                "Build support by desktop mode and independent-check provider. With --mcp-stdio, serve only th_capabilities over JSON-RPC. Runtime identity and permission remain unchecked.",
             "status" => "versions, changes, preview, receipt or operation blockers",
             "init" =>
                 "path, local_id, mode and created, or a stale registration with forget_args and retry_args",

@@ -9,6 +9,7 @@ mod gemini;
 mod host;
 mod listener;
 mod mailbox;
+mod mcp;
 mod polling;
 mod recovery;
 mod store;
@@ -24,6 +25,14 @@ use std::io::Read;
 pub(crate) use store::compact_message;
 use store::{Binding, Record, Registry, Route, denied, lock, now, parse, records, stale, uuid};
 use th_mailbox::{Exchange, Profile, Reply};
+
+// The MCP server deliberately gets only a static build report. It cannot
+// resolve a caller, inspect the registry or dispatch a conversation command.
+pub(crate) fn serve_capabilities() -> std::io::Result<()> {
+    mcp::serve(std::io::stdin().lock(), std::io::stdout().lock(), |_, _| {
+        Ok(capabilities::report())
+    })
+}
 
 pub fn readiness(op: &str) -> Result<()> {
     if matches!(op, "agent.capabilities" | "agent.probe") {

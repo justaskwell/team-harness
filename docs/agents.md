@@ -16,6 +16,25 @@ Automatic conversation delivery requires macOS. Check `th agent register --help`
 | Claude Desktop · Cowork | Verify which files are visible in the selected workspace. Automatic delivery is unavailable. | Unavailable |
 | Claude Desktop · Code | Check the actual checkout and Skill sources with `th doctor` when a local terminal is available. Automatic delivery is unavailable. | Unavailable |
 
+### Connect a local MCP client for discovery
+
+For a trusted, dedicated Claude Code project, review the command before enabling it. Use a locally built client whose `th agent capabilities --help` lists `--mcp-stdio`. The following is a project `.mcp.json` example. Set the absolute executable path and preserve other configured entries. Approve the project server through the host's own controls.
+
+```json
+{
+  "mcpServers": {
+    "team-harness": {
+      "command": "/absolute/path/to/th",
+      "args": ["agent", "capabilities", "--mcp-stdio"]
+    }
+  }
+}
+```
+
+The client starts a local subprocess. The only tool is `th_capabilities` with an empty argument object. It returns the same static data as `th agent capabilities --json`, without consulting the registry, desktop login or project files. It cannot sign in, receive a request, wake a conversation, run a job or grant access. Keep `--json` and `--workspace` off the transport command. Each JSON-RPC message occupies one line, up to 64 KiB. Close stdin to end the session.
+
+[Claude Code on desktop](https://code.claude.com/docs/en/desktop) supports local MCP servers. [Channels](https://code.claude.com/docs/en/channels) require separate session enablement. This server advertises no channel. Keep Claude credentials with their native client. Do not use an external script to submit prompts through a subscription interface.
+
 ### Check a Claude Chat address
 
 On macOS with Swift and existing Accessibility access, select a known conversation in Claude Desktop. Run `th agent probe claude --conversation UUID --json` with its lowercase conversation UUID. The probe checks the signature, build, window and address. It does not open the application, switch views, read messages, enroll a peer or send input. The tested build is 20.3155.1.
