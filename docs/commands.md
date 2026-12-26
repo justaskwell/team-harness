@@ -138,7 +138,7 @@ Compare saved and loaded revisions, daemon readiness and run results.
 
 ### th schedule logs
 
-Inspect recent run summaries, newest first.
+Inspect recent runs, including reported coverage and verification needs, newest first.
 
 - `<task>` — Personal name or skill/task. Required unless --failed is set
 - `--run` — Filter by one run ID
