@@ -209,7 +209,13 @@ fn inspect(manager: &Manager, refresh: bool) -> Value {
             report["daemon_ready"] =
                 json!(report["scheduler_ready"] == true && report["listener_ready"] == true);
         }
-        if report["daemon_ready"] != true {
+        if report["blockers"]
+            .as_array()
+            .is_some_and(|b| b.iter().any(|v| v == "DAEMON_UPDATING"))
+        {
+            report["next_action"] =
+                json!("Let scheduled work finish and check th daemon status again.");
+        } else if report["daemon_ready"] != true {
             report["blockers"]
                 .as_array_mut()
                 .unwrap()

@@ -448,6 +448,10 @@ mod tests {
                     Ok(result.to_owned())
                 });
                 assert_eq!(status.is_ok(), matches!(result, "running" | "completed"));
+                if result == "unknown" {
+                    assert_eq!(status.unwrap_err().code, "AGENT_OUTCOME_UNCERTAIN");
+                    assert!(log.0.borrow().is_empty());
+                }
             }
         }
     }
@@ -585,8 +589,8 @@ mod tests {
         let source = concat!(
             include_str!("gemini/desktop.swift"),
             r#"
-func assertReceipt(_ rows:[String],_ matches:Set<Int>,_ expected:String) throws {
-    let result = try receipt(headings:rows){ matches.contains($0) }
+func assertReceipt(_ rows:[String],_ matches:Set<Int>,_ expected:String, failures:Set<Int> = []) throws {
+    let result = try receipt(headings:rows, failedButton:failures.contains){ matches.contains($0) }
     precondition(result == expected)
 }
 let done = ["You said","","Agent said"]
@@ -599,6 +603,22 @@ try assertReceipt(done+live,[],"busy")
 try assertReceipt(["You said",""],[],"unknown")
 try assertReceipt(done+done,[],"absent")
 try assertReceipt(["You said","",""],[1],"unknown")
+let errorTitle = "Error Unknown: Agent execution terminated due to error."
+precondition(nativeFailureButton("AXButton", errorTitle))
+precondition(nativeFailureButton("AXButton", errorTitle + " \t\n"))
+precondition(!nativeFailureButton("AXStaticText", errorTitle))
+precondition(!nativeFailureButton("AXButton", " " + errorTitle))
+precondition(!nativeFailureButton("AXButton", errorTitle + " quoted"))
+// Input, time controls, Agent said, error button, error ID group.
+let failed = ["You said", "", "", "", "Agent said", "", ""]
+try assertReceipt(failed, [1], "unknown", failures:[5])
+try assertReceipt(failed, [1], "completed", failures:[6])
+try assertReceipt(failed, [], "absent", failures:[5])
+try assertReceipt(failed + done, [1], "unknown", failures:[5])
+try assertReceipt(failed + done, [8], "completed", failures:[5])
+try assertReceipt(done + failed, [1], "completed", failures:[8])
+try assertReceipt(failed + ["Agent stopped"], [1], "stopped", failures:[5])
+try assertReceipt(failed + ["Approval required"], [1], "approval", failures:[5])
 let cancelled = "User cancelled agent execution."
 precondition(nativeCancellation(cancelled, surrounded:true))
 precondition(!nativeCancellation(cancelled, surrounded:false))

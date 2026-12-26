@@ -22,6 +22,40 @@ if (home / "manager-unavailable").exists():
 data = json.loads(state.read_text()) if state.is_file() else {}
 pid = data.get("pid")
 unit = home / ".config/systemd/user/io.teamharness.daemon.service"
+
+
+def save():
+    new = state.with_name(".manager.tmp")
+    new.write_text(json.dumps(data))
+    new.replace(state)
+
+
+def spawn(cmd):
+    return subprocess.Popen(cmd, cwd=home, start_new_session=True, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+# Only the managed upgrade fixture needs to retain a parent that can observe
+# the real service's exit status. Bound the simulation to a single handoff.
+if op == "watch-upgrade":
+    assert os.environ["TH_TEST_UPGRADE"] == "1"
+    plist = home / "Library/LaunchAgents/io.teamharness.daemon.plist"
+    assert args[1] == str(plist) and not pid
+    definition = plistlib.loads(plist.read_bytes())
+    assert definition["KeepAlive"] == {"SuccessfulExit": False}
+    cmd = definition["ProgramArguments"]
+    assert cmd == [str(home / ".th/bin/th"), "__daemon"]
+    child = spawn(cmd)
+    data.update(path=str(plist), pid=child.pid, first_pid=child.pid)
+    save()
+    code = child.wait(timeout=120)
+    if code == 75 and state.exists() and json.loads(state.read_text()) == data:
+        assert plistlib.loads(plist.read_bytes()) == definition
+        data.update(pid=spawn(cmd).pid, handoff_exit=code)
+        save()
+    sys.exit(0)
+
+
 if op == "print-disabled":
     sys.exit(0)
 if op == "print":
@@ -49,12 +83,16 @@ elif op in ("bootstrap", "start", "kickstart"):
     if mac:
         data["path"] = args[-1]
         cmd = plistlib.loads(Path(data["path"]).read_bytes())["ProgramArguments"]
+        if os.getenv("TH_TEST_UPGRADE") == "1":
+            spawn([sys.executable, "-IB", __file__, "watch-upgrade", data["path"]])
+            sys.exit(0)
     else:
         cmd = shlex.split(unit.read_text().split("ExecStart=")[1].splitlines()[0])
     assert cmd[1:] == ["__daemon"]
-    child = subprocess.Popen(cmd, cwd=home, start_new_session=True, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    child = spawn(cmd)
     data["pid"] = child.pid
+    if os.getenv("TH_TEST_UPGRADE") == "1":
+        data["first_pid"] = child.pid
 elif op in ("bootout", "stop"):
     if pid:
         try:
@@ -67,6 +105,4 @@ elif op in ("enable", "disable"):
 elif op not in ("daemon-reload", "reset-failed"):
     raise AssertionError(args)
 if op not in ("print", "show"):
-    new = state.with_name(".manager.tmp")
-    new.write_text(json.dumps(data))
-    new.replace(state)
+    save()

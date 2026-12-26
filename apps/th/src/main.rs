@@ -361,7 +361,7 @@ fn internal(args: &[std::ffi::OsString]) -> ExitCode {
     let finish = |r: Result<()>| r.map_or_else(|e| ExitCode::from(e.exit), |()| ExitCode::SUCCESS);
     match args {
         [_, op] if op == "__schedule-watch" => schedule::watch(),
-        [_, op] if op == "__daemon" => finish(daemon::serve()),
+        [_, op] if op == "__daemon" => daemon::serve().unwrap_or_else(|e| ExitCode::from(e.exit)),
         [_, op, id, attempt] if op == "__agent-worker" => finish(agent::worker(
             &id.to_string_lossy(),
             &attempt.to_string_lossy(),
