@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.9
+
+- On macOS, launchd starts a fresh daemon process after a managed upgrade so Accessibility checks use the current executable. The handoff waits for active work and imminent schedules. Linux keeps its supervised process ID.
+- A Gemini Desktop turn with a recognized native execution error now leaves the result uncertain. Inspect the original conversation before taking action. Team Harness does not repeat the notification.
+- Run `th update`, then check `th daemon status` and the approvals for your tasks. If you use Gemini Desktop, verify [Accessibility for the current release](docs/agents.md#check-gemini-accessibility-on-macos). The v0.6.0 team service remains compatible.
+
 ## 0.6.8
 
 - ChatGPT and Gemini Desktop are equal peers. Continue a project from its files, inspect the selected Skill and ask or answer in a registered local conversation. Gemini support is experimental on macOS and requires a running app, a supported project window and Accessibility permission.
