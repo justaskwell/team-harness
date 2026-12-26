@@ -366,7 +366,8 @@ pub fn cli() -> Command {
     let check = command("doctor", "Inspect agent entry points, Git and local setup")
         .arg(opt("repo", "Check access to a registered GitHub project"))
         .arg(opt("skill", "Inspect Skill sources, references, tools, check entry and schedules without running Skill code")
-            .conflicts_with("repo"));
+            .conflicts_with("repo"))
+        .after_help("Run in a task checkout to locate project and workspace guidance. Observed paths cannot prove a desktop loaded them. Use th doctor --skill NAME to locate each SKILL.md and inspect dependencies.");
     let main = Command::new("th")
         .version(VERSION)
         .about(env!("CARGO_PKG_DESCRIPTION"))
@@ -717,7 +718,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             "skill.list" | "skill.search" =>
                 "items with source, entries, target, installed, installation, workspace_source, workspace_link and conflict, plus warnings, total_items and next_cursor",
             "doctor" =>
-                "workspace, instructions, official_skill, skill_summary, skills, warnings and local tool status. Each skills[].readiness includes static references, tools and an unexecuted check. With --skill, inspect matching sources, schedules and declared team Secrets.",
+                "workspace, project_entries, instructions, official_skill, skill_summary, skills, warnings and local tool status. Observed entries do not prove host loading. Each skills[].guide locates SKILL.md. Each skills[].readiness includes static references, tools and an unexecuted check. With --skill, inspect matching sources, schedules and declared team Secrets.",
             "publish" =>
                 "selected changes and skill_impact for the proposed tree, a saved review, an unchanged result or a publication receipt. Check th status after interruption.",
             "status" => "versions, changes, preview, receipt or operation blockers",

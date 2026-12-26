@@ -2,9 +2,11 @@
 
 Keep the instructions and skills your coding agent uses in a personal Git workspace. When a fix proves useful, review exactly what to share. A teammate can inspect that version, adopt it and run the same check while keeping their own work.
 
+ChatGPT and Gemini Desktop can each lead or [continue work in the same project](docs/getting-started.md#continue-in-another-desktop). Open the workspace README and `AGENTS.md` in either desktop. Use `th doctor` to locate existing project guidance and Skill sources without importing a conversation.
+
 ## Start with the th Skill
 
-Install the [official Skill](skills/th/SKILL.md) in Codex with the [Skills CLI](https://github.com/vercel-labs/skills). The launcher can install the native client on first use with your permission. You need Git and an internet connection for the first download. Subsequent personal work runs offline.
+Open the [official Skill](skills/th/SKILL.md) directly from a trusted checkout or use the [native client](docs/getting-started.md#install-the-native-client). For a Codex installation with the [Skills CLI](https://github.com/vercel-labs/skills), run the command below. The launcher can install the native client on first use with your permission. You need Git and an internet connection for the first download. Subsequent personal work runs offline.
 
 ```sh
 npx skills add justaskwell/team-harness --skill th -g -a codex

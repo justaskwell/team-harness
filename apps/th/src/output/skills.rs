@@ -65,6 +65,9 @@ pub(super) fn doctor(out: &mut String, rows: &[Value], focused: bool) {
             cell(&row["installation"]),
             cell(&row["source"])
         );
+        if focused {
+            let _ = writeln!(out, "  Guide  {}", cell(&row["guide"]));
+        }
         evidence(out, r, focused);
     }
     if focused && !rows.is_empty() {

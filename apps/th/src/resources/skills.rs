@@ -60,30 +60,44 @@ fn inspect_source(
     let (name, description) = valid_metadata(&guide)?;
     let mut row = json!({"name":name,"description":description,"source":root,"entries":[]});
     if diagnose(&name) {
+        row["guide"] = json!(root.join("SKILL.md"));
         row["readiness"] =
             super::readiness::diagnose(&name, root, &guide, w.map(|ws| ws.root.as_path()));
     }
     Some(row)
 }
 
+struct Inventory {
+    rows: Vec<Value>,
+    instructions: Vec<Value>,
+    project_entries: Vec<Value>,
+    warnings: Vec<Value>,
+}
+
+fn instruction(dir: &Path, docs: &mut Vec<Value>) {
+    for file in ["AGENTS.override.md", "AGENTS.md"] {
+        let path = dir.join(file);
+        if path.is_file() && !docs.contains(&json!(path)) {
+            docs.push(json!(path));
+            break;
+        }
+    }
+}
+
 fn sources(
     w: Option<&Workspace>,
+    survey: bool,
     diagnose: impl Fn(&str) -> bool,
-) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>)> {
+) -> Result<Inventory> {
     let home = workspace::home()?;
     let cwd = env::current_dir()?;
     let base = w.map_or(cwd.as_path(), |ws| ws.root.as_path());
     let mut dirs = vec![(home.join(".agents/skills"), "user")];
     let mut docs = Vec::new();
+    let mut project_entries = Vec::new();
     let mut warnings = Vec::new();
     let codex = env::var_os("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from);
-    for file in ["AGENTS.override.md", "AGENTS.md"] {
-        let p = codex.join(file);
-        if p.is_file() && !docs.contains(&json!(p)) {
-            docs.push(json!(p));
-            break;
-        }
-    }
+    instruction(&codex, &mut docs);
     let start = if cwd.starts_with(base) { &cwd } else { base };
     // A task worktree may sit inside the main checkout. Include its own
     // instructions and the enclosing harness, never the other checkout's files.
@@ -95,13 +109,7 @@ fn sources(
         if project.is_some_and(|root| !dir.starts_with(root) && dir != base) {
             continue;
         }
-        for file in ["AGENTS.override.md", "AGENTS.md"] {
-            let p = dir.join(file);
-            if p.is_file() && !docs.contains(&json!(p)) {
-                docs.push(json!(p));
-                break;
-            }
-        }
+        instruction(dir, &mut docs);
         if dir == home {
             break;
         }
@@ -110,6 +118,10 @@ fn sources(
         } else {
             "workspace"
         };
+        if survey && (w.is_some() || project.is_some() || dir == start) {
+            let scope = if w.is_none() { "project" } else { origin };
+            project_entries.extend(crate::guidance::project_entries(dir, scope));
+        }
         dirs.push((dir.join(".agents/skills"), origin));
         if dir == base && w.is_some() || w.is_none() && Some(dir) == project {
             break;
@@ -169,7 +181,12 @@ fn sources(
     skills.sort_by_key(|r| r["name"].to_string());
     installation_status(&mut skills, &home, w, &mut warnings);
     warnings.sort_by_key(Value::to_string);
-    Ok((skills, docs, warnings))
+    Ok(Inventory {
+        rows: skills,
+        instructions: docs,
+        project_entries,
+        warnings,
+    })
 }
 fn installation_status(
     skills: &mut [Value],
@@ -265,36 +282,48 @@ fn resources(root: &Path, dir: &Path, all: &mut Vec<PathBuf>) -> Result<()> {
     }
     Ok(())
 }
+fn focused(
+    name: &str,
+    w: Option<&Workspace>,
+    mut rows: Vec<Value>,
+    mut warnings: Vec<Value>,
+) -> Result<Value> {
+    if !links::valid_name(name) {
+        return Err(Error::input("INVALID_SKILL", "Use an exact Skill name"));
+    }
+    rows.retain(|r| r["name"] == name);
+    for row in &mut rows {
+        row.as_object_mut().unwrap().remove("description");
+    }
+    warnings.retain(|v| {
+        v["name"] == name
+            || v["code"] == "UNREADABLE_DIRECTORY"
+            || v["path"].as_str().and_then(|p| Path::new(p).file_name()) == Some(name.as_ref())
+    });
+    if rows.is_empty() {
+        warnings.push(json!({"code":"SKILL_NOT_FOUND","name":name}));
+    }
+    Ok(json!({"name":name,"workspace":w.map(|ws| &ws.root),"skills":rows,"warnings":warnings}))
+}
+
 pub fn inspect(op: &str, m: &ArgMatches, w: Option<&Workspace>) -> Result<Value> {
-    let (mut rows, instructions, warnings) = sources(w, |n| {
-        op == "doctor"
-            && m.get_one::<String>("skill")
-                .is_none_or(|wanted| wanted == n)
+    let skill = if op == "doctor" {
+        m.get_one::<String>("skill")
+    } else {
+        None
+    };
+    let Inventory {
+        mut rows,
+        instructions,
+        project_entries,
+        warnings,
+    } = sources(w, op == "doctor" && skill.is_none(), |n| {
+        op == "doctor" && skill.is_none_or(|wanted| wanted == n)
     })?;
+    if let Some(name) = skill {
+        return focused(name, w, rows, warnings);
+    }
     match op {
-        "doctor" if m.contains_id("skill") => {
-            let name = m.get_one::<String>("skill").unwrap();
-            if !links::valid_name(name) {
-                return Err(Error::input("INVALID_SKILL", "Use an exact Skill name"));
-            }
-            rows.retain(|r| r["name"] == name.as_str());
-            for row in &mut rows {
-                row.as_object_mut().unwrap().remove("description");
-            }
-            let mut warnings = warnings;
-            warnings.retain(|v| {
-                v["name"] == name.as_str()
-                    || v["code"] == "UNREADABLE_DIRECTORY"
-                    || v["path"].as_str().and_then(|p| Path::new(p).file_name())
-                        == Some(name.as_ref())
-            });
-            if rows.is_empty() {
-                warnings.push(json!({"code":"SKILL_NOT_FOUND","name":name}));
-            }
-            Ok(
-                json!({"name":name,"workspace":w.map(|ws| &ws.root),"skills":rows,"warnings":warnings}),
-            )
-        }
         "doctor" => {
             let tools = workspace::home()?.join(".th");
             let summary = json!({
@@ -312,7 +341,7 @@ pub fn inspect(op: &str, m: &ArgMatches, w: Option<&Workspace>) -> Result<Value>
                 warnings.push(warning.clone());
             }
             let mut info = json!({"agent_entries":crate::guidance::entries(&workspace::home()?),"guidance":guidance,"cli_version":crate::cli::VERSION,"executable":env::current_exe()?,"managed":crate::update::managed(),
- "git":git(&env::current_dir()?,&["--version"]).ok().map(|v|v.trim().to_owned()),"instructions":instructions,"workspace":w.map(|ws|&ws.root),
+ "git":git(&env::current_dir()?,&["--version"]).ok().map(|v|v.trim().to_owned()),"instructions":instructions,"project_entries":project_entries,"workspace":w.map(|ws|&ws.root),
  "mode":w.map(|ws|&ws.binding.mode),"connections":workspace::config()?["teams"].as_object().map_or(0,serde_json::Map::len),
  "official_skill":rows.iter().filter(|r|r["name"]=="th").map(|v|json!({"source":v["source"],"managed":tools.join("current/skills/th").canonicalize().is_ok_and(|d|json!(d)==v["source"])})).collect::<Vec<_>>(),
  "skill_summary":summary,"skills":rows,"warnings":warnings});

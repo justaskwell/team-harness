@@ -1,6 +1,8 @@
 # Workspace
 
-Start a coding agent here. Ask it to check the example release notes using the workspace Skill. Run the check directly with Python 3 from the root.
+Open this folder in ChatGPT, Gemini Desktop or another coding agent. Start with [workspace guidance](AGENTS.md). Either desktop can lead or continue a project using the same files. If a session has no automatic discovery, open the guidance directly or run `th doctor` in the checkout to find project entries.
+
+Ask the agent to check the example release notes using the workspace Skill. Run the check directly with Python 3 from the root.
 
 ```sh
 python3 .agents/skills/check-release-notes/check.py .agents/skills/check-release-notes/example.md
