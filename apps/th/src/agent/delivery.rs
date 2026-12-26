@@ -170,6 +170,12 @@ fn run_job(job: &Job) -> Result<()> {
         body: &r.body(job.reply),
         submitted: r.attempt(job.reply).is_some_and(|a| a.submitted),
     };
+    if target.gemini.is_some() {
+        if r.route.is_some() {
+            return Err(denied());
+        }
+        return super::gemini::deliver(target, &delivery, job, history_only(&r));
+    }
     if history_only(&r) {
         host::check_receipt(&delivery, job)
     } else {

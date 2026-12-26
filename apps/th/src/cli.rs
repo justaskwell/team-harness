@@ -603,7 +603,7 @@ fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
         v["scope"] = json!("os_user");
         if id.starts_with("agent.") {
             v["team_scope"] = json!(
-                "explicit --team on registration, discovery or send. Other operations retain the original route"
+                "ChatGPT via Codex supports explicit --team on registration, discovery or send. Gemini Desktop is local only. Other operations retain the original route."
             );
             v["max_text_bytes"] = json!(th_mailbox::MAX_TEXT);
             if id == "agent.recover" {
@@ -647,7 +647,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     let mut v = json!({"action_kind":if reviewed {"reviewed"}else{"direct"},"id":id,"group":if id.starts_with("operator.") {"operator"} else {"member"},"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
     "interaction":match id {
     "agent.status"|"agent.cancel"|"agent.recover"|"agent.unregister"=>"verified participant or one attended owner decision",
-    "agent.register"|"agent.ask"|"agent.tell"|"agent.reply"|"agent.inbox"=>"verified Codex conversation",
+    "agent.register"|"agent.find"|"agent.ask"|"agent.tell"|"agent.reply"|"agent.inbox"=>"verified desktop conversation",
     "login"=>"browser authorization may be required",
     "skill.install"=>"optional terminal selection, explicit names or --all for automation",
     "init"=>"may prompt to replace a stale registration in a terminal",

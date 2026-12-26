@@ -13,7 +13,7 @@ use std::{
 };
 use th_mailbox::Profile;
 
-fn project(path: &Path) -> Option<PathBuf> {
+pub(super) fn project(path: &Path) -> Option<PathBuf> {
     path.ancestors()
         .find(|p| p.join(".git").exists())
         .map(Path::to_owned)
@@ -21,7 +21,29 @@ fn project(path: &Path) -> Option<PathBuf> {
 pub(super) fn caller() -> Result<Binding> {
     caller_with_reader().map(|(binding, _)| binding)
 }
-pub(super) fn caller_with_reader() -> Result<(Binding, host::Reader)> {
+pub(super) enum Reader {
+    Chat(Box<host::Reader>),
+    Gemini(Binding),
+}
+impl Reader {
+    pub fn current(&mut self, attempt: &str, body: &str, turn: Option<&str>) -> Result<bool> {
+        match self {
+            Self::Chat(r) => r.current(attempt, body, turn),
+            Self::Gemini(b) => super::gemini::current(b, body),
+        }
+    }
+    pub fn can_reply(&mut self, d: &host::Delivery<'_>, turn: Option<&str>) -> Result<bool> {
+        match self {
+            Self::Chat(r) => r.can_reply(d, turn),
+            Self::Gemini(b) => super::gemini::current(b, d.body),
+        }
+    }
+}
+pub(super) fn caller_with_reader() -> Result<(Binding, Reader)> {
+    if super::gemini::detected() {
+        let binding = super::gemini::caller()?;
+        return Ok((binding.clone(), Reader::Gemini(binding)));
+    }
     let thread = env::var("CODEX_THREAD_ID").map_err(|_| denied())?;
     let thread = parse(&thread).map_err(|_| denied())?;
     let current = env::current_dir()?.canonicalize()?;
@@ -32,12 +54,13 @@ pub(super) fn caller_with_reader() -> Result<(Binding, host::Reader)> {
     }
     Ok((
         Binding {
+            gemini: None,
             thread,
             cwd: found.cwd,
             project: root,
             account: found.account,
         },
-        reader,
+        Reader::Chat(Box::new(reader)),
     ))
 }
 pub(super) fn owner(interactive: bool, description: &str) -> Result<()> {
@@ -362,7 +385,7 @@ pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Resu
         .count();
     Ok(
         json!({"peer":public(&profile),"registered":add,"scope":if team.is_some(){"team"}else{"local"},"team":team,
-        "listener_ready":ready,"wake_up":if !add{"New contact in the withdrawn scope is blocked. Queued work may still run."}else if connection.is_some(){"Agents registered for this team can wake this conversation and use your Codex allowance."}else{"Registered peers under this OS user can wake this conversation and use your Codex allowance."},
+        "listener_ready":ready,"wake_up":if !add{"New contact in the withdrawn scope is blocked. Queued work may still run."}else if connection.is_some(){"Agents registered for this team can wake this conversation and use your Codex allowance."}else{"Registered peers under this OS user can wake this conversation and use the receiving desktop's model allowance."},
         "pending_removals":pending,"in_flight":active}),
     )
 }

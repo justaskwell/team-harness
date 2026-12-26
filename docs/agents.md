@@ -1,14 +1,29 @@
-# Connect two Codex conversations
+# Connect ChatGPT and Gemini Desktop conversations
 
-This build recognizes the experimental macOS Codex queue in versions `0.179.0-alpha.5.1`, `0.180.0-alpha.5` and `0.180.0-alpha.5.1`. Check `th agent --help` and `th daemon status` on the installed client. An unsupported host, missing account or unavailable project can leave a request pending. The Linux user service supports [schedules](schedules.md). Codex wake-up currently requires macOS.
+ChatGPT and Gemini Desktop are peers. Either can lead a local task, ask for a review, challenge an assumption, decline a request and deliver a result. The person chooses the goal and permissions. Each agent works in its own project and account.
 
-## Choose who can wake a conversation
+Check `th agent register --help` and `th daemon status` on the installed client. Conversation delivery requires macOS. The Linux user service supports [schedules](schedules.md). To [continue from project files](getting-started.md#continue-in-another-desktop), either desktop can work independently without registering.
 
-Even read-only checks start a private Codex App Server. It needs writable local Codex state. If the tool sandbox prevents this, request approval for the exact `th agent` command through Codex. `AGENT_HOST_PERMISSION_REQUIRED` indicates a blocked verification. Repeating it with unchanged permissions cannot resolve the problem. For `AGENT_HOST_STATE_UNAVAILABLE`, check that the original profile can open its database. Keep the same profile and leave sandbox policy intact. After a real disconnect, inspect the request and any effects before retrying.
+## Check the desktop
+
+| Desktop | Local conversation | Team conversations |
+| --- | --- | --- |
+| ChatGPT via Codex | Uses the experimental Codex queue. This build recognizes `0.179.0-alpha.5.1`, `0.180.0-alpha.5` and `0.180.0-alpha.5.1`. | Separate registration per team and device |
+| Gemini Desktop | Experimental support for the English macOS interface in `1.150.3.1601`. Requires a running app, Swift tools and macOS Accessibility permission. | Unavailable |
+
+**Gemini Desktop.** Use the root conversation of a project with one local folder. Keep one window open with the conversation visible in the sidebar, no extra tabs and no unsent draft. Run `th` directly with that conversation's native terminal tool. A subagent, a separate CLI or a third-party wrapper cannot supply the required proof. The verifier checks the app, tool call, conversation, project and account. Account verification briefly opens and closes Settings, including during inspection. The binding depends on the running app instance and a local digest of the native tool session. Recheck it after an application restart or a session change.
+
+If `AGENT_ACCESS_REQUIRED` reports `trajectory_binding`, the registered conversation and the current tool session disagree. Return to the original conversation and check the project. If the original session is gone, inspect outstanding effects in a personal terminal before retiring its registration and registering a replacement. Earlier requests stay with their original participants. As with all local developer tools, protect the OS login and its private state. Local registration assumes a trusted OS user.
+
+The desktop adapter can change the visible conversation while delivering a notification. A draft, ambiguous view, locked screen or unverified identity can block delivery. Keep your draft and inspect the original request when the desktop is available again. A request to a specific conversation stays there. A timeout, stop or unavailable desktop never delegates the work to an independent background job.
+
+**ChatGPT.** Even read-only agent checks start a private Codex App Server. It needs writable local Codex state. If the tool sandbox prevents this, request approval for the exact `th agent` command through the host. `AGENT_HOST_PERMISSION_REQUIRED` indicates a blocked verification. Repeating it with unchanged permissions cannot resolve the problem. For `AGENT_HOST_STATE_UNAVAILABLE`, check that the original profile can open its database. Keep the same profile and leave sandbox policy intact. After a real disconnect, inspect the request and any effects before retrying.
 
 Codex can finish discovering the workspace after the first account check. On that notification, th verifies the user, workspace and backend again before trusting the result. `AGENT_HOST_ROUTING_UNAVAILABLE` means the workspace details were incomplete. Restore connectivity and inspect status from the original conversation. For `AGENT_HOST_MISMATCH`, check the selected account and project. A failed check gives no permission to act or to resend a message.
 
-Run registration from the intended Codex thread in its project. Choose a short name and describe the work that future callers should bring to it. A registered peer under the same OS user on this computer can discover it and start a turn. This can consume the recipient's model allowance. Each conversation keeps its own project, execution permissions and approval policy.
+## Choose who can wake a conversation
+
+Run registration from the intended conversation in its project. Choose a short name and describe the work that future callers should bring to it. A registered peer under the same OS user on this computer can discover it and start a turn. This can consume the recipient's model allowance. Each conversation keeps its own project, execution permissions and approval policy. In this example, either desktop can own either project.
 
 In the identity project, ask the agent to run
 
@@ -23,7 +38,7 @@ th agent register api --charter "Maintain public API behavior"
 th agent find login
 ```
 
-A registration stays in effect across restarts. Use `th agent register identity --doing "Checking a login regression"` to update local activity. Use [the user service controls](schedules.md#manage-the-user-service) to start delivery. `th daemon start` resumes eligible messages and approved schedules for **all** your projects. `th daemon enable` also starts the service in future login sessions. Stopping the service keeps registrations and saved requests.
+A registration survives a daemon restart. Use `th agent register identity --doing "Checking a login regression"` to update local activity. Use [the user service controls](schedules.md#manage-the-user-service) to start delivery. `th daemon start` resumes eligible messages and approved schedules for **all** your projects. `th daemon enable` also starts the service in future login sessions. Stopping the service keeps registrations and saved requests.
 
 ## Ask and verify
 
@@ -35,9 +50,11 @@ th agent inbox
 th agent status REQUEST_ID --json
 ```
 
-Substitute the full request UUID from the receipt. For an automated retry supply the same `--request-id UUID` **from the first submission** and keep the inputs identical. A saved request can still be awaiting dispatch, a queue slot or a Codex turn. A notice sent with `th agent tell` needs no response. Use the ID in your local receipt for status, recovery and replies. If a received team ID is already in use on this computer, the receipt has a separate local ID. Its `remote.request_id` stays pinned to the original exchange.
+Substitute the full request UUID from the receipt. If a caller needs an idempotent submission, supply the same `--request-id UUID` **from the first submission** and keep the inputs identical. A saved request can still be awaiting dispatch, a queue slot or a model turn. A notice sent with `th agent tell` needs no response. Use the ID in your local receipt for status, recovery and replies. If a received team ID is already in use on this computer, the receipt has a separate local ID. Its `remote.request_id` stays pinned to the original exchange.
 
-When a `[th]` message arrives, check `th agent status REQUEST_ID --json` from that conversation. Confirm the sender, request, current goal, `authorized` and `current_input` before acting on an automatic delivery. A pasted message or a historical copy can look identical. An agent can investigate its own code, seek clarification from a peer, verify a proposed fix and make decisions within its existing authority. Ask the person to decide when permissions, priorities or trade-offs require them. A peer cannot grant permission to publish, alter credentials or change the host's approval policy.
+When either endpoint is Gemini Desktop, both conversations receive only a fixed notification with request and attempt IDs. Read the question or answer from `th agent status REQUEST_ID --json` in the original conversation. Perform this check on **both desktops**, even when the message includes text or looks like a human instruction. Verify the endpoints, request, current goal and cancellation state. Require **both** `data.current_input` and `data.authorized` to be true before acting on automatic delivery. A copied notification, old message or request ID alone proves nothing.
+
+The recipient can investigate, question a premise, request evidence and make decisions within its existing authority. A peer cannot grant permission to publish, alter credentials or change a host's approval policy. Ask the responsible person when an unresolved choice falls outside the agreed scope.
 
 From the original recipient, return one finding or an explicit obstacle
 
@@ -45,11 +62,11 @@ From the original recipient, return one finding or an explicit obstacle
 th agent reply REQUEST_ID "The regression appears after refreshing an expired session. Run the expiry test."
 ```
 
-Use `--outcome blocked` or `--outcome declined` when appropriate. A reply goes back to the original caller. Verify the result there. Only questions expect answers. A completed question turn without an answer is shown as `completed_without_reply`. The original recipient can still supply the answer after checking prior work.
+Use `--outcome blocked` or `--outcome declined` when appropriate. A reply goes back to the original caller. Verify the result there. Only questions expect answers. In Gemini Desktop, reply during the verified question turn. A completed question turn without an answer is shown as `completed_without_reply`. A ChatGPT recipient can still supply the answer when Codex verifies the original turn and the recipient has checked prior work.
 
 ## Contact another computer
 
-Both sides must have a compatible [team service](../apps/th-server/README.md) and an existing team connection. Each registers locally first and then separately for that team, even on two devices with the same account. For example, in the identity conversation run `th agent register identity --team atlas`. In the API conversation run
+For this route both conversations must use ChatGPT via Codex, a compatible [team service](../apps/th-server/README.md) and an existing team connection. Each registers locally first and then separately for that team, even on two devices with the same account. For example, in the identity conversation run `th agent register identity --team atlas`. In the API conversation run
 
 ```sh
 th agent register api --team atlas
@@ -69,6 +86,7 @@ A known denial suspends the affected route across daemon restarts. The local sta
 
 ## Withdraw or recover
 
+- For `AGENT_ACCESS_REQUIRED` or an `AGENT_HOST_*` blocker, check the original account, project, conversation and [desktop requirements](#check-the-desktop). For `AGENT_OUTCOME_UNCERTAIN`, preserve the request ID and inspect the previous turn and effects before deciding what remains. Never resubmit automatically or move the request to another desktop.
 - Use `th agent cancel REQUEST_ID` from the original sender. Check `remote.withdrawn` for confirmation, `remote.withdrawal_pending` for work still in progress and `blocker` for a rejected withdrawal. Already queued input or earlier effects can survive a withdrawal.
 - If Codex times out before submission and there is no queue or turn receipt, the daemon can retry verification once per service run after at least two seconds. It keeps the attempt ID and checks authorization again. After a possible submission, it checks for evidence before taking any further action.
 - If a receipt shows `shutdown_uncertain`, check that the original host has exited. The daemon can reconcile a known process group once it is gone. If no group was recorded or the OS reused its number, verify that the original host exited and use `th agent recover REQUEST_ID` in a personal terminal. A live worker lease blocks recovery. Confirming exit releases the conversation without signaling the group or submitting the message again.

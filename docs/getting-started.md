@@ -144,7 +144,7 @@ Here `scripts/export.py` travels inside the Skill when selected. The workspace h
 
 Use `th schedule list` inside a registered workspace. To test a recurring check, [create a personal task or inspect a shared recipe](schedules.md). Test one run, review its result, then decide whether to approve recurring execution. Use [the user service](schedules.md#manage-the-user-service) to start automatic dispatch.
 
-On macOS the same service can [deliver messages between registered Codex conversations](agents.md). Team access requires an additional registration on each device.
+On macOS the same service can [deliver messages between registered ChatGPT and Gemini Desktop conversations](agents.md). Gemini Desktop delivery is experimental and local only. Team access uses the Codex interface with an additional registration on each device. Approving a schedule grants no permission to wake a conversation.
 
 ## Connect to a team
 
