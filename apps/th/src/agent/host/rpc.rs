@@ -173,7 +173,7 @@ impl Server {
             .map_err(|_| {
                 blocked(
                     "AGENT_HOST_UNAVAILABLE",
-                    "Make codex available on the service user's PATH",
+                    "Could not start the selected codex executable. Check its launcher and permissions.",
                 )
             })?;
         let diagnostic = crate::runtime::drain(process.stderr.take().expect("piped stderr"), 8192);

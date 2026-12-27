@@ -21,6 +21,68 @@ def attempts(ids):
     return [(json.loads(record(rid).read_text())["question"] or {}) for rid in ids]
 
 
+def codex_discovery():
+    sender, _ = register("author")
+    peer, _ = register("reviewer")
+    rid = str(uuid.uuid4())
+    ask = ("ask", "reviewer", "Verify the count", "--request-id", rid)
+
+    # A desktop tool can omit the user's bin even when the daemon has it.
+    # Keep a private PATH so this test never picks up a system Codex installation.
+    tools = f.home / "tool bin"
+    tools.mkdir()
+    (tools / "python3").symlink_to(sys.executable)
+    f.env["PATH"] = str(tools)
+    launcher = f.home / ".local/bin/codex"
+    assert launcher.is_symlink()
+    original = f.native(peer)
+    f.save(peer, dict(original, account="another-user"))
+    code = f.agent(sender, *ask, reject=True)
+    assert code == "AGENT_ACCESS_REQUIRED", code
+    assert not record(rid).exists()
+    f.save(peer, original)
+
+    # Respect a selected host, including its refusal. A failed launch or
+    # unsupported version must never trigger a second host or save the ask.
+    selected = tools / "codex"
+    selected.write_text("#!/no/such/interpreter\n")
+    selected.chmod(0o700)
+    assert f.agent(sender, *ask, reject=True) == "AGENT_HOST_UNAVAILABLE"
+    selected.write_text('#!/bin/sh\nTH_TEST_CODEX_VERSION=unsupported exec "$HOME/.local/bin/codex" "$@"\n')
+    assert f.agent(sender, *ask, reject=True) == "AGENT_HOST_UNSUPPORTED"
+    selected.unlink()
+    assert not record(rid).exists()
+
+    # Empty and relative entries must not discover a program in the checkout
+    # or the host working directory. A missing installation stays unavailable.
+    f.env["PATH"] = ":.:" + str(tools)
+    for root in (f.home, f.projects[sender]):
+        trap = root / "codex"
+        trap.write_text('#!/bin/sh\n: >"$HOME/unexpected"\nexit 1\n')
+        trap.chmod(0o700)
+    launcher.unlink()
+    assert f.agent(sender, *ask, reject=True) == "AGENT_HOST_UNAVAILABLE"
+    assert not record(rid).exists() and not (f.home / "unexpected").exists()
+
+    # Resolve the launcher without exporting its directory to child tools.
+    shim = f.home / "test launcher"
+    shim.write_text('#!/bin/sh\n[ "$PATH" = "$EXPECTED_PATH" ] || exit 1\nexec "$TEST_HOST" "$@"\n')
+    launcher.symlink_to(shim)
+    shim.chmod(0o600)
+    assert f.agent(sender, *ask, reject=True) == "AGENT_HOST_UNAVAILABLE"
+    assert not record(rid).exists()
+    shim.chmod(0o700)
+    f.env.update(EXPECTED_PATH=f.env["PATH"], TEST_HOST=str(f.TESTS / "fake_codex.py"))
+    f.th("daemon", "start")
+    assert f.agent(sender, *ask)["request_id"] == rid
+    f.wait(sender, rid, "question_attempt", "completed")
+    f.agent(peer, "reply", rid, "42")
+    status = f.wait(sender, rid, "reply_attempt", "completed")
+    assert status["reply"]["text"] == "42" and status["authorized"]
+    assert len(f.submissions(peer)) == len(f.submissions(sender)) == 1
+    assert not (f.home / "unexpected").exists()
+
+
 def permission_guidance(actor, rid):
     # Use an attempt the daemon has already inspected. Permission denial
     # must not cause automatic resubmission or a change of authority.
@@ -171,6 +233,6 @@ def expired_reply():
 
 
 if __name__ == "__main__":
-    for case in (expired_reply, shared_window):
+    for case in (codex_discovery, expired_reply, shared_window):
         with f.session():
             case()

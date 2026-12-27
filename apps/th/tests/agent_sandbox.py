@@ -89,3 +89,17 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
     # verify visibility. The synthetic thread has never existed.
     report = json.loads(run([cli, "--json", "agent", "find"]).stdout)
     assert marker.exists() and report["code"] == "AGENT_HOST_NOT_FOUND"
+
+    # Desktop terminals can omit the user's bin. Exercise the real host with
+    # the same synthetic thread and permissions, without a shell profile.
+    marker.unlink()
+    installed = project / ".local/bin/codex"
+    installed.parent.mkdir(parents=True)
+    installed.symlink_to(log)
+    env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+    assert shutil.which("codex", path=env["PATH"]) is None
+    denied = run(limited + [cli, "--json", "agent", "find"])
+    assert json.loads(denied.stdout)["code"] == "AGENT_HOST_PERMISSION_REQUIRED"
+    assert not marker.exists()
+    report = json.loads(run([cli, "--json", "agent", "find"]).stdout)
+    assert marker.exists() and report["code"] == "AGENT_HOST_NOT_FOUND"
