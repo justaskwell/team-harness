@@ -21,6 +21,28 @@ Combine the two native archives in a fresh staging directory. Check that both bu
 
 Test both installation routes in empty home directories. After publication, check the unauthenticated download, stable version lookup and checksums against the approved candidate before announcing it.
 
+### Verify the Linux login prerequisite
+
+Use the [offline check](scripts/check_linux_release.py) when the release operator needs a result from Linux. From the checkout root, set `ARCHIVE` to the trusted Linux x86-64 tarball, `VERSION` to the version without its `v` prefix and `SHA256` to the independently verified digest. Generate a fresh request on the reviewing machine with `python3 -IB -c 'import secrets; print(secrets.token_hex(16))'`. Use that value for `REQUEST` on both sides.
+
+On a disposable, unprivileged Linux x86-64 target with only loopback, no shared mounts or credentials, and an executable temporary directory, run the following once. Use a new private directory for the receipt.
+
+```sh
+python3 -IB scripts/check_linux_release.py --archive "$ARCHIVE" --sha256 "$SHA256" \
+  --version "$VERSION" --request "$REQUEST" > receipt.json
+```
+
+The check runs the approved binary in fresh homes with empty test stores. It expects the private store to reach `LOGIN_REQUIRED` and the directory readable by others to return `CREDENTIAL_STORE_UNAVAILABLE`. It performs no login or repair. Keep an inconclusive result separate from a successful check.
+
+Return only a successful receipt through the approved channel. On the reviewing machine, use the same request and a locally verified copy of the archive. This step does not execute the binary.
+
+```sh
+python3 -IB scripts/check_linux_release.py --archive "$ARCHIVE" --sha256 "$SHA256" \
+  --version "$VERSION" --request "$REQUEST" --receipt receipt.json
+```
+
+The review checks the release, request and profile results. The caller must separately verify the sender, authorization and original observation, and reject duplicate or withdrawn requests. A JSON file alone cannot prove where it came from.
+
 ## Design commands for coding agents
 
 People and agents use the same executable and permissions. After changing a command, run `make build-cli` and `python3 scripts/command_reference.py`. Check the [rendered reference](docs/commands.md) and run `python3 scripts/command_reference.py --check` against that binary.
