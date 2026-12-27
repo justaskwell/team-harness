@@ -15,6 +15,11 @@ fn lifecycle(mode: &str) {
 }
 
 #[test]
+fn control_socket_path_boundary() {
+    lifecycle("socket");
+}
+
+#[test]
 fn user_service_lifecycle() {
     lifecycle("lifecycle");
 }

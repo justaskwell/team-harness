@@ -87,19 +87,50 @@ def exercise_workers(root, call, daemon, pid):
     assert call("schedule", "status", "survivor")["last_run"]["outcome"] == "success"
 
 
-def exercise(home, backend):
+def socket_boundary(home, daemon, call, limit):
+    socket_path = home / ".th/daemon/control.sock"
+    if len(os.fsencode(socket_path)) == limit:
+        try:
+            assert daemon("start")["daemon_ready"]
+            assert daemon()["listener_ready"]
+        finally:
+            daemon("disable")
+        return
+    assert len(os.fsencode(socket_path)) == limit + 1
+    code = "DAEMON_SOCKET_PATH_TOO_LONG"
+    report = daemon()
+    assert report["blockers"] == [code], report
+    assert "HOME" in report["next_action"] and str(home) not in report["next_action"]
+    for action in ("start", "enable", "restart"):
+        check = call("status", "--for", "daemon." + action)
+        assert check["prerequisites_met"] is False and check["blockers"][0]["code"] == code, check
+        daemon(action, code=4, error=code)
+    # A failed check must neither install a definition nor ask the
+    # supervisor to stop, start or persist anything.
+    for path in (".th", ".manager.json", "Library/LaunchAgents", ".config/systemd"):
+        assert not (home / path).exists(), path
+    for action in ("stop", "disable"):
+        check = call("status", "--for", "daemon." + action)
+        assert not check["blockers"], check
+        assert daemon(action)["service_state"] == "stopped"
+
+
+def exercise(home, backend, limit=None):
     root = home / "project"
     env = dict(HOME=str(home), TMPDIR=str(home), LANG="C", PATH="/usr/bin:/bin:/usr/sbin:/sbin",
                TH_TEST_MANAGER=str(tests / "fake_manager.py"), TH_TEST_BACKEND=backend,
                TH_AUTO_UPDATE="0", GIT_CONFIG_NOSYSTEM="1")
     (home / ".gitconfig").write_text("[user]\nname = Test\nemail = test@example.invalid\n")
 
-    def call(*args, code=0, umask=-1):
+    def call(*args, code=0, umask=-1, error=None):
         p = subprocess.run([cli, "--non-interactive", "--json", *args], env=env, text=True,
                            cwd=root if root.exists() else home, timeout=25, umask=umask,
                            stdin=subprocess.DEVNULL, capture_output=True)
         assert p.returncode == code, (args, p.returncode, p.stdout[:1400], p.stderr[:500])
-        data = json.loads(p.stdout)["data"]
+        doc = json.loads(p.stdout)
+        if error:
+            assert doc["code"] == error, doc
+        data = doc["data"]
         if code == 0:
             schema_check.check(args, data)
         return data
@@ -109,6 +140,9 @@ def exercise(home, backend):
 
     def schedule(action, *args):
         return call("schedule", action, "pulse", *args)
+
+    if limit:
+        return socket_boundary(home, daemon, call, limit)
 
     marker = home / "manager-unavailable"
     marker.touch()
@@ -205,4 +239,16 @@ def exercise(home, backend):
 
 for name in (["launchd"] if minute else ["launchd", "systemd"]):
     with tempfile.TemporaryDirectory(dir="/tmp") as temp:
-        exercise(Path(temp).resolve(), name)
+        root = Path(temp).resolve()
+        if sys.argv[2] == "socket":
+            # Leave space for the terminator. The OS counts bytes, including
+            # the encoded non-ASCII directory name, not Unicode characters.
+            limit = 103 if sys.platform == "darwin" else 107
+            prefix = "测"
+            n = limit - len(os.fsencode(root / prefix / ".th/daemon/control.sock"))
+            for size in (n + 1, n):
+                home = root / (prefix + "a" * size)
+                home.mkdir(mode=0o700)
+                exercise(home, name, limit)
+        else:
+            exercise(root, name)

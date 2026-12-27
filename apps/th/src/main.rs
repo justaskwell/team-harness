@@ -341,7 +341,7 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
     }
     if id.starts_with("daemon.")
         && id != "daemon.status"
-        && let Err(e) = daemon::available()
+        && let Err(e) = daemon::available(id)
     {
         report.add(&e.code, true, Some("daemon.status"), true);
     }

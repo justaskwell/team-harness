@@ -11,7 +11,7 @@ use std::{
     net::Shutdown,
     os::unix::{
         fs::{FileTypeExt, MetadataExt},
-        net::UnixStream,
+        net::{SocketAddr, UnixStream},
     },
     path::{Path, PathBuf},
     thread,
@@ -68,6 +68,15 @@ pub(crate) fn guard(path: &Path) -> Result<File> {
 }
 fn socket_path() -> Result<PathBuf> {
     let socket = dir(false)?.join("control.sock");
+    // Use the listener's native byte limit. An alternate socket directory
+    // would break the private HOME boundary and could reach another service.
+    SocketAddr::from_pathname(&socket).map_err(|_| {
+        Error::new(
+            4,
+            "DAEMON_SOCKET_PATH_TOO_LONG",
+            "The control socket path exceeds the OS limit. Check HOME. Use a shorter private HOME for a new test environment. Preserve existing data and approvals.",
+        )
+    })?;
     if let Ok(m) = socket.symlink_metadata()
         && (!m.file_type().is_socket()
             || m.uid() != rustix::process::geteuid().as_raw()
@@ -187,6 +196,11 @@ fn inspect(manager: &Manager, refresh: bool) -> Value {
     } else {
         "stopped"
     });
+    if let Err(e) = socket_path() {
+        report["blockers"] = json!([e.code]);
+        report["next_action"] = json!(e.message);
+        return report;
+    }
     if let Some(pid) = state.pid {
         if let Ok(data) = query(if refresh { "reload" } else { "status" })
             && data["pid"] == pid
@@ -248,8 +262,16 @@ pub fn schedule_state(id: &str, task: &str, refresh: bool) -> Value {
     json!({"service_state":state["service_state"],"scheduler_ready":state["scheduler_ready"],"autostart_enabled":state["autostart_enabled"],"daemon_ready":state["daemon_ready"],
         "loaded_revision":row["loaded_revision"],"next_run_at":row["next_run_at"]})
 }
-pub fn available() -> Result<()> {
-    Manager::new(Duration::from_secs(2))?.observe().map(|_| ())
+fn starts_service(op: &str) -> bool {
+    matches!(op, "daemon.start" | "daemon.enable" | "daemon.restart")
+}
+
+pub fn available(op: &str) -> Result<()> {
+    Manager::new(Duration::from_secs(2))?.observe()?;
+    if starts_service(op) {
+        socket_path()?;
+    }
+    Ok(())
 }
 
 fn change(m: &Manager, op: &str, prior: &State) -> Result<()> {
@@ -276,7 +298,7 @@ fn change(m: &Manager, op: &str, prior: &State) -> Result<()> {
             thread::sleep(Duration::from_millis(100));
         }
     }
-    if matches!(op, "daemon.enable" | "daemon.start" | "daemon.restart") {
+    if starts_service(op) {
         m.start(&m.observe()?, op == "daemon.enable")?;
     }
     Ok(())
@@ -286,9 +308,14 @@ pub fn control(op: &str) -> Result<Value> {
     if op == "daemon.status" {
         return Ok(inspect(&m, false));
     }
+    let starting = starts_service(op);
+    if starting {
+        // Reject an impossible bind before installing a service or stopping
+        // the previous instance. Stop and disable must remain available.
+        socket_path()?;
+    }
     let _lock = guard(&dir(true)?.join("control.lock"))?;
     let prior = m.observe()?;
-    let starting = matches!(op, "daemon.start" | "daemon.enable" | "daemon.restart");
     let enabled = match op {
         "daemon.enable" => true,
         "daemon.disable" => false,
