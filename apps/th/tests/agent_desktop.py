@@ -45,9 +45,24 @@ def codex_discovery():
     # Respect a selected host, including its refusal. A failed launch or
     # unsupported version must never trigger a second host or save the ask.
     selected = tools / "codex"
-    selected.write_text("#!/no/such/interpreter\n")
+    selected.write_text(f"#!{f.home}/missing-interpreter\n")
     selected.chmod(0o700)
-    assert f.agent(sender, *ask, reject=True) == "AGENT_HOST_UNAVAILABLE"
+    # Some emulated Linux environments report exec failure through a child
+    # that exits 127. Check which boundary the actual host reports.
+    try:
+        pid = os.posix_spawn(str(selected), [str(selected)], {})
+    except FileNotFoundError:
+        expected = "AGENT_HOST_UNAVAILABLE"
+    else:
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 127
+        expected = "AGENT_HOST_DISCONNECTED"
+    code = f.agent(sender, *ask, reject=True)
+    assert code == expected, code
+    assert not record(rid).exists()
+
+    selected.write_text("#!/bin/sh\nexit 127\n")
+    assert f.agent(sender, *ask, reject=True) == "AGENT_HOST_DISCONNECTED"
+    assert not record(rid).exists()
     selected.write_text('#!/bin/sh\nTH_TEST_CODEX_VERSION=unsupported exec "$HOME/.local/bin/codex" "$@"\n')
     assert f.agent(sender, *ask, reject=True) == "AGENT_HOST_UNSUPPORTED"
     selected.unlink()
