@@ -69,11 +69,14 @@ impl Binding {
         if team && (!self.accepts_team() || !sender.accepts_team()) {
             return Err(denied());
         }
-        // The project MCP server belongs to Claude. Do not open another
-        // desktop or its account store under that app's permissions. Save
-        // to the registered local binding only. The daemon verifies the
-        // live destination before submission, just as it does for replies.
-        if matches!(sender.host, Host::Claude(_)) && !matches!(self.host, Host::Claude(_)) {
+        // A foreign terminal may have no Codex installation or account
+        // access. A project MCP server has no Gemini UI permission either.
+        // Queue against the exact registration. The daemon checks the live
+        // destination in its own environment before submitting any notice.
+        if matches!(
+            (&sender.host, &self.host),
+            (Host::Gemini(_) | Host::Claude(_), Host::Codex) | (Host::Claude(_), Host::Gemini(_))
+        ) {
             return Ok(());
         }
         match self.host {
@@ -169,6 +172,18 @@ mod tests {
             );
             assert!(!target.same_conversation(&sender));
         }
+    }
+
+    #[test]
+    fn gemini_sender_queues_for_codex_without_access_to_its_executable_or_profile() {
+        let sender: Binding = serde_json::from_value(address(&gemini(10))).unwrap();
+        let target: Binding = serde_json::from_value(address(&json!("codex"))).unwrap();
+        assert!(!target.same_conversation(&sender));
+        target.preflight(&sender, false).unwrap();
+        assert_eq!(
+            target.preflight(&sender, true).unwrap_err().code,
+            "AGENT_ACCESS_REQUIRED"
+        );
     }
 
     #[test]

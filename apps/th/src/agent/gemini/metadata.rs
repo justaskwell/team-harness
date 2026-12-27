@@ -178,7 +178,11 @@ fn workspace(bytes: &[u8], thread: &str, project: &str, cwd: &Path) -> Result<Pa
 }
 
 fn at(step: &'static str) -> crate::Error {
-    denied().data(serde_json::json!({"step":step}))
+    let mut error = denied().data(serde_json::json!({"step":step}));
+    if step == "lineage" {
+        error.message = "Could not verify the Gemini Desktop terminal process. Check the request ID before retrying. Run th as one standalone command in the original project terminal.".into();
+    }
+    error
 }
 
 // Desktop metadata can be looked up by a different conversation in the
@@ -245,6 +249,15 @@ pub(super) fn verify() -> Result<Identity> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn lineage_failure_explains_safe_recovery_without_granting_access() {
+        let e = at("lineage");
+        assert_eq!(e.code, "AGENT_ACCESS_REQUIRED");
+        assert_eq!(e.data, json!({"step":"lineage"}));
+        assert!(e.message.contains("standalone command") && e.message.contains("request ID"));
+        assert_ne!(at("environment").message, e.message);
+    }
 
     const THREAD: &str = "1334f853-1891-4c8c-b24c-03cf470aab12";
     const PROJECT: &str = "bcd5fffe-873b-4d18-b13a-32afc26902a9";

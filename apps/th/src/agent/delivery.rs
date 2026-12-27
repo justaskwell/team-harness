@@ -150,6 +150,28 @@ impl Job {
         })
     }
 }
+// An interrupted host must never slide back into ordinary recovery. No
+// delivery occurred in this case, so there is no native turn to invent.
+fn record_pre_submit_stop(attempt: &mut Attempt) {
+    if !attempt.submitted && attempt.error.as_deref() == Some("AGENT_HOST_STOPPED") {
+        attempt.stage = "stopped".into();
+        attempt.retry = false;
+    }
+}
+#[test]
+fn stopped_before_submission_needs_explicit_recovery() {
+    let mut a = Attempt::new();
+    a.error = Some("AGENT_HOST_STOPPED".into());
+    a.retry = true;
+    record_pre_submit_stop(&mut a);
+    assert!(a.stopped() && !a.retry && !a.submitted && a.turn_id.is_none());
+    assert!(!Workers::desktop_due(&a, 0, u64::MAX));
+    let mut other = Attempt::new();
+    other.error = Some("AGENT_HOST_PAUSED".into());
+    record_pre_submit_stop(&mut other);
+    assert!(!other.stopped());
+}
+
 fn run_job(job: &Job) -> Result<()> {
     let mut r = job.live()?;
     let history_only = |r: &Record| {
@@ -209,6 +231,9 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
                     e.code.clone()
                 }
             });
+            if matches!(job.target.host, super::endpoint::Host::Claude(_)) {
+                record_pre_submit_stop(a);
+            }
             if !a.uncertain_shutdown() {
                 a.process_group = None;
             }

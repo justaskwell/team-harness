@@ -19,10 +19,15 @@ pub(super) fn tools() -> Value {
         let fields = properties.as_object().unwrap().keys().collect::<Vec<_>>();
         json!({"type":"object","properties":properties,"required":fields,"additionalProperties":false})
     };
+    let mut registration = schema(json!({"name":name,"charter":charter}));
+    registration["properties"]["replace"] = json!({
+        "type":"string", "format":"uuid",
+        "description":"After reopening this same conversation, review the previous registration and supply its exact revision to reconnect. Existing requests keep their original endpoints."
+    });
     json!([
         {"name":REGISTER,"description":"Only at the user's request, allow registered local peers to wake this conversation. Automatic turns can consume model usage.",
             "_meta":{"anthropic/requiresUserInteraction":true},
-            "inputSchema":schema(json!({"name":name,"charter":charter}))},
+            "inputSchema":registration},
         {"name":STATUS,"description":"Inspect the request referenced by the current notification. Verify sender, destination, cancellation, current_input and authorized before acting.",
             "annotations":{"readOnlyHint":true},"inputSchema":schema(json!({"id":id}))},
         {"name":ASK,"description":"Save a question for a local peer. Keep the unique request UUID for the return. Do not repeat an uncertain submission.",
@@ -41,6 +46,8 @@ enum Arguments {
     Register {
         name: String,
         charter: String,
+        #[serde(default, deserialize_with = "revision")]
+        replace: Option<String>,
     },
     Status {
         id: String,
@@ -58,6 +65,11 @@ enum Arguments {
         name: String,
         revision: String,
     },
+}
+
+// Omission starts a normal registration. Explicit null must never do so.
+fn revision<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(value).map(Some)
 }
 
 fn valid_id(value: &str) -> bool {
@@ -93,13 +105,25 @@ pub(super) fn call(
     let run = |verb: &str, args: &[&str]| dispatch(verb, args, &message["params"]["arguments"]);
     // Only fixed switches enter clap. Preserve even option-like text as one literal argument.
     match (tool.name.as_str(), tool.arguments?) {
-        (REGISTER, Arguments::Register { name, charter })
-            if valid_name(&name)
-                && !matches!(charter.trim(), "" | "-")
-                && charter.len() <= 1024
-                && !charter.contains(char::is_control) =>
+        (
+            REGISTER,
+            Arguments::Register {
+                name,
+                charter,
+                replace,
+            },
+        ) if valid_name(&name)
+            && replace.as_deref().is_none_or(valid_id)
+            && !matches!(charter.trim(), "" | "-")
+            && charter.len() <= 1024
+            && !charter.contains(char::is_control) =>
         {
-            Some(run("register", &[&name, &format!("--charter={charter}")]))
+            let charter = format!("--charter={charter}");
+            let mut args = vec![name.as_str(), &charter];
+            if let Some(revision) = &replace {
+                args.extend(["--replace", revision.as_str()]);
+            }
+            Some(run("register", &args))
         }
         (STATUS, Arguments::Status { id }) if valid_id(&id) => Some(run("status", &[&id])),
         (
@@ -158,6 +182,59 @@ mod tests {
 
     fn reject(raw: &str) {
         assert!(call(raw.as_bytes(), |_, _, _| panic!("unexpected command")).is_none());
+    }
+
+    #[test]
+    fn replacement_is_an_optional_nonnull_revision_on_registration_only() {
+        let tools = tools();
+        let register = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == REGISTER)
+            .unwrap();
+        let schema = &register["inputSchema"];
+        assert_eq!(schema["properties"]["replace"]["format"], "uuid");
+        let required = schema["required"].as_array().unwrap();
+        assert_eq!(required.len(), 2);
+        assert!(required.contains(&json!("name")) && required.contains(&json!("charter")));
+        let args = json!({"name":"reviewer","charter":"--team=other","replace":ID});
+        let raw = frame(REGISTER, &args);
+        call(raw.as_bytes(), |op, argv, native| {
+            assert_eq!(op, "register");
+            assert_eq!(&args, native);
+            assert_eq!(
+                argv,
+                ["reviewer", "--charter=--team=other", "--replace", ID]
+            );
+            Ok(Value::Null)
+        })
+        .unwrap()
+        .unwrap();
+        for key in ["name", "charter"] {
+            let mut invalid = args.clone();
+            invalid.as_object_mut().unwrap().remove(key);
+            reject(&frame(REGISTER, &invalid));
+        }
+        let field = format!(r#""replace":"{ID}""#);
+        reject(&raw.replace(&field, &format!("{field},{field}")));
+        for invalid in [
+            Value::Null,
+            json!(""),
+            json!("--team"),
+            json!(123),
+            json!([]),
+            json!("00000000-0000-0000-0000-000000000000"),
+        ] {
+            reject(&frame(
+                REGISTER,
+                &json!({"name":"reviewer","charter":"work","replace":invalid}),
+            ));
+        }
+        reject(&frame(
+            UNREGISTER,
+            &json!({"name":"reviewer","revision":ID,"replace":ID}),
+        ));
     }
 
     #[test]

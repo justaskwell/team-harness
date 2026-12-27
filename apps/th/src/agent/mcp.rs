@@ -126,7 +126,64 @@ fn tool_result(endpoint: &Endpoint, value: &crate::Result<Value>) -> Value {
         Endpoint::Peer => peer::error_code(value.as_ref().err()),
         _ => "CAPABILITIES_UNAVAILABLE",
     };
-    json!({"isError":true,"content":[{"type":"text","text":json!({"code":code}).to_string()}]})
+    let mut body = json!({"code":code});
+    // Only a verified human call on the original account, root and checkout
+    // can receive the public registration summary needed for replacement.
+    if code == "AGENT_REPLACEMENT_REQUIRED"
+        && let Err(e) = value
+        && let Some(previous) = replacement_summary(&e.data)
+    {
+        body["previous"] = previous;
+    }
+    json!({"isError":true,"content":[{"type":"text","text":body.to_string()}]})
+}
+
+fn replacement_summary(data: &Value) -> Option<Value> {
+    let field = |k: &str| {
+        data[k]
+            .as_str()
+            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+    };
+    let revision = field("revision")?;
+    let peer = field("peer_id")?;
+    let name = field("name")?;
+    let project = field("project")?;
+    if !th_mailbox::valid_id(revision)
+        || !th_mailbox::valid_id(peer)
+        || name.len() > 128
+        || project.len() > 1024
+        || project.contains('/')
+    {
+        return None;
+    }
+    Some(json!({"name":name, "peer_id":peer,"revision":revision, "project":project}))
+}
+
+#[test]
+fn replacement_discloses_only_a_bounded_public_summary_for_a_peer() {
+    let id = "55bd6ee9-4b27-4054-b2a5-3ac12f5027ba";
+    let data = json!({"name":"claude","revision":id,"peer_id":id,"project":"checkout","private":"private-marker"});
+    let err =
+        Err(crate::Error::input("AGENT_REPLACEMENT_REQUIRED", "private-marker").data(data.clone()));
+    let reply = |endpoint| {
+        tool_result(&endpoint, &err)["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let public = reply(Endpoint::Peer);
+    assert!(public.contains(id) && !public.contains("private-marker"));
+    assert!(!reply(Endpoint::Discovery).contains(id));
+    for (field, value) in [
+        ("project", "/private-marker/checkout"),
+        ("revision", "bad"),
+        ("peer_id", ""),
+        ("name", "invalid\n"),
+    ] {
+        let mut bad = data.clone();
+        bad[field] = json!(value);
+        assert!(replacement_summary(&bad).is_none());
+    }
 }
 
 enum Phase {

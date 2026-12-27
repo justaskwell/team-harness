@@ -1,4 +1,5 @@
 use super::{
+    endpoint::Host,
     host, mailbox,
     store::{
         Binding, Grant, Peer, Registry, Route, denied, lock, now, parse, records, stale, uuid,
@@ -95,6 +96,58 @@ fn label(project: &Path) -> String {
         .unwrap_or("project")
         .to_owned()
 }
+
+fn replacement(peer: &Peer, next: &Binding, replace: Option<&str>) -> Result<()> {
+    let previous = &peer.binding;
+    let profile = &peer.profile;
+    let required = || {
+        Error::new(
+            4,
+            "AGENT_REPLACEMENT_REQUIRED",
+            "Review the current project and revision before using --replace REV with a charter.",
+        )
+    };
+    match (&previous.host, &next.host) {
+        // Reopening a Desktop Code root changes its processes and socket.
+        // This exception only replaces a registration, never an exchange.
+        (Host::Claude(old), Host::Claude(new)) => {
+            if old.host_session != new.host_session
+                || previous.thread != next.thread
+                || previous.account != next.account
+                || previous.project != next.project
+                || previous.cwd != next.cwd
+            {
+                return Err(denied());
+            }
+            if replace.is_none() {
+                return Err(required().data(json!({
+                    "name":profile.name, "peer_id":profile.peer_id,
+                    "project":profile.project, "revision":profile.revision
+                })));
+            }
+            if replace != Some(profile.revision.as_str()) {
+                return Err(stale());
+            }
+        }
+        (Host::Claude(_), _) | (_, Host::Claude(_)) => return Err(denied()),
+        _ => {
+            if replace != Some(profile.revision.as_str()) {
+                return Err(required().data(json!({
+                    "name":profile.name, "peer_id":profile.peer_id,
+                    "project":previous.project, "revision":profile.revision
+                })));
+            }
+            if !previous.same_host(next)
+                || previous.project != next.project
+                || previous.account != next.account
+            {
+                return Err(denied());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn enroll(reg: &mut Registry, m: &ArgMatches, b: Binding, name: &str) -> Result<Profile> {
     let charter = value(m, "charter");
     let doing = value(m, "doing");
@@ -125,15 +178,7 @@ fn enroll(reg: &mut Registry, m: &ArgMatches, b: Binding, name: &str) -> Result<
     }
     let mut peer = if let Some(mut p) = prior {
         if p.binding != b {
-            if replace.as_deref() != Some(&p.profile.revision) {
-                return Err(Error::new(4,"AGENT_REPLACEMENT_REQUIRED","Review the current project and revision before using --replace REV with a charter.").data(json!({"name":name,"peer_id":p.profile.peer_id,"project":p.binding.project,"revision":p.profile.revision})));
-            }
-            if !p.binding.same_host(&b)
-                || p.binding.project != b.project
-                || p.binding.account != b.account
-            {
-                return Err(denied());
-            }
+            replacement(&p, &b, replace.as_deref())?;
             p.profile.revision = uuid();
             p.binding = b;
             p.doing = None;
@@ -296,13 +341,14 @@ fn publish_grant(
 }
 
 pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Result<Value> {
-    registration_with(m, add, interactive, caller)
+    registration_with(m, add, interactive, caller, || Ok(()))
 }
 pub(super) fn registration_with(
     m: &ArgMatches,
     add: bool,
     interactive: bool,
     resolve: impl FnOnce() -> Result<Binding>,
+    recheck: impl FnOnce() -> Result<()>,
 ) -> Result<Value> {
     let name = m.get_one::<String>("name").unwrap();
     let team = value(m, "team");
@@ -320,7 +366,7 @@ pub(super) fn registration_with(
     };
     let local_mcp = binding
         .as_ref()
-        .is_ok_and(|b| matches!(b.host, super::endpoint::Host::Claude(_)));
+        .is_ok_and(|b| matches!(b.host, Host::Claude(_)));
     if !add && previous.is_some_and(|p| binding.as_ref().ok() != Some(&p.binding)) {
         let p = previous.unwrap();
         owner(
@@ -346,6 +392,9 @@ pub(super) fn registration_with(
     if previous != reg.peers.iter().find(|p| p.profile.name == *name) {
         return Err(stale());
     }
+    // A pending tool call may have stopped while waiting for the lock. Also
+    // check before disclosing the previous revision to a reopened root.
+    recheck()?;
     let revision = if add {
         None
     } else {
@@ -460,4 +509,157 @@ pub(super) fn find(m: &ArgMatches) -> Result<Value> {
     });
     rows.sort_by_key(|p| p["peer_id"].as_str().unwrap_or_default().to_owned());
     page(m, rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::claude::metadata::Desktop;
+
+    fn registry() -> Registry {
+        serde_json::from_value(json!({
+            "format":1, "device":uuid(), "peers":[], "retired":[], "removals":[]
+        }))
+        .unwrap()
+    }
+
+    fn desktop() -> Binding {
+        Binding {
+            host: Host::Claude(Desktop {
+                code: 400,
+                mcp: 401,
+                app: 398,
+                host_session: format!("local_{}", uuid()),
+                proc_start: "first".into(),
+                processes: [1; 32],
+                socket_dev: 3,
+                socket_ino: 8,
+            }),
+            thread: uuid(),
+            project: "/private/checkout".into(),
+            cwd: "/private/checkout/src".into(),
+            account: "private-account".into(),
+        }
+    }
+
+    fn register(
+        reg: &mut Registry,
+        binding: &Binding,
+        name: &str,
+        replace: Option<&str>,
+    ) -> Result<Profile> {
+        let mut args = vec![
+            "th",
+            "agent",
+            "register",
+            name,
+            "--charter",
+            "Review changes",
+        ];
+        if let Some(id) = replace {
+            args.extend(["--replace", id]);
+        }
+        let parsed = crate::cli::cli().try_get_matches_from(args).unwrap();
+        enroll(reg, crate::cli::leaf(&parsed).1, binding.clone(), name)
+    }
+
+    #[test]
+    fn reopened_claude_root_gets_a_scoped_hint_and_must_replace_the_exact_revision() {
+        let mut reg = registry();
+        let first = desktop();
+        let original = register(&mut reg, &first, "review", None).unwrap();
+        let mut reopened = first.clone();
+        let Host::Claude(host) = &mut reopened.host else {
+            unreachable!()
+        };
+        host.app += 100;
+        host.code += 100;
+        host.mcp += 100;
+        host.proc_start = "next".into();
+        host.processes = [2; 32];
+        host.socket_ino += 1;
+
+        let error = register(&mut reg, &reopened, "review", None).unwrap_err();
+        assert_eq!(error.code, "AGENT_REPLACEMENT_REQUIRED");
+        assert_eq!(
+            error.data,
+            json!({
+                "name":"review", "revision":original.revision,
+                "project":"checkout", "peer_id":original.peer_id
+            })
+        );
+        assert_eq!(reg.caller(&first).unwrap().profile, original);
+        assert!(reg.caller(&reopened).is_err());
+
+        let fresh = register(&mut reg, &reopened, "review", Some(&original.revision)).unwrap();
+        assert_eq!(fresh.peer_id, original.peer_id);
+        assert_ne!(fresh.revision, original.revision);
+        assert_eq!(reg.caller(&reopened).unwrap().profile, fresh);
+        assert!(reg.caller(&first).is_err());
+        assert!(reg.retired.is_empty());
+        for binding in [&first, &reopened] {
+            let stale =
+                register(&mut reg, binding, "review", Some(&original.revision)).unwrap_err();
+            assert_eq!(stale.code, "AGENT_CHANGED");
+            assert!(stale.data.is_null());
+        }
+        assert_eq!(
+            register(&mut reg, &reopened, "review", None).unwrap(),
+            fresh
+        );
+    }
+
+    #[test]
+    fn a_revision_cannot_create_a_peer_or_reveal_or_replace_another_claude_root() {
+        let mut reg = registry();
+        let first = desktop();
+        let error = register(&mut reg, &first, "review", Some(&uuid())).unwrap_err();
+        assert_eq!(error.code, "AGENT_CHANGED");
+        assert_eq!(reg.peers.len(), 0);
+        let original = register(&mut reg, &first, "review", None).unwrap();
+        let mut mcp = first.clone();
+        let Host::Claude(host) = &mut mcp.host else {
+            unreachable!()
+        };
+        host.mcp += 1;
+        let mut changed = mcp.clone();
+        let Host::Claude(host) = &mut changed.host else {
+            unreachable!()
+        };
+        host.host_session = format!("local_{}", uuid());
+        for other in [
+            changed,
+            Binding {
+                thread: uuid(),
+                ..mcp.clone()
+            },
+            Binding {
+                account: "other".into(),
+                ..mcp.clone()
+            },
+            Binding {
+                project: "/other".into(),
+                ..mcp.clone()
+            },
+            Binding {
+                cwd: "/private/checkout/other".into(),
+                ..mcp.clone()
+            },
+            Binding {
+                host: Host::Codex,
+                ..mcp.clone()
+            },
+        ] {
+            for replace in [None, Some(original.revision.as_str())] {
+                let error = register(&mut reg, &other, "review", replace).unwrap_err();
+                assert_eq!(error.code, "AGENT_ACCESS_REQUIRED");
+                assert!(error.data.is_null());
+            }
+        }
+        assert!(register(&mut reg, &mcp, "other", Some(&original.revision)).is_err());
+        assert_eq!(reg.peers.len(), 1);
+        assert_eq!(reg.caller(&first).unwrap().profile, original);
+        let next = register(&mut reg, &mcp, "review", Some(&original.revision)).unwrap();
+        assert_eq!(original.peer_id, next.peer_id);
+    }
 }

@@ -661,11 +661,21 @@ fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
         return Err(denied());
     }
     let b = claude::metadata::caller()?;
-    let turn = claude::inbox::check_tool(&b, verb, arguments)?;
-    match verb {
-        "register" | "unregister" => {
-            directory::registration_with(m, verb == "register", false, || Ok(b))
+    let call = claude::inbox::check_tool(&b, verb, arguments)?;
+    let recheck = |caller: &Binding| {
+        if claude::inbox::check_tool(caller, verb, arguments)? != call {
+            return Err(denied());
         }
+        Ok(())
+    };
+    match verb {
+        "register" | "unregister" => directory::registration_with(
+            m,
+            verb == "register",
+            false,
+            || Ok(b.clone()),
+            || recheck(&b),
+        ),
         "ask" => {
             let r = Send {
                 binding: b,
@@ -675,12 +685,7 @@ fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
                 text: text(m)?,
                 team: None,
             }
-            .save_with(|caller| {
-                if claude::inbox::check_tool(caller, verb, arguments)? != turn {
-                    return Err(denied());
-                }
-                Ok(())
-            })?;
+            .save_with(recheck)?;
             Ok(peer_receipt(&view(
                 &r,
                 &Registry::load()?,

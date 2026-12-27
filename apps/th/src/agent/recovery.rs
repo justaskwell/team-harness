@@ -127,6 +127,11 @@ pub(super) fn retry_stopped(
         || previous.stage != "stopped"
         || previous.owner.is_some()
         || previous.turn_id.is_none()
+            && (previous.submitted
+                || previous.native_id.is_some()
+                || !original
+                    .endpoint(reply)
+                    .is_some_and(|b| matches!(b.host, super::endpoint::Host::Claude(_))))
         || previous.error.as_deref() != Some("AGENT_HOST_STOPPED")
         || original.prior_attempts.len() >= 16
     {

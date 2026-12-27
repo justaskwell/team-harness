@@ -87,7 +87,8 @@ struct Turn {
     id: String,
     origin: Origin,
     done: bool,
-    stopped: bool,
+    failed: bool,
+    cancelled: bool,
     active_tool: Option<Value>,
     peer_request: Option<String>,
 }
@@ -123,6 +124,7 @@ fn trace(path: &Path, b: &Binding, body: &str) -> Result<Turn> {
 fn parse_trace(data: &[u8], root: &str, cwd: &Path, body: &str) -> Result<Turn> {
     let mut t = Turn::default();
     let mut completed = std::collections::HashSet::new();
+    let mut hook = false;
     for line in data.split(|c| *c == b'\n').rev().filter(|l| !l.is_empty()) {
         let r: Value = serde_json::from_slice(line).map_err(|_| denied())?;
         let ty = r["type"].as_str().unwrap_or_default();
@@ -140,6 +142,9 @@ fn parse_trace(data: &[u8], root: &str, cwd: &Path, body: &str) -> Result<Turn> 
         let content = &message["content"];
         match ty {
             "user" => {
+                if t.native_context(&r)? {
+                    continue;
+                }
                 if let Some(results) = content.as_array()
                     && !results.is_empty()
                     && results.iter().all(|i| i["type"] == "tool_result")
@@ -154,11 +159,7 @@ fn parse_trace(data: &[u8], root: &str, cwd: &Path, body: &str) -> Result<Turn> 
                     }
                     continue;
                 }
-                let id = r["promptId"]
-                    .as_str()
-                    .filter(|s| th_mailbox::valid_id(s))
-                    .ok_or_else(denied)?;
-                t.id = id.into();
+                t.match_prompt(&r)?;
                 t.peer_request = peer_body(&r)
                     .and_then(|v| v.strip_prefix("[th] local Question "))
                     .and_then(|rest| rest.split_once(' '))
@@ -180,6 +181,7 @@ fn parse_trace(data: &[u8], root: &str, cwd: &Path, body: &str) -> Result<Turn> 
                         .as_str()
                         .is_some_and(|id| !id.is_empty() && !completed.contains(id))
                 });
+                t.failed |= hook && !t.done;
                 return Ok(t);
             }
             "assistant" => {
@@ -187,7 +189,7 @@ fn parse_trace(data: &[u8], root: &str, cwd: &Path, body: &str) -> Result<Turn> 
                     t.done = true;
                 }
                 if message["stop_reason"] == "refusal" || r["isApiErrorMessage"] == true {
-                    t.stopped = true;
+                    t.failed = true;
                 }
                 if t.active_tool.is_none() {
                     t.active_tool = content
@@ -196,27 +198,71 @@ fn parse_trace(data: &[u8], root: &str, cwd: &Path, body: &str) -> Result<Turn> 
                         .cloned();
                 }
             }
-            "system" if r["subtype"] == "stop_hook_summary" => t.done = true,
+            "system" if r["subtype"] == "stop_hook_summary" => hook = true,
             _ => (),
         }
     }
     Err(denied())
 }
 impl Turn {
+    fn match_prompt(&mut self, r: &Value) -> Result<()> {
+        let id = r["promptId"]
+            .as_str()
+            .filter(|s| th_mailbox::valid_id(s))
+            .ok_or_else(denied)?;
+        if !self.id.is_empty() && self.id != id {
+            return Err(denied());
+        }
+        id.clone_into(&mut self.id);
+        Ok(())
+    }
+
+    // Code 2.1.358 appends a cancellation row to the interrupted prompt.
+    // The next input can have its own companion reminder. Neither row is a
+    // new user instruction or sufficient proof of an earlier peer message.
+    fn native_context(&mut self, r: &Value) -> Result<bool> {
+        let cancel = r["interruptedByCancel"] == true;
+        let companion = r["turnCompanion"] == true;
+        if !cancel && !companion {
+            return Ok(false);
+        }
+        if r["entrypoint"] != "claude-desktop"
+            || r["message"]["role"] != "user"
+            || r.get("origin").is_some()
+            || r.get("turnOrigin").is_some()
+            || r.get("turnPromptId").is_some()
+            || cancel == companion
+            || (cancel && (r["rowSource"] != "harness" || self.cancelled))
+            || (companion && r["isMeta"] != true)
+        {
+            return Err(denied());
+        }
+        self.match_prompt(r)?;
+        self.cancelled |= cancel;
+        Ok(true)
+    }
+
+    fn active(&self) -> bool {
+        !self.done && !self.failed && !self.cancelled
+    }
+
     fn allows_registration_change(&self) -> bool {
-        self.origin == Origin::Human && !self.done && !self.stopped
+        self.origin == Origin::Human && self.active()
     }
 
     fn matches_call(&self, verb: &str, args: &Value) -> bool {
-        !self.done
-            && !self.stopped
+        self.active()
             && self.active_tool.as_ref().is_some_and(|tool| {
                 tool["name"] == format!("mcp__th-peer__th_peer_{verb}") && tool["input"] == *args
             })
     }
 }
 
-pub(in crate::agent) fn check_tool(b: &Binding, verb: &str, args: &Value) -> Result<String> {
+pub(in crate::agent) fn check_tool(
+    b: &Binding,
+    verb: &str,
+    args: &Value,
+) -> Result<(String, String)> {
     let live = metadata::verify(b)?;
     if live.interrupted {
         return Err(stopped());
@@ -258,7 +304,12 @@ pub(in crate::agent) fn check_tool(b: &Binding, verb: &str, args: &Value) -> Res
                     _ => (),
                 }
             }
-            return Ok(t.id);
+            let tool_id = t
+                .active_tool
+                .as_ref()
+                .and_then(|v| v["id"].as_str())
+                .ok_or_else(denied)?;
+            return Ok((t.id, tool_id.to_owned()));
         }
         if Instant::now() >= until {
             return Err(Error::new(
@@ -276,8 +327,7 @@ pub(in crate::agent) fn current(b: &Binding, body: &str, turn: Option<&str>) -> 
     Ok(!live.interrupted
         && live.status != "idle"
         && t.origin == Origin::Matched
-        && !t.stopped
-        && !t.done
+        && t.active()
         && Some(t.id.as_str()) == turn)
 }
 
@@ -333,6 +383,45 @@ fn submit(b: &Binding, d: &Delivery<'_>, j: &impl Journal, live: &Live) -> Resul
     stream.write_all(&frame).map_err(|_| uncertain())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Observation<'a> {
+    Wait,
+    Running(&'a str),
+    Completed(&'a str),
+    Stopped(&'a str),
+}
+
+// A session-level interruption alone cannot identify the interrupted input.
+// Claim the exact native prompt even if the first poll already saw Stop.
+fn observation<'a>(
+    turn: Option<&'a Turn>,
+    interrupted: bool,
+    status: &str,
+    require_match: bool,
+) -> Result<Observation<'a>> {
+    let Some(t) = turn.filter(|t| t.origin == Origin::Matched) else {
+        return if interrupted || require_match {
+            Err(uncertain())
+        } else {
+            Ok(Observation::Wait)
+        };
+    };
+    if interrupted || t.cancelled {
+        return Ok(Observation::Stopped(&t.id));
+    }
+    if t.failed {
+        return Err(uncertain());
+    }
+    if t.done {
+        return if status == "idle" {
+            Ok(Observation::Completed(&t.id))
+        } else {
+            Ok(Observation::Wait)
+        };
+    }
+    Ok(Observation::Running(&t.id))
+}
+
 pub(in crate::agent) fn deliver(
     b: &Binding,
     d: &Delivery<'_>,
@@ -350,26 +439,23 @@ pub(in crate::agent) fn deliver(
     let mut observed = false;
     loop {
         let state = metadata::verify(b)?;
-        if state.interrupted {
-            j.record("stopped", None, None)?;
-            return Err(stopped());
-        }
-        if let Ok(t) = trace(&state.transcript, b, d.body)
-            && t.origin == Origin::Matched
-        {
-            if t.stopped {
-                j.record("stopped", None, Some(&t.id))?;
+        let t = trace(&state.transcript, b, d.body).ok();
+        match observation(
+            t.as_ref(),
+            state.interrupted,
+            &state.status,
+            observed || review,
+        )? {
+            Observation::Stopped(id) => {
+                j.record("stopped", None, Some(id))?;
                 return Err(stopped());
             }
-            if t.done && state.status == "idle" {
-                return j.record("completed", None, Some(&t.id));
-            }
-            if !t.done && !observed {
-                j.record("running", None, Some(&t.id))?;
+            Observation::Completed(id) => return j.record("completed", None, Some(id)),
+            Observation::Running(id) if !observed => {
+                j.record("running", None, Some(id))?;
                 observed = true;
             }
-        } else if observed || review {
-            return Err(uncertain());
+            _ => (),
         }
         if Instant::now() >= until {
             return Err(uncertain());
@@ -444,8 +530,105 @@ mod tests {
         assert!(!read(&[input(), tool.clone()]).unwrap().done);
         assert!(read(&[input(), tool, end.clone()]).unwrap().done);
         end["message"]["stop_reason"] = json!("refusal");
-        assert!(read(&[input(), end]).unwrap().stopped);
+        assert!(read(&[input(), end]).unwrap().failed);
     }
+    #[test]
+    fn stop_needs_this_exact_peer_input_even_before_the_first_worker_poll() {
+        let t = read(&[input()]).unwrap();
+        assert_eq!(
+            observation(Some(&t), true, "idle", false).unwrap(),
+            Observation::Stopped(TURN)
+        );
+        let unrelated = Turn::default();
+        for missing in [None, Some(&unrelated)] {
+            assert_eq!(
+                observation(missing, true, "idle", false).unwrap_err().code,
+                "AGENT_OUTCOME_UNCERTAIN"
+            );
+            assert!(observation(missing, false, "idle", true).is_err());
+            assert_eq!(
+                observation(missing, false, "idle", false).unwrap(),
+                Observation::Wait
+            );
+        }
+    }
+    #[test]
+    fn no_success_or_user_stop_from_a_hook_refusal_or_api_error_alone() {
+        let hook = json!({"type":"system","subtype":"stop_hook_summary","sessionId":ROOT,"cwd":"/qa","isSidechain":false});
+        let mut end = json!({"type":"assistant","sessionId":ROOT,"cwd":"/qa","isSidechain":false,"message":{"stop_reason":"end_turn"}});
+        let t = read(&[input(), end.clone(), hook.clone()]).unwrap();
+        assert_eq!(
+            observation(Some(&t), false, "idle", true).unwrap(),
+            Observation::Completed(TURN)
+        );
+        let mut error = end.clone();
+        error["isApiErrorMessage"] = json!(true);
+        end["message"]["stop_reason"] = json!("refusal");
+        for row in [hook, end, error] {
+            let t = read(&[input(), row]).unwrap();
+            assert_eq!(
+                observation(Some(&t), false, "idle", true).unwrap_err().code,
+                "AGENT_OUTCOME_UNCERTAIN"
+            );
+        }
+    }
+    #[test]
+    fn desktop_cancel_marker_closes_only_its_original_root_prompt() {
+        let marker = json!({"type":"user","sessionId":ROOT,"cwd":"/qa","isSidechain":false,
+            "promptId":TURN,"entrypoint":"claude-desktop","rowSource":"harness","interruptedByCancel":true,
+            "message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}});
+        let failed_tool = json!({"type":"user","sessionId":ROOT,"cwd":"/qa","isSidechain":false,
+            "promptId":TURN,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","is_error":true}]}});
+        let t = read(&[input(), failed_tool.clone(), marker.clone()]).unwrap();
+        assert!(!t.active());
+        assert_eq!(
+            observation(Some(&t), false, "idle", true).unwrap(),
+            Observation::Stopped(TURN)
+        );
+        assert!(!read(&[input(), failed_tool]).unwrap().cancelled);
+        for (key, value) in [
+            ("promptId", json!(ROOT)),
+            ("rowSource", json!("human")),
+            ("entrypoint", json!("cli")),
+            ("sessionId", json!(TURN)),
+        ] {
+            let mut bad = marker.clone();
+            bad[key] = value;
+            assert!(read(&[input(), bad]).is_err());
+        }
+        for (key, value) in [
+            ("interruptedByCancel", json!(false)),
+            ("isSidechain", json!(true)),
+        ] {
+            let mut bad = marker.clone();
+            bad[key] = value;
+            assert!(!read(&[input(), bad]).unwrap().cancelled);
+        }
+        let t = read(&[input(), marker, input()]).unwrap();
+        assert!(t.active());
+    }
+
+    #[test]
+    fn a_companion_after_stop_cannot_replace_the_real_input_or_grant_access() {
+        let row = json!({"type":"user","sessionId":ROOT,"cwd":"/qa","isSidechain":false,
+            "promptId":TURN,"entrypoint":"claude-desktop","isMeta":true,"turnCompanion":true,
+            "message":{"role":"user","content":"system reminder"}});
+        let t = read(&[input(), row.clone()]).unwrap();
+        assert_eq!(t.origin, Origin::Matched);
+        assert!(t.active() && !t.allows_registration_change());
+        assert!(read(std::slice::from_ref(&row)).is_err());
+        for (k, v) in [
+            ("promptId", json!(ROOT)),
+            ("isMeta", json!(false)),
+            ("turnOrigin", json!("human")),
+            ("interruptedByCancel", json!(true)),
+        ] {
+            let mut other = row.clone();
+            other[k] = v;
+            assert!(read(&[input(), other]).is_err());
+        }
+    }
+
     #[test]
     fn only_an_active_human_turn_permits_registration_changes() {
         let mut r = input();
