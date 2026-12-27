@@ -732,7 +732,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             "publish" =>
                 "selected changes and skill_impact for the proposed tree, a saved review, an unchanged result or a publication receipt. Check th status after interruption.",
             "agent.probe" =>
-                "Read-only target observation and missing evidence. Check delivery separately from command success.",
+                "With --conversation, report the visible address match and missing evidence. With --channel-stdio, serve an isolated transport check over MCP. Neither verifies identity or authorizes delivery.",
             "agent.capabilities" =>
                 "Build support by desktop mode and independent-check provider. With --mcp-stdio, serve only th_capabilities over JSON-RPC. Runtime identity and permission remain unchecked.",
             "status" => "versions, changes, preview, receipt or operation blockers",

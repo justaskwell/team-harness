@@ -80,3 +80,147 @@ fn stdio_compares_build_support_without_a_host_or_authority() {
     }
     assert!(temp.path().read_dir().unwrap().next().is_none());
 }
+
+fn channel_client(temp: &tempfile::TempDir) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_th"));
+    c.env_clear()
+        .env("HOME", temp.path())
+        .env("PATH", temp.path())
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_SESSION_ID", "private-session")
+        .current_dir(temp.path())
+        .args(["agent", "probe", "claude", "--channel-stdio"]);
+    c
+}
+
+#[test]
+fn channel_probe_rejects_address_and_output_options() {
+    let temp = tempfile::tempdir().unwrap();
+    for flags in [
+        &["--conversation", "private-chat"][..],
+        &["--json"],
+        &["--workspace", "."],
+    ] {
+        let denied = channel_client(&temp)
+            .args(flags)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(denied.status.code(), Some(2));
+    }
+}
+
+fn channel_frames(stdout: std::process::ChildStdout) -> std::sync::mpsc::Receiver<Value> {
+    use std::io::{BufRead, BufReader};
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let line = line.unwrap();
+            assert!(!line.contains("private-"));
+            if sender.send(serde_json::from_str(&line).unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
+#[test]
+fn channel_probe_is_separate_single_use_and_never_authorizes_a_peer() {
+    use wait_timeout::ChildExt as _;
+    let timeout = std::time::Duration::from_secs(5);
+    let temp = tempfile::tempdir().unwrap();
+    let mut child = channel_client(&temp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let lines = channel_frames(child.stdout.take().unwrap());
+    let read = || lines.recv_timeout(timeout).expect("MCP response");
+    let mut send = |mut v: Value| {
+        v["jsonrpc"] = json!("2.0");
+        writeln!(input, "{v}").unwrap();
+    };
+    send(
+        json!({"id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"lab","version":"1"},"capabilities":{}}}),
+    );
+    assert_eq!(
+        read()["result"]["capabilities"],
+        json!({"tools":{},"experimental":{"claude/channel":{}}})
+    );
+    send(json!({"method":"notifications/initialized"}));
+    send(json!({"id":2,"method":"tools/list"}));
+    let list = read();
+    assert_eq!(
+        list["result"]["tools"][0]["_meta"]["anthropic/requiresUserInteraction"],
+        true
+    );
+    let names: Vec<_> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "th_channel_check",
+            "th_channel_receipt",
+            "th_channel_status"
+        ]
+    );
+    let call = |id: i32, name: &str, arguments: Value| json!({"id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+    let report = |v: Value| {
+        assert_eq!(v["result"]["isError"], false);
+        let r: Value =
+            serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(r["verified_identity"], false);
+        assert_eq!(r["delivery"], "blocked");
+        r["state"].clone()
+    };
+    send(call(3, "th_channel_status", json!({})));
+    assert_eq!(report(read()), "idle");
+    send(call(4, "th_channel_check", json!({"text":"private-text"})));
+    assert_eq!(read()["error"]["code"], -32602);
+    send(call(5, "th_channel_check", json!({})));
+    let response = read();
+    assert_eq!(report(response.clone()), "pending");
+    let notice = read();
+    assert!(notice.get("id").is_none());
+    assert_eq!(notice["method"], "notifications/claude/channel");
+    let token = notice["params"]["meta"]["challenge"].as_str().unwrap();
+    assert!(uuid::Uuid::parse_str(token).is_ok());
+    assert!(!response.to_string().contains(token));
+    send(call(6, "th_channel_check", json!({})));
+    assert_eq!(read()["error"]["code"], -32602);
+    send(call(7, "th_reply", json!({"challenge":token})));
+    assert_eq!(read()["error"]["code"], -32602);
+    send(call(
+        8,
+        "th_channel_receipt",
+        json!({"challenge":"private-guess"}),
+    ));
+    assert_eq!(read()["error"]["code"], -32602);
+    send(call(9, "th_channel_receipt", json!({"challenge":token})));
+    assert_eq!(report(read()), "receipt_observed");
+    send(call(10, "th_channel_receipt", json!({"challenge":token})));
+    assert_eq!(read()["error"]["code"], -32602);
+    send(call(11, "th_channel_status", json!({})));
+    assert_eq!(report(read()), "receipt_observed");
+    drop(input);
+    if child.wait_timeout(timeout).unwrap().is_none() {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        panic!("MCP service did not stop after EOF");
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(
+        lines.recv_timeout(timeout),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(temp.path().read_dir().unwrap().next().is_none());
+}

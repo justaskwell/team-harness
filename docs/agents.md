@@ -35,6 +35,16 @@ The client starts a local subprocess. The only tool is `th_capabilities` with an
 
 [Claude Code on desktop](https://code.claude.com/docs/en/desktop) supports local MCP servers. [Channels](https://code.claude.com/docs/en/channels) require separate session enablement. This server advertises no channel. Keep Claude credentials with their native client. Do not use an external script to submit prompts through a subscription interface.
 
+### Test a custom Claude Code channel
+
+Use a dedicated test project and a build that lists `--channel-stdio` in `th agent probe --help`. This separate MCP server tests transport only. Give it a distinct name such as `th-channel-check` and use the absolute path to the reviewed executable with `"args": ["agent", "probe", "claude", "--channel-stdio"]`. Do not enable it across all projects.
+
+1. Check the [official channel setup](https://code.claude.com/docs/en/channels-reference) in the target Claude Code session. A connected MCP server can list tools even when the host drops channel events. The custom channel preview requires interactive session opt-in. If Desktop offers no supported way to opt in, leave that route blocked. Starting a terminal session tests a different host.
+2. For an approved diagnostic, request `th_channel_check` once. It asks Claude Code for [explicit user interaction](https://code.claude.com/docs/en/mcp) and can consume model usage. Connecting or listing tools emits nothing. The check writes one synthetic notification with a fresh challenge. It accepts no message body and requests no permission relay.
+3. Only a live event from that server should elicit `th_channel_receipt` with the challenge. Never paste it. Use `th_channel_status` on the same connection to distinguish `idle`, `pending`, `receipt_observed` and `expired`. The window closes after 120 seconds. Restarting loses the pending check. Do not automatically repeat an unresolved check.
+
+A receipt proves only that the client returned this connection's value. A missing receipt can also mean a tool was declined or a turn stopped. Neither result identifies a person, project or conversation. The server cannot register a peer, relay a real question, approve a command or invoke a runner. No Claude diagnostic submits text through Accessibility.
+
 ### Check a Claude Chat address
 
 On macOS with Swift and existing Accessibility access, select a known conversation in Claude Desktop. Run `th agent probe claude --conversation UUID --json` with its lowercase conversation UUID. The probe checks the signature, build, window and address. It does not open the application, switch views, read messages, enroll a peer or send input. The tested build is 20.3155.1.

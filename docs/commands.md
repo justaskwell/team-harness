@@ -172,10 +172,11 @@ Stop now and turn off automatic startup, keeping all approvals.
 
 ### th agent probe
 
-Check one visible Claude Chat address without registering or sending.
+Check a visible Claude Chat address or test a Claude Code channel.
 
 - `<desktop>` — Desktop to inspect (`claude`)
 - `--conversation` — Expected Claude Chat UUID
+- `--channel-stdio` — Serve a one-shot synthetic Claude Code channel check over MCP stdio
 
 ### th agent capabilities
 

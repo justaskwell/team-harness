@@ -1,4 +1,5 @@
-//! Local stdio discovery only. A handshake proves no host or conversation.
+//! Local stdio diagnostics. Neither endpoint dispatches conversation commands.
+mod channel;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -13,24 +14,88 @@ const TOOL: &str = "th_capabilities";
 struct Frame<P> {
     jsonrpc: String,
     method: String,
+    #[serde(default, deserialize_with = "present_id")]
     id: Option<Value>,
     #[serde(default)]
     params: P,
 }
 
-fn diagnostic(raw: &[u8]) -> bool {
-    // A Value map alone would silently overwrite duplicate names or arguments.
-    #[derive(Deserialize, Default)]
-    #[serde(deny_unknown_fields)]
-    struct Tool {
-        name: String,
-        #[serde(default, rename = "_meta")]
-        _meta: Map<String, Value>,
-        #[serde(default)]
-        arguments: Map<String, Value>,
+// Only a missing ID is a notification. An explicit null must be rejected
+// before it can complete the MCP initialization handshake.
+fn present_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Arguments {
+    Empty {},
+    Receipt { challenge: String },
+}
+impl Default for Arguments {
+    fn default() -> Self {
+        Self::Empty {}
     }
-    serde_json::from_slice::<Frame<Tool>>(raw)
-        .is_ok_and(|i| i.params.name == TOOL && i.params.arguments.is_empty())
+}
+
+// Reparse directly from the wire to reject duplicate names and arguments.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Tool {
+    name: String,
+    #[serde(default, rename = "_meta")]
+    _meta: Map<String, Value>,
+    #[serde(default)]
+    arguments: Arguments,
+}
+
+pub(super) enum Endpoint {
+    Discovery,
+    Channel(channel::Check),
+}
+
+impl Endpoint {
+    pub(super) fn channel() -> Self {
+        Self::Channel(channel::Check::Idle)
+    }
+
+    fn initialize(&self, version: &str) -> Value {
+        let mut result = json!({"protocolVersion":version, "capabilities":{"tools":{}},
+            "serverInfo":{"name":"th","version":env!("CARGO_PKG_VERSION")}});
+        if matches!(self, Self::Channel(_)) {
+            result["capabilities"]["experimental"] = json!({"claude/channel":{}});
+            result["instructions"] = json!(
+                "Start a channel check only at the user's request. Acknowledge only a live event from this server with th_channel_receipt and its challenge attribute. No other actions."
+            );
+        }
+        result
+    }
+
+    fn tools(&self) -> Value {
+        match self {
+            Self::Discovery => json!([{
+                "name":TOOL,"description":"Inspect this build's capabilities. No identity or runtime verification.",
+                "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+                "annotations":{"readOnlyHint":true}
+            }]),
+            Self::Channel(_) => channel::tools(),
+        }
+    }
+
+    fn call(&mut self, raw: &[u8], event: &mut Option<Value>) -> Option<Value> {
+        let tool = serde_json::from_slice::<Frame<Tool>>(raw).ok()?.params;
+        match self {
+            Self::Discovery
+                if tool.name == TOOL && matches!(tool.arguments, Arguments::Empty {}) =>
+            {
+                Some(super::capabilities::report())
+            }
+            Self::Discovery => None,
+            Self::Channel(check) => {
+                check.call(&tool.name, tool.arguments, std::time::Instant::now(), event)
+            }
+        }
+    }
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
@@ -60,7 +125,8 @@ fn respond(
     raw: &[u8],
     phase: &mut Phase,
     ids: &mut HashSet<Value>,
-    call: &mut impl FnMut(&str, &Value) -> crate::Result<Value>,
+    endpoint: &mut Endpoint,
+    event: &mut Option<Value>,
 ) -> Option<Value> {
     let invalid = || Some(error(&Value::Null, -32600, "INVALID_REQUEST"));
     let frame = match serde_json::from_slice::<Frame<Map<String, Value>>>(raw) {
@@ -105,18 +171,18 @@ fn respond(
                 "2025-06-18" => "2025-06-18",
                 _ => "2025-11-25",
             };
-            json!({"protocolVersion":version,"capabilities":{"tools":{}},
-                "serverInfo":{"name":"th","version":env!("CARGO_PKG_VERSION")}})
+            endpoint.initialize(version)
         }
         "tools/list" | "tools/call" if !matches!(phase, Phase::Ready) => {
             return Some(error(&id, -32002, "NOT_INITIALIZED"));
         }
-        "tools/list" if params == json!({}) => json!({"tools":[{
-            "name":TOOL,"description":"Inspect this build's capabilities. No identity or runtime verification.",
-            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
-            "annotations":{"readOnlyHint":true}
-        }]}),
-        "tools/call" if diagnostic(raw) => tool_result(call(TOOL, &json!({}))),
+        "tools/list" if params == json!({}) => json!({"tools":endpoint.tools()}),
+        "tools/call" if params.get("arguments").is_none_or(Value::is_object) => {
+            let Some(value) = endpoint.call(raw, event) else {
+                return Some(error(&id, -32602, "INVALID_PARAMS"));
+            };
+            tool_result(Ok(value))
+        }
         "initialize" | "ping" | "tools/list" | "tools/call" => {
             return Some(error(&id, -32602, "INVALID_PARAMS"));
         }
@@ -125,10 +191,10 @@ fn respond(
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
-pub(crate) fn serve(
+pub(super) fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
-    mut call: impl FnMut(&str, &Value) -> crate::Result<Value>,
+    mut endpoint: Endpoint,
 ) -> io::Result<()> {
     let (mut phase, mut ids) = (Phase::New, HashSet::new());
     loop {
@@ -142,8 +208,12 @@ pub(crate) fn serve(
         if n > LIMIT || !line.ends_with(b"\n") || ids.len() >= 4096 {
             return Err(io::Error::other("MCP_SESSION_LIMIT"));
         }
-        if let Some(value) = respond(&line, &mut phase, &mut ids, &mut call) {
+        let mut event = None;
+        if let Some(value) = respond(&line, &mut phase, &mut ids, &mut endpoint, &mut event) {
             writeln!(output, "{value}")?;
+            if let Some(notification) = event {
+                writeln!(output, "{notification}")?;
+            }
             output.flush()?;
         }
     }
@@ -174,20 +244,21 @@ mod tests {
             writeln!(input, "{frame}").unwrap();
         }
         let mut output = Vec::new();
-        let mut calls = 0;
-        serve(input.as_slice(), &mut output, |name, args| {
-            calls += 1;
-            assert_eq!(name, "th_capabilities");
-            assert_eq!(args, &json!({}));
-            Ok(json!({"runtime_access":"unchecked"}))
-        })
-        .unwrap();
-        assert_eq!(calls, expected_calls);
+        serve(input.as_slice(), &mut output, Endpoint::Discovery).unwrap();
         let text = String::from_utf8(output).unwrap();
         assert!(!text.contains("private-marker"));
-        text.lines()
+        let results: Vec<Value> = text
+            .lines()
             .map(|s| serde_json::from_str(s).unwrap())
-            .collect()
+            .collect();
+        assert_eq!(
+            results
+                .iter()
+                .filter(|v| v["result"]["content"].is_array())
+                .count(),
+            expected_calls
+        );
+        results
     }
 
     #[test]
@@ -219,7 +290,7 @@ mod tests {
                 let text = r["result"]["content"][0]["text"].as_str().unwrap();
                 assert_eq!(
                     serde_json::from_str::<Value>(text).unwrap(),
-                    json!({"runtime_access":"unchecked"})
+                    super::super::capabilities::report()
                 );
             }
         }
@@ -281,19 +352,76 @@ mod tests {
     }
 
     #[test]
+    fn malformed_or_unsolicited_requests_cannot_start_a_channel() {
+        use std::fmt::Write as _;
+        let start = init("2025-11-25");
+        let mut wire = format!("{start}\n");
+        let tool = json!({"name":"th_channel_check","arguments":{}});
+        for frame in [
+            json!({"jsonrpc":"2.0","id":null,"method":"notifications/initialized"}),
+            request(1, &tool),
+            ready(),
+            json!({"jsonrpc":"2.0","method":"tools/call","params":tool}),
+            json!({"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"untrusted"}}),
+            request(2, &json!({"name":"th_channel_check","arguments":[]})),
+            request(
+                3,
+                &json!({"name":"th_channel_check","arguments":{"challenge":"untrusted"}}),
+            ),
+            request(4, &json!({"name":"th_capabilities"})),
+            request(5, &json!({"name":"th_channel_check","_meta":null})),
+            request(
+                6,
+                &json!({"name":"th_channel_check","arguments":{"text":"untrusted"}}),
+            ),
+            request(6, &tool),
+        ] {
+            writeln!(wire, "{frame}").unwrap();
+        }
+        wire.push_str(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"th_reply","name":"th_channel_check"}}"#);
+        wire.push('\n');
+        let status = request(8, &json!({"name":"th_channel_status"}));
+        writeln!(wire, "{status}").unwrap();
+        let mut output = Vec::new();
+        serve(wire.as_bytes(), &mut output, Endpoint::channel()).unwrap();
+        let wire = String::from_utf8(output).unwrap();
+        assert!(!wire.contains("notifications/claude/channel"));
+        assert!(!wire.contains("untrusted"));
+        assert!(wire.lines().last().unwrap().contains("idle"));
+    }
+
+    #[test]
+    fn duplicate_challenges_do_not_count_as_receipts() {
+        let mut endpoint = Endpoint::channel();
+        let mut event = None;
+        let call = request(1, &json!({"name":"th_channel_check"}));
+        endpoint
+            .call(call.to_string().as_bytes(), &mut event)
+            .unwrap();
+        let v = event.take().unwrap();
+        let challenge = &v["params"]["meta"]["challenge"];
+        let args = format!(r#"{{"challenge":"other","challenge":{challenge}}}"#);
+        let raw = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"th_channel_receipt","arguments":{args}}}}}"#
+        );
+        assert!(endpoint.call(raw.as_bytes(), &mut event).is_none());
+        assert!(event.is_none());
+    }
+
+    #[test]
     fn ambiguous_frames_and_partial_input_fail_closed() {
         let start = init("2025-11-25");
         let done = ready();
         let dup = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"th_ask","name":"th_capabilities"}}"#;
         let wire = format!("{start}\n{done}\n{dup}\n");
-        serve(wire.as_bytes(), io::sink(), |_, _| panic!()).unwrap();
+        serve(wire.as_bytes(), io::sink(), Endpoint::Discovery).unwrap();
         let invoke = request(2, &json!({"name":TOOL}));
         for tail in [
             invoke.to_string(),
             format!("{}\n{invoke}\n", " ".repeat(LIMIT)),
         ] {
             let raw = format!("{wire}{tail}");
-            assert!(serve(raw.as_bytes(), io::sink(), |_, _| panic!()).is_err());
+            assert!(serve(raw.as_bytes(), io::sink(), Endpoint::Discovery).is_err());
         }
     }
 

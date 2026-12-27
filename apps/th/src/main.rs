@@ -406,8 +406,8 @@ fn main() -> ExitCode {
         Ok(m) => {
             let (id, command) = cli::leaf(&m);
             operation = id;
-            if operation == "agent.capabilities" && command.get_flag("mcp-stdio") {
-                return match agent::serve_capabilities() {
+            if let Some(result) = agent::diagnostic_stdio(&operation, command) {
+                return match result {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(_) => ExitCode::FAILURE,
                 };

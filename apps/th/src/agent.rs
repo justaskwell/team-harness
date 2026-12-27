@@ -26,12 +26,18 @@ pub(crate) use store::compact_message;
 use store::{Binding, Record, Registry, Route, denied, lock, now, parse, records, stale, uuid};
 use th_mailbox::{Exchange, Profile, Reply};
 
-// The MCP server deliberately gets only a static build report. It cannot
-// resolve a caller, inspect the registry or dispatch a conversation command.
-pub(crate) fn serve_capabilities() -> std::io::Result<()> {
-    mcp::serve(std::io::stdin().lock(), std::io::stdout().lock(), |_, _| {
-        Ok(capabilities::report())
-    })
+// Stdio diagnostics have no registry, host identity or dispatch privileges.
+pub(crate) fn diagnostic_stdio(op: &str, m: &ArgMatches) -> Option<std::io::Result<()>> {
+    let endpoint = match op {
+        "agent.capabilities" if m.get_flag("mcp-stdio") => mcp::Endpoint::Discovery,
+        "agent.probe" if m.get_flag("channel-stdio") => mcp::Endpoint::channel(),
+        _ => return None,
+    };
+    Some(mcp::serve(
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+        endpoint,
+    ))
 }
 
 pub fn readiness(op: &str) -> Result<()> {
@@ -599,7 +605,10 @@ pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
         return Ok(capabilities::report());
     }
     if op == "agent.probe" {
-        return claude::probe(m.get_one::<String>("conversation").expect("required"));
+        let thread = m
+            .get_one::<String>("conversation")
+            .ok_or_else(|| Error::input("INVALID_TARGET", "Specify a Claude Chat conversation."))?;
+        return claude::probe(thread);
     }
     let team = matches!(
         op,
