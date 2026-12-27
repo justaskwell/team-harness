@@ -301,7 +301,11 @@ fn focused(
             || v["path"].as_str().and_then(|p| Path::new(p).file_name()) == Some(name.as_ref())
     });
     if rows.is_empty() {
-        warnings.push(json!({"code":"SKILL_NOT_FOUND","name":name}));
+        warnings.push(json!({
+            "code": "SKILL_NOT_FOUND",
+            "name": name,
+            "message": "No matching Skill source found. Use th skill list to find its name. Check an executable separately on the target PATH."
+        }));
     }
     Ok(json!({"name":name,"workspace":w.map(|ws| &ws.root),"skills":rows,"warnings":warnings}))
 }
