@@ -13,10 +13,12 @@ mod mcp;
 mod polling;
 mod recovery;
 mod store;
+mod zed;
 use crate::{Error, Result, daemon, page, workspace};
 use clap::ArgMatches;
 pub use delivery::worker;
-use directory::{caller, owner, public, selected, value};
+use directory::{owner, public, selected, value};
+use endpoint::{Reader, caller};
 pub use listener::Listener;
 use mailbox::{MAX_TEXT, TTL_SECS};
 use recovery::{committed_reply, reconcile_shutdown, retry_stopped};
@@ -51,7 +53,7 @@ pub fn readiness(op: &str) -> Result<()> {
     if matches!(op, "agent.capabilities" | "agent.probe") {
         return Ok(());
     }
-    ancestry::source(false)?;
+    ancestry::source()?;
     let reg = Registry::load()?;
     if op == "agent.find" && reg.peers.is_empty() {
         return Err(denied());
@@ -294,7 +296,7 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
             a.and_then(|x| x.error.as_deref())
                 .or(r.transfer_error.as_deref())
         });
-    let to_gemini = r
+    let to_window = r
         .endpoint(r.answer.is_some())
         .is_some_and(Binding::uses_window);
     let permission_hint;
@@ -326,9 +328,9 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
         "reply_delivered" | "delivered" => "Verify the result against the current goal.",
         _ if !allowed => "Check the original registrations, account and team access.",
         _ if !ready => "Delivery is paused. Use th daemon start when ready.",
-        _ if to_gemini && problem == Some("AGENT_HOST_PERMISSION_REQUIRED") => {
+        _ if to_window && problem == Some("AGENT_HOST_PERMISSION_REQUIRED") => {
             let recovery = if a.is_some_and(|attempt| attempt.submitted) {
-                "Delivery may have occurred. Inspect the original Gemini conversation and any effects. Do not resend."
+                "Delivery may have occurred. Inspect the original desktop conversation and any effects. Do not resend."
             } else {
                 "After restoring access, use th agent recover with this request ID."
             };
@@ -339,7 +341,7 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
             );
             &permission_hint
         }
-        _ if to_gemini && problem == Some("AGENT_HOST_PAUSED") => {
+        _ if to_window && problem == Some("AGENT_HOST_PAUSED") => {
             "Delivery is waiting for an available desktop. Preserve drafts and check pending decisions. Submitted attempts are only inspected."
         }
         _ if problem.is_some() => {
@@ -375,11 +377,7 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
 fn participant(b: Option<&Binding>, r: &Record) -> bool {
     b.is_some_and(|v| r.sender.as_ref() == Some(v) || r.recipient.as_ref() == Some(v))
 }
-fn inspect(
-    r: &Record,
-    reg: &Registry,
-    caller: Option<(Binding, directory::Reader)>,
-) -> Result<Value> {
+fn inspect(r: &Record, reg: &Registry, caller: Option<(Binding, Reader)>) -> Result<Value> {
     let reply = r.answer.is_some();
     if let Some((b, mut reader)) = caller
         && r.endpoint(reply) == Some(&b)
@@ -395,7 +393,7 @@ fn inspect(
         )
         && reg.authorized(r)
     {
-        let current = reader.current(&attempt.id, &r.body(reply), attempt.turn_id.as_deref());
+        let current = reader.verify_input(&attempt.id, &r.body(reply), attempt.turn_id.as_deref());
         let mut fresh = Record::get(r.id())?;
         if fresh.sender != r.sender
             || fresh.recipient != r.recipient
@@ -439,6 +437,14 @@ fn modify(op: &str, r: &mut Record, reg: &Registry, reply: Option<Reply>) -> Res
         "agent.reply" => {
             let answer = reply.ok_or_else(denied)?;
             if !reg.authorized(r)
+                || r.answer.is_none()
+                    && r.recipient.as_ref().is_some_and(|b| {
+                        b.requires_live_turn()
+                            && !r
+                                .question
+                                .as_ref()
+                                .is_some_and(|a| a.submitted && b.accepts_turn(a))
+                    })
                 || r.shutdown().is_some()
                 || r.exchange.kind != "ask"
                 || r.answer.is_none()
@@ -478,8 +484,8 @@ fn modify(op: &str, r: &mut Record, reg: &Registry, reply: Option<Reply>) -> Res
 }
 // Only an attended non-reply command can fall back to owner approval.
 // Preserve the verification failure for an unattended caller.
-fn receipt_caller(allow_owner: bool) -> Result<Option<(Binding, directory::Reader)>> {
-    match directory::caller_with_reader() {
+fn receipt_caller(allow_owner: bool) -> Result<Option<(Binding, Reader)>> {
+    match endpoint::caller_with_reader() {
         Ok(binding) => Ok(Some(binding)),
         Err(_) if allow_owner => Ok(None),
         Err(error) => Err(error),
@@ -495,7 +501,7 @@ fn reply_evidence(a: &store::Attempt) -> (&str, Option<&str>, bool) {
 fn verify_reply(
     first: &Registry,
     initial: &Record,
-    verified: &mut (Binding, directory::Reader),
+    verified: &mut (Binding, Reader),
 ) -> Result<()> {
     if !first.authorized(initial) {
         return Err(denied());
@@ -535,14 +541,15 @@ fn verify_reply(
 
 fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
     let verified = receipt_caller(interactive && op != "agent.reply")?;
-    existing_with(op, m, interactive, verified)
+    existing_with(op, m, interactive, verified, || Ok(()))
 }
 
 fn existing_with(
     op: &str,
     m: &ArgMatches,
     interactive: bool,
-    mut verified: Option<(Binding, directory::Reader)>,
+    mut verified: Option<(Binding, Reader)>,
+    recheck: impl FnOnce() -> Result<()>,
 ) -> Result<Value> {
     let id = parse(m.get_one::<String>("id").unwrap())?;
     let b = verified.as_ref().map(|(binding, _)| binding);
@@ -592,19 +599,30 @@ fn existing_with(
         if !admitted && (Record::get(&id)? != initial || Registry::load()? != first) {
             return Err(stale());
         }
-        return inspect(&initial, &first, verified);
+        let result = inspect(&initial, &first, verified)?;
+        recheck()?;
+        return Ok(result);
     }
     let answer = if op == "agent.reply" {
+        // Read possibly slow stdin before checking the live turn.
+        let text = text(m)?;
         verify_reply(&first, &initial, verified.as_mut().ok_or_else(denied)?)?;
         Some(Reply {
-            text: text(m)?,
+            text,
             outcome: value(m, "outcome").unwrap(),
         })
     } else {
         None
     };
-    let reg_lock = lock("registry")?;
-    let request_lock = lock(&id)?;
+    // Never wait on the UI under the registry lock, or on a registry
+    // writer after a live UI check. Contention leaves the answer unsaved.
+    let acquire = if answer.is_some() && verified.as_ref().is_some_and(|v| v.0.uses_window()) {
+        store::try_lock
+    } else {
+        lock
+    };
+    let reg_lock = acquire("registry")?;
+    let request_lock = acquire(&id)?;
     let reg = Registry::load()?;
     let mut r = Record::get(&id)?;
     if (!admitted && (r != initial || reg != first))
@@ -620,10 +638,11 @@ fn existing_with(
     }
     if op == "agent.reply"
         && let Some(v) = verified.as_mut()
-        && matches!(v.0.host, endpoint::Host::Claude(_))
+        && v.0.project_mcp()
     {
         verify_reply(&reg, &r, v)?;
     }
+    recheck()?;
     modify(op, &mut r, &reg, answer)?;
     drop((request_lock, reg_lock));
     Ok(view(&r, &reg, daemon::notify_agent(&id)))
@@ -644,7 +663,10 @@ fn peer_mutations_never_reveal_a_previous_exchange() {
 }
 
 fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
-    if !matches!(verb, "register" | "unregister" | "ask" | "status" | "reply") {
+    if !matches!(
+        verb,
+        "register" | "unregister" | "find" | "ask" | "status" | "reply"
+    ) {
         return Err(denied());
     }
     let words = ["th", "agent", verb]
@@ -661,11 +683,9 @@ fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
         return Err(denied());
     }
     let b = claude::metadata::caller()?;
-    let call = claude::inbox::check_tool(&b, verb, arguments)?;
+    let call = claude::inbox::check_tool(&b, verb, arguments, None)?;
     let recheck = |caller: &Binding| {
-        if claude::inbox::check_tool(caller, verb, arguments)? != call {
-            return Err(denied());
-        }
+        claude::inbox::check_tool(caller, verb, arguments, Some(&call))?;
         Ok(())
     };
     match verb {
@@ -676,6 +696,11 @@ fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
             || Ok(b.clone()),
             || recheck(&b),
         ),
+        "find" => {
+            let rows = directory::find_with(m, &b)?;
+            recheck(&b)?;
+            Ok(rows)
+        }
         "ask" => {
             let r = Send {
                 binding: b,
@@ -683,7 +708,10 @@ fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
                 kind: "ask".into(),
                 target: value(m, "target").ok_or_else(denied)?,
                 text: text(m)?,
-                team: None,
+                team: value(m, "team")
+                    .as_deref()
+                    .map(directory::named_connection)
+                    .transpose()?,
             }
             .save_with(recheck)?;
             Ok(peer_receipt(&view(
@@ -697,7 +725,8 @@ fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
                 &op,
                 m,
                 false,
-                Some((b.clone(), directory::Reader::Claude(b))),
+                Some((b.clone(), Reader::Claude(b.clone()))),
+                || recheck(&b),
             )?;
             if verb == "status" && (result["authorized"] != true || result["current_input"] != true)
             {
@@ -718,16 +747,18 @@ pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
         return Ok(capabilities::report());
     }
     if op == "agent.probe" {
+        if let Some(bundle) = m.get_one::<String>("bundle") {
+            if value(m, "desktop").as_deref() != Some("zed") {
+                return Err(Error::input("INVALID_TARGET", "Use --bundle only for Zed."));
+            }
+            return zed::probe(std::path::Path::new(bundle));
+        }
         let thread = m
             .get_one::<String>("conversation")
             .ok_or_else(|| Error::input("INVALID_TARGET", "Specify a Claude Chat conversation."))?;
         return claude::probe(thread);
     }
-    let team = matches!(
-        op,
-        "agent.register" | "agent.unregister" | "agent.find" | "agent.ask" | "agent.tell"
-    ) && m.get_one::<String>("team").is_some();
-    let interactive = ancestry::source(team)?.allow_prompt(op, interactive);
+    let interactive = ancestry::source()?.allow_prompt(op, interactive);
     match op {
         "agent.register" | "agent.unregister" => {
             directory::registration(m, op == "agent.register", interactive)

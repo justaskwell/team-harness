@@ -144,7 +144,7 @@ fn resident_variants(id: &str) -> Vec<Value> {
         ),
         "agent.peer-stdio" => one(""),
         "agent.probe" => one(
-            "desktop:string mode:string observation:string address_matched:boolean verified_identity:boolean current_input:boolean authorized:boolean delivery:string missing_proof:array guidance:string",
+            "desktop:string mode:string observation:string address_matched?:boolean verified_identity:boolean current_input:boolean authorized:boolean delivery:string missing_proof:array guidance:string",
         ),
         "agent.capabilities" => {
             one("platform:string runtime:string desktops:array runners:array handoff:string")

@@ -1,7 +1,7 @@
 //! Attended decisions about interrupted work and unresolved worker shutdown.
 use super::{
     caller, mailbox, owner,
-    store::{self, Record, Registry, denied, lock, parse, stale},
+    store::{self, Binding, Record, Registry, denied, lock, parse, stale},
     text, view,
 };
 use crate::{Error, Result, daemon};
@@ -131,7 +131,7 @@ pub(super) fn retry_stopped(
                 || previous.native_id.is_some()
                 || !original
                     .endpoint(reply)
-                    .is_some_and(|b| matches!(b.host, super::endpoint::Host::Claude(_))))
+                    .is_some_and(Binding::detects_stop_before_submit))
         || previous.error.as_deref() != Some("AGENT_HOST_STOPPED")
         || original.prior_attempts.len() >= 16
     {

@@ -293,7 +293,11 @@ fn transcript(root: &Path, s: &CodeRecord) -> Result<PathBuf> {
         .collect();
     private_dir(root)?;
     let dir = root.join(slug);
-    private_dir(&dir)?;
+    // Desktop creates project subdirectories with the user's umask.
+    // The private root controls traversal. The child must be canonical,
+    // owned by this user and never writable by group or others.
+    let project = owned(&dir)?;
+    check(project.is_dir() && project.mode() & 0o700 == 0o700)?;
     let path = dir.join(format!("{}.jsonl", s.session_id));
     regular(&owned(&path)?, false)?;
     Ok(path)
@@ -611,6 +615,38 @@ mod tests {
         assert!(private_socket(&file).is_err());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(private_socket(&path).is_err());
+    }
+
+    #[test]
+    fn private_root_protects_umask_created_project_but_never_shared_writers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dir(&tmp.path().canonicalize().unwrap(), "projects");
+        let project = dir(&root, "-Demo-a-b-c");
+        let record: CodeRecord = serde_json::from_value(data(Path::new("/Demo/a.b_c"))).unwrap();
+        let path = project.join(format!("{THREAD}.jsonl"));
+        write(&path, &json!({}), 0o600);
+        let mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for permissions in [0o750, 0o755, 0o700] {
+            mode(&project, permissions);
+            assert_eq!(transcript(&root, &record).unwrap(), path);
+        }
+        for permissions in [0o775, 0o757, 0o777, 0o600] {
+            mode(&project, permissions);
+            assert!(transcript(&root, &record).is_err());
+        }
+        mode(&project, 0o755);
+        mode(&root, 0o755);
+        assert!(transcript(&root, &record).is_err());
+        mode(&root, 0o700);
+        mode(&path, 0o644);
+        assert!(transcript(&root, &record).is_err());
+        mode(&path, 0o600);
+        let hidden = root.join("another");
+        fs::rename(&project, &hidden).unwrap();
+        symlink(hidden, &project).unwrap();
+        assert!(transcript(&root, &record).is_err());
     }
 
     #[test]

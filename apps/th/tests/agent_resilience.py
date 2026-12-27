@@ -92,6 +92,12 @@ class Handler(BaseHTTPRequestHandler):
             if action == "register":
                 state.profiles = [cmd["profile"]]
             return self.send(200, cmd["profile"])
+        operation = cmd["change"]["action"] if action == "update" else action
+        if state.hold == operation:
+            state.checking.set()
+            if not state.release.wait(6):
+                state.check_timeout = True
+                return self.send(503)
         if action == "check_pair":
             return self.send(200, cmd["recipient"])
         if action == "send":
@@ -131,6 +137,10 @@ class Handler(BaseHTTPRequestHandler):
         entry = state.items[0]
         if state.expired:
             return self.send(410)
+        if cmd["change"]["action"] == "check" and state.checked_change:
+            # Only this read sees the new version. Import it before deciding
+            # whether the saved answer still needs to leave this device.
+            return self.send(200, dict(entry, version=entry["version"] + 1, **state.checked_change))
         if cmd["change"]["action"] == "ack":
             if state.drop_ack:
                 self.close_connection = True
@@ -437,6 +447,89 @@ def removed_recipient(d, state):
     assert "send" not in state.actions and not d.turns()
 
 
+def withdraw_during_pair_check(d, state):
+    other = notice(d.enroll(), identifier(), "Peer")["sender"]
+    state.profiles.append(other)
+    state.hold = "check_pair"
+    state.allow_cancel = True
+    d.cli("daemon", "start")
+    ask = ("agent", "ask", other["peer_id"])
+    rid = d.cli(*ask, "Withdraw before posting", "--team", "demo")["request_id"]
+    try:
+        assert state.checking.wait(6)
+        cancelled = d.cli("agent", "cancel", rid)
+        assert cancelled["cancelled"] and not cancelled["remote"]["withdrawal_pending"]
+    finally:
+        state.release.set()
+    # Completion of the next write on this route proves the first one has finished.
+    control = d.cli(*ask, "Still authorized", "--team", "demo")["request_id"]
+    d.wait(control, "next write", lambda r: r["remote"]["stored"])
+    assert not state.check_timeout and state.actions.count("send") == 1
+    assert state.sent["request_id"] == control
+    row = d.cli("agent", "status", rid)
+    assert row["cancelled"] and not row["remote"]["stored"] and not row["remote"]["withdrawal_pending"]
+
+
+def withdraw_after_body_sent(d, state):
+    other = notice(d.enroll(), identifier(), "Peer")["sender"]
+    state.profiles.append(other)
+    state.hold = "send"
+    state.allow_cancel = True
+    d.cli("daemon", "start")
+    rid = d.cli("agent", "ask", other["peer_id"], "Already in flight", "--team", "demo")["request_id"]
+    try:
+        assert state.checking.wait(6)
+        cancelled = d.cli("agent", "cancel", rid)
+        assert cancelled["cancelled"] and cancelled["remote"]["withdrawal_pending"]
+    finally:
+        state.release.set()
+    row = d.wait(rid, "late receipt reconciled", lambda r: r["remote"]["withdrawn"])
+    assert not state.check_timeout and state.actions.count("send") == 1
+    assert not row["remote"]["withdrawal_pending"] and not row["authorized"]
+
+
+def revoke_during_reply_check(d, state):
+    rid = identifier()
+    state.items = [notice(d.enroll(), rid, "Valid at pickup")]
+    d.cli("daemon", "start")
+    d.wait(rid, "delivered", lambda r: r.get("stage") == "completed_without_reply")
+    state.hold = "check"
+    d.cli("agent", "reply", rid, "Saved before revocation")
+    try:
+        assert state.checking.wait(6)
+        d.cli("agent", "unregister", "api", "--team", "demo")
+    finally:
+        state.release.set()
+    d.wait_routes(0)
+    row = d.cli("agent", "status", rid)
+    assert row["reply"] and not row["authorized"] and not row["remote"]["reply_saved"]
+    assert not state.check_timeout and not state.items[0]["reply"]
+
+
+def remote_withdrawal_at_reply_check(d, state):
+    rid = identifier()
+    state.items = [notice(d.enroll(), rid, "Withdraw just before the return")]
+    d.cli("daemon", "start")
+    d.wait(rid, "delivered", lambda r: r.get("stage") == "completed_without_reply")
+    state.checked_change = dict(cancelled=True)
+    d.cli("agent", "reply", rid, "Local evidence only")
+    row = d.wait(rid, "withdrawal observed", lambda r: r.get("cancelled"))
+    assert row["reply"] and not row["authorized"] and not row["remote"]["reply_saved"]
+    assert not state.items[0]["reply"]
+
+
+def prior_answer_at_reply_check(d, state):
+    rid = identifier()
+    state.items = [notice(d.enroll(), rid, "Recover the missing receipt")]
+    d.cli("daemon", "start")
+    d.wait(rid, "delivered", lambda r: r.get("stage") == "completed_without_reply")
+    state.checked_change = dict(reply=dict(text="Already saved", outcome="answered"))
+    d.cli("agent", "reply", rid, "Already saved")
+    row = d.wait(rid, "receipt reconciled", lambda r: r["remote"]["reply_saved"])
+    assert row["reply"] == state.checked_change["reply"]
+    assert not state.items[0]["reply"]  # A second write would change the fixture.
+
+
 def removed_after_pickup(d, state):
     rid = identifier()
     state.items = [notice(d.enroll(), rid, "Valid when delivered")]
@@ -707,7 +800,9 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        for check in (interrupted_application_lookup, interrupted_peer_lookup, interrupted_lookup_before_save,
+        for check in (withdraw_during_pair_check, withdraw_after_body_sent, revoke_during_reply_check,
+                      remote_withdrawal_at_reply_check, prior_answer_at_reply_check,
+                      interrupted_application_lookup, interrupted_peer_lookup, interrupted_lookup_before_save,
                       removed_member, removed_recipient,
                       removed_after_pickup, stopped_team_result, service_expiry,
                       interrupted_receipt, expired_while_offline, restart_after_enqueue, reply_during_read,
@@ -724,6 +819,9 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             server.late_denial = server.drop_ack = server.expired = server.quiet = False
             server.allow_cancel = False
             server.release = threading.Event()
+            server.checking = threading.Event()
+            server.hold = server.checked_change = None
+            server.check_timeout = False
             with device("alex", "api") as client:
                 check(client, server)
             print(check.__name__, "ok", flush=True)

@@ -609,6 +609,13 @@ pub fn list(op: &str, data: Value) -> String {
         return out;
     }
     match op {
+        "agent.probe" if data["desktop"] == "Zed" => {
+            return format!(
+                "Zed / Agent Panel    signed CLI check: {}    delivery: blocked\n{}\nNo permission was granted.\n",
+                cell(&data["observation"]),
+                cell(&data["guidance"])
+            );
+        }
         "agent.probe" => {
             return format!(
                 "Claude Desktop / Chat    address check: {}    delivery: blocked\n{}\nAccount, project, caller and current turn remain unverified. No permission was granted.\n",

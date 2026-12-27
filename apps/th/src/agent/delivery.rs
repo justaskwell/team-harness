@@ -231,7 +231,7 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
                     e.code.clone()
                 }
             });
-            if matches!(job.target.host, super::endpoint::Host::Claude(_)) {
+            if job.target.detects_stop_before_submit() {
                 record_pre_submit_stop(a);
             }
             if !a.uncertain_shutdown() {
@@ -363,7 +363,10 @@ impl Workers {
     // Temporary UI contention never discards the original request. Age the
     // checks while a user is working. A submitted attempt remains inspect-only.
     fn desktop_due(a: &Attempt, issued: u64, time: u64) -> bool {
-        if a.stopped() || !matches!(a.error.as_deref(), Some("AGENT_HOST_PAUSED" | "BUSY")) {
+        if a.stopped()
+            || !a.observation_timed_out()
+                && !matches!(a.error.as_deref(), Some("AGENT_HOST_PAUSED" | "BUSY"))
+        {
             return false;
         }
         let interval = match a.updated.saturating_sub(issued) {
@@ -515,6 +518,11 @@ fn desktop_deferral_respects_age_and_never_resets_submission_or_stop() {
     a.stage = "submitting".into();
     assert!(Workers::desktop_due(&a, 100, a.updated + 60));
     assert!(a.submitted);
+    a.error = Some("AGENT_HOST_TIMEOUT".into());
+    assert!(!Workers::desktop_due(&a, 100, u64::MAX));
+    a.stage = "running".into();
+    assert!(Workers::desktop_due(&a, 100, u64::MAX));
+    a.error = Some("AGENT_HOST_PAUSED".into());
     for stage in ["pending_approval", "stopped", "completed"] {
         a.stage = stage.into();
         assert!(!Workers::desktop_due(&a, 100, u64::MAX));

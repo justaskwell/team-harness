@@ -137,16 +137,12 @@ impl Source {
         }
     }
 
-    fn admit(&self, team: bool) -> Result<&Self> {
+    fn admit(&self) -> Result<&Self> {
         match self {
             Self::Claude => Err(Error::new(
                 4,
                 "AGENT_HOST_UNSUPPORTED",
                 "Claude conversation identity cannot be verified. Check th agent capabilities. Return to the original verified conversation for messages.",
-            )),
-            Self::Gemini | Self::Mixed if team => Err(Error::input(
-                "AGENT_LOCAL_ONLY",
-                "Gemini Desktop participation is local only.",
             )),
             Self::Mixed => Err(denied()),
             _ => Ok(self),
@@ -165,12 +161,12 @@ impl Source {
     }
 }
 
-pub(super) fn source(team: bool) -> Result<&'static Source> {
+pub(super) fn source() -> Result<&'static Source> {
     // The CLI runs a single command. Share detection, never the live proof.
     static SOURCE: OnceLock<Source> = OnceLock::new();
     SOURCE
         .get_or_init(|| Source::detect(|key| std::env::var_os(key), ancestor))
-        .admit(team)
+        .admit()
 }
 
 #[cfg(test)]
@@ -207,17 +203,14 @@ mod tests {
                 detect(&vars, Some(Ancestor::Gemini)),
                 detect(&inherited, Some(Ancestor::Claude)),
             ] {
-                for team in [false, true] {
-                    let error = origin.admit(team).err().expect("unsupported");
-                    assert_eq!(error.code, "AGENT_HOST_UNSUPPORTED");
-                }
+                assert_eq!(origin.admit().err().unwrap().code, "AGENT_HOST_UNSUPPORTED");
                 assert!(!origin.allow_prompt("agent.status", true));
             }
         }
     }
 
     #[test]
-    fn gemini_is_local_and_never_falls_through_to_an_inherited_codex_thread() {
+    fn gemini_never_falls_through_to_an_inherited_codex_thread() {
         for (marker, tree) in [
             (Some("ANTIGRAVITY_CONVERSATION_ID"), None),
             (Some("ANTIGRAVITY_AGENTAPI_EXE"), None),
@@ -228,15 +221,10 @@ mod tests {
         ] {
             let mut vars = marker.map(|key| (key, "")).into_iter().collect::<Vec<_>>();
             let src = detect(&vars, tree);
-            assert!(matches!(src.admit(false), Ok(Source::Gemini)));
-            assert_eq!(src.admit(true).err().unwrap().code, "AGENT_LOCAL_ONLY");
+            assert!(matches!(src.admit(), Ok(Source::Gemini)));
             vars.push(("CODEX_THREAD_ID", "thread"));
             let mixed = detect(&vars, tree);
-            assert_eq!(
-                mixed.admit(false).err().unwrap().code,
-                "AGENT_ACCESS_REQUIRED"
-            );
-            assert_eq!(mixed.admit(true).err().unwrap().code, "AGENT_LOCAL_ONLY");
+            assert_eq!(mixed.admit().err().unwrap().code, "AGENT_ACCESS_REQUIRED");
             assert!(!mixed.allow_prompt("agent.unregister", true));
         }
     }
@@ -250,7 +238,7 @@ mod tests {
         assert!(!terminal.allow_prompt("agent.reply", true));
         vars.push(("CODEX_THREAD_ID", "thread"));
         let codex = detect(&vars, None);
-        assert!(matches!(codex.admit(true), Ok(Source::Codex(id)) if id == "thread"));
+        assert!(matches!(codex.admit(), Ok(Source::Codex(id)) if id == "thread"));
         for src in [codex, Source::Gemini] {
             for op in [
                 "agent.status",

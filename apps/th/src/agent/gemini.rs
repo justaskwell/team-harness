@@ -1,5 +1,5 @@
-//! The local Gemini adapter never handles team invitations or independent jobs.
-//! Tool provenance and the visible desktop must agree on one root conversation.
+//! Tool provenance and the visible Gemini desktop must agree on one root
+//! conversation. Only the fixed notification reaches the native composer.
 mod metadata;
 mod worker;
 
@@ -19,6 +19,14 @@ use std::{
 };
 use th_mailbox::valid_id;
 
+const SWIFT: &str = concat!(
+    include_str!("ax/window.swift"),
+    "\n",
+    include_str!("ax/input.swift"),
+    "\n",
+    include_str!("gemini/desktop.swift"),
+);
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Desktop {
@@ -26,6 +34,17 @@ pub(super) struct Desktop {
     pid: u32,
     helper: u32,
     trajectory: [u8; 32],
+}
+
+impl Desktop {
+    pub(super) fn valid_address(&self) -> bool {
+        valid_id(&self.project)
+            && self.pid > 1
+            && self.helper > 1
+            && self.pid != self.helper
+            && i32::try_from(self.pid).is_ok()
+            && i32::try_from(self.helper).is_ok()
+    }
 }
 
 fn denied() -> Error {
@@ -68,6 +87,9 @@ fn problem(step: &str) -> Error {
 }
 
 fn response(value: &[u8], expected: &str) -> Result<(String, String)> {
+    if value.len() > 256 {
+        return Err(problem("adapter"));
+    }
     let value = std::str::from_utf8(value).map_err(|_| denied())?.trim();
     let Some((hash, state)) = value.split_once(' ') else {
         let step = match value {
@@ -97,19 +119,34 @@ fn response(value: &[u8], expected: &str) -> Result<(String, String)> {
     Ok((hash.to_owned(), state.to_owned()))
 }
 
+fn valid_input(mode: &str, notice: &str) -> bool {
+    match mode {
+        "caller" | "verify" => notice.is_empty(),
+        "current" | "inspect" | "send" => {
+            notice.starts_with("[th] ")
+                && notice.len() <= 1024
+                && !notice.contains(char::is_control)
+        }
+        _ => false,
+    }
+}
+
 fn adapter(b: &Binding, mode: &str, notice: &str) -> Result<Command> {
     let Host::Gemini(host) = &b.host else {
         return Err(denied());
     };
     if !cfg!(target_os = "macos")
+        || !valid_input(mode, notice)
         || !valid_id(&b.thread)
-        || !valid_id(&host.project)
-        || host.pid < 2
-        || host.helper < 2
+        || !host.valid_address()
         || (mode != "caller" && b.account.is_empty())
     {
         return Err(denied());
     }
+    // Do not open the UI for a dead registration. The signed process,
+    // window, project and account still have to pass the native checks.
+    let pid = rustix::process::Pid::from_raw(host.pid.cast_signed()).ok_or_else(denied)?;
+    rustix::process::test_kill_process(pid).map_err(|_| denied())?;
     let mut cmd = Command::new("/usr/bin/swift");
     cmd.env_clear()
         .current_dir("/")
@@ -124,7 +161,7 @@ fn adapter(b: &Binding, mode: &str, notice: &str) -> Result<Command> {
         .env("TH_ACCOUNT", &b.account)
         .env("TH_NOTICE", notice)
         .arg("-e")
-        .arg(include_str!("gemini/desktop.swift"));
+        .arg(SWIFT);
     Ok(cmd)
 }
 
@@ -136,9 +173,21 @@ fn checked(out: &std::process::Output, expected: &str) -> Result<(String, String
     Ok(result)
 }
 
+// A slow read does not change the identity or support status of the
+// application. This path never presses Send and grants no input authority.
+fn read_error(e: &Error) -> Error {
+    if e.code == "COMMAND_TIMEOUT" {
+        Error::new(4,"AGENT_HOST_TIMEOUT","The Gemini window check timed out. Inspect the original request before any further action.")
+            .data(json!({"step":"window_read"}))
+    } else {
+        problem("adapter")
+    }
+}
+
 fn desktop(b: &Binding, mode: &str, notice: &str) -> Result<(String, String)> {
     let mut cmd = adapter(b, mode, notice)?;
-    let out = runtime::output(&mut cmd, 16, 256).map_err(|_| problem("adapter"))?;
+    // Keep a sentinel byte so truncation can never turn a long frame into a receipt.
+    let out = runtime::output(&mut cmd, 16, 257).map_err(|e| read_error(&e))?;
     checked(&out, &b.account)
 }
 
@@ -489,6 +538,28 @@ mod tests {
     }
 
     #[test]
+    fn slow_history_check_preserves_the_receipt_and_never_calls_send() {
+        let log = Log::default();
+        // Exercise the same child-process deadline used for a Swift window read.
+        let timeout = runtime::output(Command::new("/bin/sleep").arg("10"), 1, 257).unwrap_err();
+        assert_eq!(timeout.code, "COMMAND_TIMEOUT");
+        let error = dispatch(&log, false, true, |permit| {
+            assert!(permit.is_none());
+            Err(read_error(&timeout))
+        })
+        .unwrap_err();
+        assert_eq!(error.code, "AGENT_HOST_TIMEOUT");
+        assert!(log.0.borrow().is_empty());
+        assert_eq!(read_error(&denied()).code, "AGENT_HOST_UNSUPPORTED");
+        dispatch(&log, false, true, |permit| {
+            assert!(permit.is_none());
+            Ok("completed".into())
+        })
+        .unwrap();
+        assert_eq!(*log.0.borrow(), ["completed"]);
+    }
+
+    #[test]
     fn disconnected_window_blocks_before_send_and_permits_only_history_afterward() {
         for step in ["draft", "locked", "target", "window", "focus", "busy"] {
             let resumed = Log::default();
@@ -575,87 +646,16 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires the Apple Swift toolchain, no desktop or AX access"]
-    fn a_follow_up_preserves_the_previous_receipt() {
-        let source = concat!(
-            include_str!("gemini/desktop.swift"),
-            r#"
-func assertReceipt(_ rows:[String],_ matches:Set<Int>,_ expected:String, failures:Set<Int> = []) throws {
-    let result = try receipt(headings:rows, failedButton:failures.contains){ matches.contains($0) }
-    precondition(result == expected)
-}
-let done = ["You said","","Agent said"]
-let live = ["You said","","Agent working"]
-try assertReceipt(done+live,[1],"completed")
-try assertReceipt(done+live,[4],"running")
-try assertReceipt(live+done,[1],"unknown")
-try assertReceipt(done+done,[1,4],"unknown")
-try assertReceipt(done+live,[],"busy")
-try assertReceipt(["You said",""],[],"unknown")
-try assertReceipt(done+done,[],"absent")
-try assertReceipt(["You said","",""],[1],"unknown")
-let errorTitle = "Error Unknown: Agent execution terminated due to error."
-precondition(nativeFailureButton("AXButton", errorTitle))
-precondition(nativeFailureButton("AXButton", errorTitle + " \t\n"))
-precondition(!nativeFailureButton("AXStaticText", errorTitle))
-precondition(!nativeFailureButton("AXButton", " " + errorTitle))
-precondition(!nativeFailureButton("AXButton", errorTitle + " quoted"))
-// Input, time controls, Agent said, error button, error ID group.
-let failed = ["You said", "", "", "", "Agent said", "", ""]
-try assertReceipt(failed, [1], "unknown", failures:[5])
-try assertReceipt(failed, [1], "completed", failures:[6])
-try assertReceipt(failed, [], "absent", failures:[5])
-try assertReceipt(failed + done, [1], "unknown", failures:[5])
-try assertReceipt(failed + done, [8], "completed", failures:[5])
-try assertReceipt(done + failed, [1], "completed", failures:[8])
-try assertReceipt(failed + ["Agent stopped"], [1], "stopped", failures:[5])
-try assertReceipt(failed + ["Approval required"], [1], "approval", failures:[5])
-let cancelled = "User cancelled agent execution."
-precondition(nativeCancellation(cancelled, surrounded:true))
-precondition(!nativeCancellation(cancelled, surrounded:false))
-precondition(!nativeCancellation("Quoted: " + cancelled, surrounded:true))
-let interrupted = done + ["", "Agent stopped", ""]
-try assertReceipt(interrupted, [1], "stopped")
-try assertReceipt(interrupted + done, [1], "stopped")
-try assertReceipt(interrupted + done, [7], "completed")
-let stop = live + ["Agent stopped"]
-let approval = live + ["Approval required"]
-try assertReceipt(stop, [1], "stopped")
-try assertReceipt(approval, [1], "approval")
-try assertReceipt(done + stop, [1], "completed")
-try assertReceipt(approval + done, [1], "approval")
-try assertReceipt(stop + done, [1,5], "unknown")
-try assertReceipt(done + ["Agent interrupted"], [1], "stopped")
-try assertReceipt(done + ["a quoted Agent stopped"], [1], "completed")
-do { try assertReceipt(stop, [], "unreachable"); fatalError() } catch Block.stopped { }
-do { try assertReceipt(approval, [], "unreachable"); fatalError() } catch Block.approval { }
-precondition(needsApproval(["Allow once", "Deny"]))
-precondition(!needsApproval(["Allow"]))
-var session: [String: Any] = [kCGSessionOnConsoleKey as String:true, kCGSessionLoginDoneKey as String:true]
-precondition(!locked(session))
-session["CGSSessionScreenIsLocked"] = true
-precondition(locked(session))
-precondition(locked(nil))
-precondition(locked([:]))
-let view = Address(thread: "original", project: "p")
-let other = Address(thread: "other", project: "p")
-let wrong = Address(thread: "original", project: "other")
-try checkInput(view, current: view, expected: "", value: "", front: 2, active: 2)
-try checkInput(view, current: view, expected: "notice", value: "notice", front: 2, active: 2)
-for (now, value, active, reason): (Address, String?, pid_t?, Block) in [
-    (other, "notice", 2, .target), (wrong, "notice", 2, .target),
-    (view, nil, 2, .draft), (view, "notice+edit", 2, .draft),
-    (view, "notice", 3, .focus), (view, "notice", nil, .focus)
-] {
-    do {
-        try checkInput(view, current: now, expected: "notice", value: value, front: 2, active: active)
-        fatalError()
-    } catch let failure as Block { precondition(failure == reason) }
-}
-"#
-        );
+    fn swift_window_guards_and_native_receipts() {
+        let source = [
+            SWIFT,
+            include_str!("ax/window_tests.swift"),
+            include_str!("gemini/desktop_tests.swift"),
+        ]
+        .join("\n");
         let result = runtime::output(
             Command::new("/usr/bin/swift")
-                .args(["-DRECEIPT_TEST", "-e", source])
+                .args(["-DRECEIPT_TEST", "-e", &source])
                 .stdin(Stdio::null()),
             30,
             512,
@@ -669,10 +669,28 @@ for (now, value, active, reason): (Address, String?, pid_t?, Block) in [
     }
 
     #[test]
+    fn only_bounded_single_line_notifications_reach_the_adapter() {
+        for mode in ["send", "inspect", "current"] {
+            assert!(valid_input(mode, "[th] local Question"));
+            for invalid in ["", "private message", "[th] first\nsecond", "[th] text\0"] {
+                assert!(!valid_input(mode, invalid));
+            }
+            assert!(!valid_input(mode, &format!("[th] {}", "x".repeat(1024))));
+        }
+        for mode in ["verify", "caller"] {
+            assert!(valid_input(mode, ""));
+            assert!(!valid_input(mode, "[th] local Question"));
+        }
+        assert!(!valid_input("unknown", ""));
+    }
+
+    #[test]
     fn account_is_pinned_and_raw_output_never_becomes_a_diagnostic() {
         let hash = "a".repeat(64);
         let result = format!("{hash} verified\n");
         assert!(response(result.as_bytes(), &hash).is_ok());
+        let oversized = format!("{result}{}", " ".repeat(257 - result.len()));
+        assert!(response(oversized.as_bytes(), &hash).is_err());
         assert!(response(result.as_bytes(), &"b".repeat(64)).is_err());
         assert!(response(b"verified", "").is_err());
         assert!(response(format!("{hash} unknown-status").as_bytes(), "").is_err());

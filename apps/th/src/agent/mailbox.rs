@@ -43,6 +43,14 @@ fn retired() -> Error {
     )
 }
 
+fn conflict() -> Error {
+    Error::new(
+        4,
+        "MAILBOX_CONFLICT",
+        "Reconcile the saved exchange and its original inputs.",
+    )
+}
+
 fn client() -> Result<&'static Client> {
     static HTTP: OnceLock<Client> = OnceLock::new();
     if let Some(client) = HTTP.get() {
@@ -187,11 +195,7 @@ fn request<T: DeserializeOwned>(
                     "This name has been reused. Select the exact peer ID from th agent find.",
                 )
             } else {
-                Error::new(
-                    4,
-                    "MAILBOX_CONFLICT",
-                    "Reconcile the saved exchange and its original inputs.",
-                )
+                conflict()
             });
         }
         410 => {
@@ -354,7 +358,13 @@ fn verify(e: &Exchange, next: Exchange) -> Result<Exchange> {
     Ok(next)
 }
 
-pub fn send(c: &TeamConnection, e: &Exchange) -> Result<Exchange> {
+// A local withdrawal can win during preflight. None means there is no
+// network result to reconcile and no service failure to back off from.
+pub fn send(
+    c: &TeamConnection,
+    e: &Exchange,
+    admit: impl FnOnce() -> Result<bool>,
+) -> Result<Option<Exchange>> {
     if c.account_id != e.sender.account_id || !e.valid() || e.retired {
         return Err(invalid());
     }
@@ -370,13 +380,16 @@ pub fn send(c: &TeamConnection, e: &Exchange) -> Result<Exchange> {
     if recipient != e.recipient {
         return Err(invalid());
     }
+    if !admit()? {
+        return Ok(None);
+    }
     let next = call(
         c,
         Command::Send {
             exchange: Box::new(e.clone()),
         },
     )?;
-    verify(e, next)
+    verify(e, next).map(Some)
 }
 
 fn update(c: &TeamConnection, e: &Exchange, device: &str, change: Change) -> Result<Exchange> {
@@ -410,11 +423,26 @@ pub fn check(c: &TeamConnection, e: &Exchange, device: &str) -> Result<Exchange>
     update(c, e, device, Change::Check)
 }
 
-pub fn reply(c: &TeamConnection, e: &Exchange, r: &Reply) -> Result<Exchange> {
+pub fn reply(
+    c: &TeamConnection,
+    e: &Exchange,
+    r: &Reply,
+    admit: impl FnOnce() -> Result<bool>,
+) -> Result<Option<Exchange>> {
     if e.recipient.account_id != c.account_id || !r.valid() {
         return Err(invalid());
     }
-    check(c, e, &e.recipient.device_id)?;
+    let checked = check(c, e, &e.recipient.device_id)?;
+    if checked.reply.as_ref().is_some_and(|saved| saved != r) {
+        return Err(conflict());
+    }
+    if checked != *e {
+        // Import a withdrawal, retirement or prior successful write first.
+        return Ok(Some(checked));
+    }
+    if !admit()? {
+        return Ok(None);
+    }
     let next = update(
         c,
         e,
@@ -424,7 +452,7 @@ pub fn reply(c: &TeamConnection, e: &Exchange, r: &Reply) -> Result<Exchange> {
     if next.reply.as_ref() != Some(r) {
         return Err(invalid());
     }
-    Ok(next)
+    Ok(Some(next))
 }
 
 fn proof(e: &Exchange) -> Result<String> {

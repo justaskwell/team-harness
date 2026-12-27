@@ -1,0 +1,350 @@
+//! Offline checks of the persisted grants and both devices' views of one exchange.
+//! Live account access is separate from the registry's route and endpoint checks.
+use super::*;
+use serde_json::{Value, json};
+
+fn hosts() -> [Value; 3] {
+    [
+        json!("codex"),
+        json!({"gemini":{"project":uuid(),"pid":11,"helper":12,"trajectory":vec![1u8;32]}}),
+        json!({"claude":{"code":21,"mcp":22,"desktop":23,"host_session":format!("local_{}",uuid()),
+            "proc_start":"synthetic","processes":vec![2u8;32],"socket_dev":1,"socket_ino":2}}),
+    ]
+}
+
+fn route() -> Route {
+    Route {
+        connection: uuid(),
+        workspace: uuid(),
+        server: "https://team.invalid/th/".into(),
+        account: uuid(),
+        device: uuid(),
+        application: uuid(),
+        space: "fixture".into(),
+    }
+}
+
+fn registration(host: &Value, name: &str, route: &Route) -> Registry {
+    let profile = |account: &str| {
+        json!({
+            "account_id":account,"device_id":route.device,"peer_id":uuid(),"revision":uuid(),
+            "name":name,"charter":"Synthetic responsibility","project":"checkout"
+        })
+    };
+    let data = json!({
+        "format":1,"device":route.device,"retired":[],"removals":[],
+        "peers":[{
+            "profile":profile("local"),"doing":null,"updated":now(),
+            "binding":{"host":host,"thread":uuid(),"account":"native-account",
+                "cwd":"/fixture/checkout/src","project":"/fixture/checkout"},
+            "teams":[{"route":route,"profile":profile(&route.account),"published":true,"verified":uuid()}]
+        }]
+    });
+    let reg: Registry = serde_json::from_value(data.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&reg).unwrap(), data);
+    assert!(reg.peers[0].profile.valid());
+    reg
+}
+
+fn pair(from: &Value, to: &Value, same_account: bool) -> [(Registry, Record); 2] {
+    let a = route();
+    let b = Route {
+        connection: uuid(),
+        device: uuid(),
+        account: if same_account {
+            a.account.clone()
+        } else {
+            uuid()
+        },
+        ..a.clone()
+    };
+    let sender = registration(from, "marker-source", &a);
+    let recipient = registration(to, "marker-destination", &b);
+    let exchange = Exchange {
+        request_id: uuid(),
+        sender: sender.peers[0].teams[0].profile.clone(),
+        recipient: recipient.peers[0].teams[0].profile.clone(),
+        kind: "ask".into(),
+        text: "marker-question\nsecond line".into(),
+        expires_at: now() + th_mailbox::TTL_SECS,
+        version: 1,
+        received: true,
+        reply: None,
+        reply_received: false,
+        cancelled: false,
+        retired: false,
+    };
+    assert!(exchange.valid());
+    let outgoing = Record {
+        format: 1,
+        issued: now(),
+        local_id: None,
+        sender: Some(sender.peers[0].binding.clone()),
+        recipient: None,
+        target: exchange.recipient.peer_id.clone(),
+        route: Some(a),
+        answer: None,
+        withdrawn: false,
+        question: None,
+        response: None,
+        prior_attempts: vec![],
+        committed_receipt: None,
+        transfer_error: None,
+        sending: false,
+        exchange,
+    };
+    let incoming = Record {
+        sender: None,
+        recipient: Some(recipient.peers[0].binding.clone()),
+        local_id: Some(Record::alias(&b, &outgoing.exchange).unwrap()),
+        route: Some(b),
+        ..outgoing.clone()
+    };
+    [(sender, outgoing), (recipient, incoming)]
+}
+
+fn admitted(reg: &Registry, r: &Record) -> bool {
+    reg.authorized_for_route(r, r.route.as_ref().unwrap())
+}
+
+fn verify_notice(r: &mut Record, reply: bool) {
+    let attempt = Attempt::new();
+    let id = attempt.id.clone();
+    *r.slot(reply) = Some(attempt);
+    let text = r.body(reply);
+    assert!(text.starts_with("[th] team "));
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.contains(r.id()) && text.contains(&id));
+    assert!(!text.contains("marker-"));
+    if r.local_id.is_some() {
+        assert!(!text.contains(&r.exchange.request_id));
+    }
+    let status = if r.endpoint(reply).unwrap().project_mcp() {
+        "th_peer_status"
+    } else {
+        "th agent status"
+    };
+    assert!(text.contains(status));
+}
+
+#[test]
+fn every_pair_uses_its_own_device_for_question_and_return_even_with_the_same_account() {
+    for from in hosts() {
+        for to in hosts() {
+            for same in [true, false] {
+                let [(a, mut sent), (b, mut received)] = pair(&from, &to, same);
+                assert_ne!(a.device, b.device);
+                assert_eq!(
+                    sent.exchange.sender.account_id == sent.exchange.recipient.account_id,
+                    same
+                );
+                assert_ne!(sent.id(), received.id());
+                assert!(sent.exchange.same_request(&received.exchange));
+                assert!(admitted(&a, &sent) && admitted(&b, &received));
+                assert!(!admitted(&a, &received) && !admitted(&b, &sent));
+                assert_eq!(sent.direction(), None);
+                assert_eq!(received.direction(), Some(false));
+                verify_notice(&mut received, false);
+
+                // Even genuine foreign process evidence cannot be a local endpoint.
+                sent.recipient.clone_from(&received.recipient);
+                received.sender.clone_from(&sent.sender);
+                assert!(!admitted(&a, &sent) && !admitted(&b, &received));
+                sent.recipient = None;
+                received.sender = None;
+                for r in [&mut sent, &mut received] {
+                    r.answer = Some(Reply {
+                        text: "marker-answer".into(),
+                        outcome: "answered".into(),
+                    });
+                    r.exchange.reply.clone_from(&r.answer);
+                    assert_eq!(r.direction(), None);
+                    r.exchange.reply_received = true;
+                    assert!(r.exchange.valid());
+                }
+                assert!(admitted(&a, &sent) && admitted(&b, &received));
+                assert_eq!(received.direction(), None);
+                assert_eq!(sent.direction(), Some(true));
+                assert_eq!(sent.endpoint(true), Some(&a.peers[0].binding));
+                verify_notice(&mut sent, true);
+            }
+        }
+    }
+}
+
+#[test]
+fn another_team_or_a_fresh_enrollment_cannot_inherit_an_old_address() {
+    for host in hosts() {
+        let [_, (mut reg, first)] = pair(&host, &host, true);
+        let original = first.route.as_ref().unwrap();
+        let other = Route {
+            connection: uuid(),
+            workspace: uuid(),
+            ..original.clone()
+        };
+        let mut second = first.clone();
+        second.route = Some(other.clone());
+        second.exchange.sender.peer_id = uuid();
+        second.exchange.recipient.peer_id = uuid();
+        second.exchange.recipient.revision = uuid();
+        second.local_id = Some(Record::alias(&other, &second.exchange).unwrap());
+        second.target.clone_from(&second.exchange.recipient.peer_id);
+        reg.peers[0].teams.push(Grant {
+            profile: second.exchange.recipient.clone(),
+            route: other.clone(),
+            published: true,
+            verified: Some(uuid()),
+        });
+        assert_eq!(first.exchange.request_id, second.exchange.request_id);
+        assert_ne!(first.id(), second.id());
+        assert!(admitted(&reg, &first) && admitted(&reg, &second));
+        assert!(!reg.authorized_for_route(&first, &other));
+
+        // Mutating the saved route alone cannot borrow a grant, even on the same account.
+        let mut mixed = first.clone();
+        mixed.route = Some(other);
+        assert!(!admitted(&reg, &mixed));
+        let removed = reg.peers[0].teams.remove(0);
+        reg.removals.push(removed.clone());
+        assert!(!admitted(&reg, &first));
+        assert!(admitted(&reg, &second));
+        let mut replacement = removed;
+        replacement.profile.revision = uuid();
+        replacement.verified = Some(uuid());
+        reg.peers[0].teams.push(replacement);
+        assert!(!admitted(&reg, &first));
+        let mut fresh = first.clone();
+        fresh.exchange.request_id = uuid();
+        fresh
+            .exchange
+            .recipient
+            .clone_from(&reg.peers[0].teams[1].profile);
+        fresh.local_id = Some(Record::alias(original, &fresh.exchange).unwrap());
+        assert!(admitted(&reg, &fresh));
+    }
+}
+
+#[test]
+fn copied_or_unverified_grants_cannot_authorize_delivery() {
+    for host in hosts() {
+        let [_, (reg, r)] = pair(&host, &host, false);
+        for (published, proof) in [
+            (false, None),
+            (false, Some(uuid())),
+            (true, None),
+            (true, Some("invalid".into())),
+        ] {
+            let mut stale = reg.clone();
+            stale.peers[0].teams[0].published = published;
+            stale.peers[0].teams[0].verified = proof;
+            assert!(!admitted(&stale, &r));
+        }
+        let mut anonymous = r.clone();
+        anonymous.recipient = None;
+        assert!(!admitted(&reg, &anonymous));
+        let mut downgraded = r.clone();
+        downgraded.route = None;
+        assert!(!reg.authorized(&downgraded));
+        let mut copied = reg.clone();
+        copied.device = uuid();
+        assert!(!admitted(&copied, &r));
+
+        // A profile and a matching copied grant still need the route's exact account and device.
+        let mut forged = r.clone();
+        forged.exchange.recipient.account_id = uuid();
+        let mut forged_reg = reg.clone();
+        forged_reg.peers[0].teams[0]
+            .profile
+            .clone_from(&forged.exchange.recipient);
+        assert!(!admitted(&forged_reg, &forged));
+        forged.exchange.recipient.clone_from(&r.exchange.recipient);
+        forged.exchange.recipient.device_id = uuid();
+        forged_reg.peers[0].teams[0]
+            .profile
+            .clone_from(&forged.exchange.recipient);
+        assert!(
+            forged_reg
+                .team_peer(r.route.as_ref().unwrap(), &forged.exchange.recipient)
+                .is_none()
+        );
+        assert!(!admitted(&forged_reg, &forged));
+    }
+}
+
+#[test]
+fn rebinding_never_redirects_a_saved_request_or_reply() {
+    for host in hosts() {
+        for (reg, r) in pair(&host, &host, true) {
+            let old = &reg.peers[0].binding;
+            let mut rebound = reg.clone();
+            // Preserve the names, team revision and account while changing only native proof.
+            let new = &mut rebound.peers[0].binding;
+            let mut native = serde_json::to_value(&new.host).unwrap();
+            if native == "codex" {
+                new.thread = uuid();
+            } else if native.get("gemini").is_some() {
+                native["gemini"]["pid"] = json!(31);
+            } else {
+                native["claude"]["socket_ino"] = json!(32);
+            }
+            new.host = serde_json::from_value(native).unwrap();
+            assert_ne!(old, new);
+            assert!(rebound.caller(old).is_err());
+            assert!(!admitted(&rebound, &r));
+            assert_eq!(r.endpoint(r.sender.is_some()), Some(old));
+            for key in ["account", "project", "cwd"] {
+                let mut changed = reg.clone();
+                let mut b = serde_json::to_value(old).unwrap();
+                b[key] = json!("/different");
+                changed.peers[0].binding = serde_json::from_value(b).unwrap();
+                assert!(!admitted(&changed, &r));
+            }
+        }
+    }
+}
+
+#[test]
+fn withdrawal_retirement_and_expiry_block_both_legs_before_session_access() {
+    for host in hosts() {
+        for (reg, mut r) in pair(&host, &host, false) {
+            if r.sender.is_some() {
+                r.answer = Some(Reply {
+                    text: "answer".into(),
+                    outcome: "answered".into(),
+                });
+                r.exchange.reply.clone_from(&r.answer);
+                r.exchange.reply_received = true;
+            }
+            assert_eq!(r.direction(), Some(r.sender.is_some()));
+            let blocked = |record: &Record| {
+                assert!(record.inactive());
+                assert_eq!(record.direction(), None);
+                assert_eq!(record.work_direction(), None);
+                assert!(!reg.authorized(record));
+            };
+            for code in ["MAILBOX_RETIRED", "MAILBOX_EXPIRED"] {
+                let mut transfer = r.clone();
+                transfer.transfer_error = Some(code.into());
+                blocked(&transfer);
+                for side in [false, true] {
+                    let mut denied = r.clone();
+                    let mut attempt = Attempt::new();
+                    attempt.error = Some(code.into());
+                    *denied.slot(side) = Some(attempt);
+                    blocked(&denied);
+                }
+            }
+            let mut cancelled = r.clone();
+            cancelled.exchange.cancelled = true;
+            blocked(&cancelled);
+            let mut retired = r.clone();
+            retired.exchange.retired = true;
+            blocked(&retired);
+            let mut expired = r.clone();
+            expired.exchange.expires_at = now();
+            blocked(&expired);
+            r.withdrawn = true;
+            blocked(&r);
+        }
+    }
+}

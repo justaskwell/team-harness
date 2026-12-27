@@ -162,11 +162,35 @@ fn pending(r: &Record) -> Option<Action> {
     }
     None
 }
+// Membership and destination checks can run for several seconds. Reopen
+// both records after those reads. Drop both locks before the HTTP write.
+fn admit_body(snapshot: &Record, action: Action) -> Result<bool> {
+    let _reg = lock("registry")?;
+    let _guard = lock(snapshot.id())?;
+    let mut fresh = Record::get(snapshot.id())?;
+    if fresh.route != snapshot.route
+        || fresh.sender != snapshot.sender
+        || fresh.recipient != snapshot.recipient
+        || fresh.exchange != snapshot.exchange
+        || fresh.answer != snapshot.answer
+        || pending(&fresh) != Some(action)
+        || !Registry::load()?.authorized(&fresh)
+    {
+        return Ok(false);
+    }
+    // Once admitted, cancellation must reconcile even a lost send receipt.
+    if action == Action::Send && !fresh.sending {
+        fresh.sending = true;
+        fresh.save()?;
+    }
+    Ok(true)
+}
+
 fn transfer(route: &Route, id: &str) -> Result<Event> {
     let r = {
         let _reg = lock("registry")?;
         let _guard = lock(id)?;
-        let mut r = Record::get(id)?;
+        let r = Record::get(id)?;
         if r.route.as_ref() != Some(route) {
             return Err(stale());
         }
@@ -174,28 +198,31 @@ fn transfer(route: &Route, id: &str) -> Result<Event> {
             // A local cancellation or retirement can win the admission race.
             return Ok(Event::Quiet);
         }
-        if pending(&r) == Some(Action::Send) {
-            r.sending = true;
-            r.save()?;
-        }
         r
     };
     let c = route.resolve()?;
     let e = &r.exchange;
-    let action = pending(&r);
+    let Some(action) = pending(&r) else {
+        return Ok(Event::Quiet);
+    };
+    let admit = || admit_body(&r, action);
     let result = match action {
-        Some(Action::Withdraw) => mailbox::cancel(&c, e),
-        Some(Action::Answer) => mailbox::reply(&c, e, r.answer.as_ref().ok_or_else(stale)?),
-        Some(Action::Send) => mailbox::send(&c, e),
-        Some(Action::Ack(reply)) => mailbox::ack(&c, e, reply),
-        None => return Ok(Event::Quiet),
+        Action::Withdraw => mailbox::cancel(&c, e).map(Some),
+        Action::Answer => mailbox::reply(&c, e, r.answer.as_ref().ok_or_else(stale)?, admit),
+        Action::Send => mailbox::send(&c, e, admit),
+        Action::Ack(reply) => mailbox::ack(&c, e, reply).map(Some),
     };
     match result {
-        Ok(next) => {
+        Ok(None) => Ok(Event::Quiet),
+        Ok(Some(next)) => {
+            let answered = action == Action::Answer
+                && next.reply.is_some()
+                && !next.cancelled
+                && !next.retired;
             let changed = import(route, next)?;
-            if changed || action == Some(Action::Answer) {
+            if changed || answered {
                 Ok(Event::Active)
-            } else if action == Some(Action::Send) && e.kind == "ask" {
+            } else if action == Action::Send && e.kind == "ask" {
                 Ok(Event::Waiting)
             } else {
                 Ok(Event::Sent)

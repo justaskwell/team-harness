@@ -5,8 +5,14 @@ use super::{
     host::{self, Delivery, Journal},
     store::{Attempt, Binding, denied, lock, parse},
 };
-use crate::Result;
+use super::{
+    directory::project,
+    store::{Peer, stale},
+};
+use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::env;
 use std::fs::File;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,7 +23,152 @@ pub(super) enum Host {
     Claude(claude::metadata::Desktop),
 }
 
+// The native proof determines the adapter. Registrations never supply capability flags.
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub(super) enum Adapter {
+    NativeQueue,
+    ProjectWindow,
+    ProjectInbox,
+}
+
+impl Adapter {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NativeQueue => "codex",
+            Self::ProjectWindow => "gemini",
+            Self::ProjectInbox => "claude",
+        }
+    }
+
+    // Team delivery requires both live admission and native input verification.
+    // Existence of a diagnostic, relay, MCP tool or CLI is insufficient.
+    pub fn team(self) -> bool {
+        matches!(
+            self,
+            Self::NativeQueue | Self::ProjectWindow | Self::ProjectInbox
+        )
+    }
+}
+
+pub(super) fn caller() -> Result<Binding> {
+    caller_with_reader().map(|(binding, _)| binding)
+}
+pub(super) enum Reader {
+    Chat(Box<host::Reader>),
+    Gemini(Binding),
+    Claude(Binding),
+}
+impl Reader {
+    pub fn verify_input(&mut self, attempt: &str, body: &str, turn: Option<&str>) -> Result<bool> {
+        match self {
+            Self::Chat(r) => r.current(attempt, body, turn),
+            Self::Gemini(b) => super::gemini::current(b, body),
+            Self::Claude(b) => super::claude::inbox::current(b, body, turn),
+        }
+    }
+    pub fn can_reply(&mut self, d: &host::Delivery<'_>, turn: Option<&str>) -> Result<bool> {
+        match self {
+            Self::Chat(r) => r.can_reply(d, turn),
+            Self::Gemini(b) => super::gemini::current(b, d.body),
+            Self::Claude(b) => super::claude::inbox::current(b, d.body, turn),
+        }
+    }
+}
+pub(super) fn caller_with_reader() -> Result<(Binding, Reader)> {
+    use super::ancestry::{Source, source};
+    let thread = match source()? {
+        Source::Gemini => {
+            let binding = super::gemini::caller()?;
+            return Ok((binding.clone(), Reader::Gemini(binding)));
+        }
+        Source::Codex(id) => parse(id.to_str().ok_or_else(denied)?).map_err(|_| denied())?,
+        _ => return Err(denied()),
+    };
+    let current = env::current_dir()?.canonicalize()?;
+    let (found, reader) = host::Reader::open(&thread)?;
+    let root = project(&found.cwd).unwrap_or_else(|| found.cwd.clone());
+    if !current.starts_with(&root) || project(&current) != project(&found.cwd) {
+        return Err(denied());
+    }
+    Ok((
+        Binding {
+            host: Host::Codex,
+            thread,
+            cwd: found.cwd,
+            project: root,
+            account: found.account,
+        },
+        Reader::Chat(Box::new(reader)),
+    ))
+}
+pub(super) fn rebind(peer: &Peer, next: &Binding, replace: Option<&str>) -> Result<()> {
+    let previous = &peer.binding;
+    let profile = &peer.profile;
+    let required = || {
+        Error::new(
+            4,
+            "AGENT_REPLACEMENT_REQUIRED",
+            "Review the current project and revision before using --replace REV with a charter.",
+        )
+    };
+    match (&previous.host, &next.host) {
+        // Reopening a Desktop Code root changes its processes and socket.
+        // This exception only replaces a registration, never an exchange.
+        (Host::Claude(old), Host::Claude(new)) => {
+            if old.host_session != new.host_session
+                || previous.thread != next.thread
+                || previous.account != next.account
+                || previous.project != next.project
+                || previous.cwd != next.cwd
+            {
+                return Err(denied());
+            }
+            if replace.is_none() {
+                return Err(required().data(json!({
+                    "name":profile.name, "peer_id":profile.peer_id,
+                    "project":profile.project, "revision":profile.revision
+                })));
+            }
+            if replace != Some(profile.revision.as_str()) {
+                return Err(stale());
+            }
+        }
+        (Host::Claude(_), _) | (_, Host::Claude(_)) => return Err(denied()),
+        _ => {
+            if replace != Some(profile.revision.as_str()) {
+                return Err(required().data(json!({
+                    "name":profile.name, "peer_id":profile.peer_id,
+                    "project":previous.project, "revision":profile.revision
+                })));
+            }
+            if !previous.same_host(next)
+                || previous.project != next.project
+                || previous.account != next.account
+            {
+                return Err(denied());
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Binding {
+    pub fn adapter(&self) -> Adapter {
+        match self.host {
+            Host::Codex => Adapter::NativeQueue,
+            Host::Gemini(_) => Adapter::ProjectWindow,
+            Host::Claude(_) => Adapter::ProjectInbox,
+        }
+    }
+
+    pub fn project_mcp(&self) -> bool {
+        self.adapter() == Adapter::ProjectInbox
+    }
+
+    pub fn detects_stop_before_submit(&self) -> bool {
+        self.adapter() == Adapter::ProjectInbox
+    }
+
     pub fn same_host(&self, other: &Self) -> bool {
         std::mem::discriminant(&self.host) == std::mem::discriminant(&other.host)
     }
@@ -28,11 +179,7 @@ impl Binding {
     }
 
     pub fn lock_destination(&self) -> Result<File> {
-        let host = match self.host {
-            Host::Codex => "codex",
-            Host::Claude(_) => "claude",
-            Host::Gemini(_) => "gemini",
-        };
+        let host = self.adapter().name();
         lock(&format!("destination-{host}-{}", parse(&self.thread)?))
     }
 
@@ -45,40 +192,66 @@ impl Binding {
     }
 
     pub fn uses_window(&self) -> bool {
-        matches!(self.host, Host::Gemini(_))
+        self.adapter() == Adapter::ProjectWindow
     }
 
     pub fn requires_live_turn(&self) -> bool {
-        !matches!(self.host, Host::Codex)
+        self.adapter() != Adapter::NativeQueue
+    }
+
+    fn valid_address(&self) -> bool {
+        th_mailbox::valid_id(&self.thread)
+            && !self.account.is_empty()
+            && self.project.is_absolute()
+            && self.cwd.starts_with(&self.project)
+            && match &self.host {
+                Host::Codex => true,
+                Host::Gemini(b) => b.valid_address(),
+                Host::Claude(c) => {
+                    c.code > 1
+                        && c.app > 1
+                        && c.mcp > 1
+                        && !c.host_session.is_empty()
+                        && !c.proc_start.is_empty()
+                        && c.socket_ino != 0
+                }
+            }
     }
 
     pub fn accepts_team(&self) -> bool {
-        matches!(self.host, Host::Codex)
+        self.valid_address() && self.adapter().team()
     }
 
     pub fn accepts_turn(&self, attempt: &Attempt) -> bool {
-        match self.host {
-            Host::Codex => true,
-            Host::Gemini(_) | Host::Claude(_) => {
-                attempt.stage == "running" && attempt.error.is_none()
-            }
-        }
+        // A timed-out observation cannot authorize a reply. Leave only
+        // a previously observed live window eligible for a fresh proof.
+        !self.requires_live_turn()
+            || attempt.stage == "running"
+                && (attempt.error.is_none()
+                    || self.uses_window() && attempt.observation_timed_out())
     }
 
+    // Only a same-application local caller may reject a known stale target early.
+    // Device-local proof is never required on a remote sender. Every worker
+    // rechecks its destination before acting, including after a successful save.
     pub fn preflight(&self, sender: &Self, team: bool) -> Result<()> {
-        if team && (!self.accepts_team() || !sender.accepts_team()) {
+        if !self.valid_address() || !sender.valid_address() {
             return Err(denied());
         }
-        // A foreign terminal may have no Codex installation or account
-        // access. A project MCP server has no Gemini UI permission either.
-        // Queue against the exact registration. The daemon checks the live
-        // destination in its own environment before submitting any notice.
-        if matches!(
-            (&sender.host, &self.host),
-            (Host::Gemini(_) | Host::Claude(_), Host::Codex) | (Host::Claude(_), Host::Gemini(_))
-        ) {
+        if team {
+            return if self.accepts_team() && sender.accepts_team() {
+                Ok(())
+            } else {
+                Err(denied())
+            };
+        }
+        if !self.same_host(sender) {
             return Ok(());
         }
+        self.verify()
+    }
+
+    fn verify(&self) -> Result<()> {
         match self.host {
             Host::Codex => {
                 let actual = host::verify(&self.thread)?;
@@ -115,7 +288,13 @@ impl Binding {
         match self.host {
             Host::Codex if history_only => host::check_receipt(&delivery, job),
             Host::Codex => host::deliver(delivery, job),
-            Host::Claude(_) => claude::inbox::deliver(self, &delivery, job, history_only),
+            Host::Claude(_) => claude::inbox::deliver(
+                self,
+                &delivery,
+                job,
+                history_only,
+                attempt.turn_id.as_deref(),
+            ),
             Host::Gemini(_) => gemini::deliver(self, &delivery, job, history_only),
         }
     }
@@ -157,33 +336,25 @@ mod tests {
     }
 
     #[test]
-    fn claude_mcp_can_queue_locally_without_opening_other_desktops() {
-        let sender: Binding = serde_json::from_value(address(&json!({"claude":{
-            "code":11, "mcp":12, "desktop":13, "host_session":"synthetic",
-            "proc_start":"synthetic", "processes":vec![0;32], "socket_dev":1, "socket_ino":2
-        }})))
-        .unwrap();
-        for host in [gemini(10), json!("codex")] {
-            let target: Binding = serde_json::from_value(address(&host)).unwrap();
-            target.preflight(&sender, false).unwrap();
-            assert_eq!(
-                target.preflight(&sender, true).unwrap_err().code,
-                "AGENT_ACCESS_REQUIRED"
-            );
-            assert!(!target.same_conversation(&sender));
+    fn routing_needs_no_foreign_installation_or_team_target_process() {
+        let hosts = [
+            gemini(10),
+            json!("codex"),
+            json!({"claude":{
+                "code":11, "mcp":12, "desktop":13, "host_session":"synthetic",
+                "proc_start":"synthetic", "processes":vec![0;32], "socket_dev":1, "socket_ino":2
+            }}),
+        ]
+        .map(|h| serde_json::from_value::<Binding>(address(&h)).unwrap());
+        for sender in &hosts {
+            for target in &hosts {
+                target.preflight(sender, true).unwrap();
+                if !target.same_host(sender) {
+                    target.preflight(sender, false).unwrap();
+                    assert!(!target.same_conversation(sender));
+                }
+            }
         }
-    }
-
-    #[test]
-    fn gemini_sender_queues_for_codex_without_access_to_its_executable_or_profile() {
-        let sender: Binding = serde_json::from_value(address(&gemini(10))).unwrap();
-        let target: Binding = serde_json::from_value(address(&json!("codex"))).unwrap();
-        assert!(!target.same_conversation(&sender));
-        target.preflight(&sender, false).unwrap();
-        assert_eq!(
-            target.preflight(&sender, true).unwrap_err().code,
-            "AGENT_ACCESS_REQUIRED"
-        );
     }
 
     #[test]
@@ -197,16 +368,19 @@ mod tests {
         assert!(desktop.same_conversation(&relaunched));
         assert_ne!(desktop, relaunched);
         assert!(codex.accepts_team());
-        assert!(!desktop.accepts_team());
-        assert_eq!(
-            desktop.preflight(&codex, true).unwrap_err().code,
-            "AGENT_ACCESS_REQUIRED"
-        );
+        assert!(desktop.accepts_team());
         let mut a = Attempt::new();
         assert!(!desktop.accepts_turn(&a));
         a.stage = "running".into();
         a.submitted = true;
         assert!(desktop.accepts_turn(&a));
+        a.error = Some("AGENT_HOST_TIMEOUT".into());
+        assert!(desktop.accepts_turn(&a));
+        a.submitted = false;
+        assert!(!desktop.accepts_turn(&a));
+        a.submitted = true;
+        a.error = Some("AGENT_HOST_UNSUPPORTED".into());
+        assert!(!desktop.accepts_turn(&a));
         a.error = Some("AGENT_HOST_STOPPED".into());
         assert!(!desktop.accepts_turn(&a));
     }

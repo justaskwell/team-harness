@@ -546,7 +546,7 @@ fn resident_scope(id: &str, v: &mut Value) {
         v["scope"] = json!("os_user");
         if id.starts_with("agent.") {
             v["team_scope"] = json!(
-                "ChatGPT via Codex supports explicit --team on registration, discovery or send. Gemini Desktop is local only. Claude Desktop Code can opt in to local MCP only. Existing exchanges retain their original route."
+                "ChatGPT via Codex and Gemini Desktop support explicit --team on registration, discovery or send. Claude Desktop Code uses a team alias through approved project MCP. Existing exchanges retain their original route."
             );
             if !matches!(id, "agent.capabilities" | "agent.probe") {
                 v["max_text_bytes"] = json!(th_mailbox::MAX_TEXT);
@@ -697,9 +697,9 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             "publish" =>
                 "selected changes and skill_impact for the proposed tree, a saved review, an unchanged result or a publication receipt. Check th status after interruption.",
             "agent.peer-stdio" =>
-                "MCP stdio. Offers registration, ask, status, reply and retirement for a verified local Claude Desktop Code root.",
+                "MCP stdio. Offers registration, discovery, ask, status, reply and retirement for a verified local Claude Desktop Code root. Each team requires separate enrollment.",
             "agent.probe" =>
-                "With --conversation, report the visible address match and missing evidence. With --channel-stdio, serve an isolated transport check over MCP. Neither verifies identity or authorizes delivery.",
+                "With --conversation, report the visible address match and missing evidence. With --channel-stdio, serve an isolated transport check over MCP. With --bundle, inspect a signed Zed installation. No probe verifies identity or authorizes delivery.",
             "agent.capabilities" =>
                 "Build support by desktop mode and independent-check provider. With --mcp-stdio, serve only th_capabilities over JSON-RPC. Runtime identity and permission remain unchecked.",
             "status" => "versions, changes, preview, receipt or operation blockers",

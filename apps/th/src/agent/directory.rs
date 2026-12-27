@@ -1,6 +1,6 @@
 use super::{
-    endpoint::Host,
-    host, mailbox,
+    endpoint::{caller, rebind},
+    mailbox,
     store::{
         Binding, Grant, Peer, Registry, Route, denied, lock, now, parse, records, stale, uuid,
     },
@@ -8,67 +8,13 @@ use super::{
 use crate::{Error, Result, daemon, page, runtime, workspace};
 use clap::ArgMatches;
 use serde_json::{Value, json};
-use std::{
-    env,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 use th_mailbox::Profile;
 
 pub(super) fn project(path: &Path) -> Option<PathBuf> {
     path.ancestors()
         .find(|p| p.join(".git").exists())
         .map(Path::to_owned)
-}
-pub(super) fn caller() -> Result<Binding> {
-    caller_with_reader().map(|(binding, _)| binding)
-}
-pub(super) enum Reader {
-    Chat(Box<host::Reader>),
-    Gemini(Binding),
-    Claude(Binding),
-}
-impl Reader {
-    pub fn current(&mut self, attempt: &str, body: &str, turn: Option<&str>) -> Result<bool> {
-        match self {
-            Self::Chat(r) => r.current(attempt, body, turn),
-            Self::Gemini(b) => super::gemini::current(b, body),
-            Self::Claude(b) => super::claude::inbox::current(b, body, turn),
-        }
-    }
-    pub fn can_reply(&mut self, d: &host::Delivery<'_>, turn: Option<&str>) -> Result<bool> {
-        match self {
-            Self::Chat(r) => r.can_reply(d, turn),
-            Self::Gemini(b) => super::gemini::current(b, d.body),
-            Self::Claude(b) => super::claude::inbox::current(b, d.body, turn),
-        }
-    }
-}
-pub(super) fn caller_with_reader() -> Result<(Binding, Reader)> {
-    use super::ancestry::{Source, source};
-    let thread = match source(false)? {
-        Source::Gemini => {
-            let binding = super::gemini::caller()?;
-            return Ok((binding.clone(), Reader::Gemini(binding)));
-        }
-        Source::Codex(id) => parse(id.to_str().ok_or_else(denied)?).map_err(|_| denied())?,
-        _ => return Err(denied()),
-    };
-    let current = env::current_dir()?.canonicalize()?;
-    let (found, reader) = host::Reader::open(&thread)?;
-    let root = project(&found.cwd).unwrap_or_else(|| found.cwd.clone());
-    if !current.starts_with(&root) || project(&current) != project(&found.cwd) {
-        return Err(denied());
-    }
-    Ok((
-        Binding {
-            host: super::endpoint::Host::Codex,
-            thread,
-            cwd: found.cwd,
-            project: root,
-            account: found.account,
-        },
-        Reader::Chat(Box::new(reader)),
-    ))
 }
 pub(super) fn owner(interactive: bool, description: &str) -> Result<()> {
     if !interactive {
@@ -95,57 +41,6 @@ fn label(project: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("project")
         .to_owned()
-}
-
-fn replacement(peer: &Peer, next: &Binding, replace: Option<&str>) -> Result<()> {
-    let previous = &peer.binding;
-    let profile = &peer.profile;
-    let required = || {
-        Error::new(
-            4,
-            "AGENT_REPLACEMENT_REQUIRED",
-            "Review the current project and revision before using --replace REV with a charter.",
-        )
-    };
-    match (&previous.host, &next.host) {
-        // Reopening a Desktop Code root changes its processes and socket.
-        // This exception only replaces a registration, never an exchange.
-        (Host::Claude(old), Host::Claude(new)) => {
-            if old.host_session != new.host_session
-                || previous.thread != next.thread
-                || previous.account != next.account
-                || previous.project != next.project
-                || previous.cwd != next.cwd
-            {
-                return Err(denied());
-            }
-            if replace.is_none() {
-                return Err(required().data(json!({
-                    "name":profile.name, "peer_id":profile.peer_id,
-                    "project":profile.project, "revision":profile.revision
-                })));
-            }
-            if replace != Some(profile.revision.as_str()) {
-                return Err(stale());
-            }
-        }
-        (Host::Claude(_), _) | (_, Host::Claude(_)) => return Err(denied()),
-        _ => {
-            if replace != Some(profile.revision.as_str()) {
-                return Err(required().data(json!({
-                    "name":profile.name, "peer_id":profile.peer_id,
-                    "project":previous.project, "revision":profile.revision
-                })));
-            }
-            if !previous.same_host(next)
-                || previous.project != next.project
-                || previous.account != next.account
-            {
-                return Err(denied());
-            }
-        }
-    }
-    Ok(())
 }
 
 fn enroll(reg: &mut Registry, m: &ArgMatches, b: Binding, name: &str) -> Result<Profile> {
@@ -178,7 +73,7 @@ fn enroll(reg: &mut Registry, m: &ArgMatches, b: Binding, name: &str) -> Result<
     }
     let mut peer = if let Some(mut p) = prior {
         if p.binding != b {
-            replacement(&p, &b, replace.as_deref())?;
+            rebind(&p, &b, replace.as_deref())?;
             p.profile.revision = uuid();
             p.binding = b;
             p.doing = None;
@@ -255,6 +150,9 @@ fn scope_change(
 ) -> Result<Profile> {
     let r = Route::new(c, &reg.device);
     let peer = &mut reg.peers[idx];
+    if add && !peer.binding.accepts_team() {
+        return Err(denied());
+    }
     if let Some(i) = peer.teams.iter().position(|g| g.route == r) {
         let profile = peer.teams[i].profile.clone();
         if !add {
@@ -340,6 +238,51 @@ fn publish_grant(
     Ok(())
 }
 
+pub(super) fn named_connection(alias: &str) -> Result<workspace::TeamConnection> {
+    let c = workspace::connection(Some(alias))?;
+    if c.record["alias"].as_str() != Some(alias) {
+        return Err(denied());
+    }
+    Ok(c)
+}
+fn connection(name: &str, b: Option<&Binding>) -> Result<workspace::TeamConnection> {
+    if b.is_some_and(Binding::project_mcp) {
+        named_connection(name)
+    } else {
+        workspace::connection(Some(name))
+    }
+}
+fn retiring_profile<'a>(peer: &'a Peer, route: Option<&Route>) -> Result<&'a Profile> {
+    match route {
+        None => Ok(&peer.profile),
+        Some(scope) => peer
+            .teams
+            .iter()
+            .find(|g| &g.route == scope)
+            .map(|g| &g.profile)
+            .ok_or_else(stale),
+    }
+}
+
+fn admit_scope(b: &Binding, previous: Option<&Peer>, team: bool, add: bool) -> Result<()> {
+    if team && !b.accepts_team() {
+        return Err(denied());
+    }
+    // A native consent names one scope. Retiring or rebinding a local
+    // registration must never also retire undisclosed team enrollments.
+    if b.project_mcp()
+        && !team
+        && previous.is_some_and(|p| !p.teams.is_empty() && (!add || p.binding != *b))
+    {
+        return Err(Error::new(
+            4,
+            "AGENT_TEAM_ENROLLED",
+            "Withdraw each team enrollment before retiring or replacing this local registration.",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Result<Value> {
     registration_with(m, add, interactive, caller, || Ok(()))
 }
@@ -352,10 +295,6 @@ pub(super) fn registration_with(
 ) -> Result<Value> {
     let name = m.get_one::<String>("name").unwrap();
     let team = value(m, "team");
-    let connection = team
-        .as_deref()
-        .map(|s| workspace::connection(Some(s)))
-        .transpose()?;
     let before = Registry::load()?;
     let previous = before.peers.iter().find(|p| p.profile.name == *name);
     // Fail before taking any write lock or mistaking a host access error for
@@ -364,18 +303,28 @@ pub(super) fn registration_with(
         Err(error) if add || !interactive => return Err(error),
         result => result,
     };
-    let local_mcp = binding
-        .as_ref()
-        .is_ok_and(|b| matches!(b.host, Host::Claude(_)));
+    let connection = team
+        .as_deref()
+        .map(|s| connection(s, binding.as_ref().ok()))
+        .transpose()?;
+    let local_mcp = binding.as_ref().is_ok_and(Binding::project_mcp);
+    if let Ok(b) = &binding {
+        admit_scope(b, previous, connection.is_some(), add)?;
+    }
     if !add && previous.is_some_and(|p| binding.as_ref().ok() != Some(&p.binding)) {
         let p = previous.unwrap();
+        let scope = connection.as_ref().map(|c| Route::new(c, &before.device));
+        let selected = retiring_profile(p, scope.as_ref())?;
+        if value(m, "revision").is_some_and(|v| !v.eq_ignore_ascii_case(&selected.revision)) {
+            return Err(stale());
+        }
         owner(
             interactive,
             &format!(
                 "Retire {} in {} at revision {} for {}.",
                 name,
                 p.binding.project.display(),
-                p.profile.revision,
+                selected.revision,
                 team.as_deref().unwrap_or("local and all teams")
             ),
         )?;
@@ -389,7 +338,9 @@ pub(super) fn registration_with(
     }
     let guard = lock("registry")?;
     let mut reg = Registry::load()?;
-    if previous != reg.peers.iter().find(|p| p.profile.name == *name) {
+    if previous.is_some() && before.device != reg.device
+        || previous != reg.peers.iter().find(|p| p.profile.name == *name)
+    {
         return Err(stale());
     }
     // A pending tool call may have stopped while waiting for the lock. Also
@@ -468,7 +419,7 @@ fn registration_receipt(
         .count();
     Ok(
         json!({"peer":public(profile),"registered":add,"scope":if team.is_some(){"team"}else{"local"},"team":team,
-        "listener_ready":ready,"wake_up":if !add{"New contact in the withdrawn scope is blocked. Queued work may still run."}else if team.is_some(){"Agents registered for this team can wake this conversation and use your Codex allowance."}else{"Registered peers under this OS user can wake this conversation and use the receiving desktop's model allowance."},
+        "listener_ready":ready,"wake_up":if !add{"New contact in the withdrawn scope is blocked. Queued work may still run."}else if team.is_some(){"Agents registered for this team can wake this conversation and use the receiving desktop's model allowance."}else{"Registered peers under this OS user can wake this conversation and use the receiving desktop's model allowance."},
         "pending_removals":pending,"in_flight":active}),
     )
 }
@@ -481,14 +432,26 @@ pub(super) fn remove_grant(g: &Grant) -> Result<()> {
 }
 
 pub(super) fn find(m: &ArgMatches) -> Result<Value> {
-    let b = caller()?;
+    find_with(m, &caller()?)
+}
+pub(super) fn find_with(m: &ArgMatches, b: &Binding) -> Result<Value> {
     let reg = Registry::load()?;
-    let me = reg.caller(&b)?;
+    let me = reg.caller(b)?;
     let query = value(m, "text").unwrap_or_default().to_lowercase();
     let mut rows = if let Some(s) = value(m, "team") {
-        let c = workspace::connection(Some(&s))?;
-        selected(me, &Route::new(&c, &reg.device))?;
-        mailbox::find(&c)?.iter().map(public).collect::<Vec<_>>()
+        let c = connection(&s, Some(b))?;
+        let route = Route::new(&c, &reg.device);
+        let enrolled = selected(me, &route)?;
+        let rows = mailbox::find(&c)?;
+        let fresh = Registry::load()?;
+        if !rows.contains(&enrolled.profile)
+            || fresh.device != reg.device
+            || selected(fresh.caller(b)?, &route)? != enrolled
+        {
+            return Err(denied());
+        }
+        route.access()?;
+        rows.iter().map(public).collect::<Vec<_>>()
     } else {
         reg.peers
             .iter()
@@ -514,7 +477,7 @@ pub(super) fn find(m: &ArgMatches) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::claude::metadata::Desktop;
+    use crate::agent::{claude::metadata::Desktop, endpoint::Host};
 
     fn registry() -> Registry {
         serde_json::from_value(json!({
@@ -661,5 +624,44 @@ mod tests {
         assert_eq!(reg.caller(&first).unwrap().profile, original);
         let next = register(&mut reg, &mcp, "review", Some(&original.revision)).unwrap();
         assert_eq!(original.peer_id, next.peer_id);
+    }
+
+    #[test]
+    fn separate_team_grant_and_retirement_review_pin_the_same_revision() {
+        let mut reg = registry();
+        let b = desktop();
+        let local = register(&mut reg, &b, "review", None).unwrap();
+        let c: workspace::TeamConnection = serde_json::from_value(json!({
+            "connection_id":uuid(),"account_id":uuid(),"server":"https://qa.invalid",
+            "workspace_id":uuid(),"application_id":uuid(),"space":"fixture",
+            "role":"viewer","binding_id":uuid()
+        }))
+        .unwrap();
+        let route = Route::new(&c, &reg.device);
+        assert!(retiring_profile(&reg.peers[0], Some(&route)).is_err());
+        let team = scope_change(&mut reg, 0, &c, true, None).unwrap();
+        assert_ne!(local.revision, team.revision);
+        let previous = Some(&reg.peers[0]);
+        assert!(admit_scope(&b, previous, false, false).is_err());
+        assert!(admit_scope(&b, previous, true, false).is_ok());
+        assert!(admit_scope(&b, previous, false, true).is_ok());
+        let mut reopened = b.clone();
+        if let Host::Claude(h) = &mut reopened.host {
+            h.mcp += 1;
+        }
+        assert!(admit_scope(&reopened, previous, false, true).is_err());
+        assert!(selected(&reg.peers[0], &route).is_err());
+        assert_eq!(
+            retiring_profile(&reg.peers[0], Some(&route)).unwrap(),
+            &team
+        );
+        assert_eq!(retiring_profile(&reg.peers[0], None).unwrap(), &local);
+        assert!(scope_change(&mut reg, 0, &c, false, Some(&local.revision)).is_err());
+        assert_eq!(
+            scope_change(&mut reg, 0, &c, false, Some(&team.revision)).unwrap(),
+            team
+        );
+        assert_eq!(reg.removals.len(), 1);
+        assert_eq!(reg.caller(&b).unwrap().profile, local);
     }
 }

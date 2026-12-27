@@ -30,25 +30,29 @@ fn capabilities_are_offline_and_separate_desktop_authority_from_runners() {
     assert_eq!(result["runtime"], "not_checked");
     assert_eq!(result["platform"], std::env::consts::OS);
     let modes = result["desktops"].as_array().unwrap();
-    assert_eq!(modes.len(), 5);
+    assert_eq!(modes.len(), 6);
     for (name, mode) in [
         ("ChatGPT Desktop", "Codex"),
         ("Gemini Desktop", "Project"),
         ("Claude Desktop", "Chat"),
         ("Claude Desktop", "Cowork"),
         ("Claude Desktop", "Code"),
+        ("Zed", "Agent Panel"),
     ] {
         let row = modes
             .iter()
             .find(|r| r["desktop"] == name && r["mode"] == mode)
             .unwrap();
         assert!(row["guidance"].is_string());
-        if (name == "Claude Desktop" && mode != "Code") || !cfg!(target_os = "macos") {
+        if name == "Zed"
+            || (name == "Claude Desktop" && mode != "Code")
+            || !cfg!(target_os = "macos")
+        {
             assert_eq!(row["local"], "unavailable");
             assert_eq!(row["team"], "unavailable");
         } else {
             assert_eq!(row["local"], "experimental");
-            assert_eq!(row["team"] == "experimental", mode == "Codex");
+            assert_eq!(row["team"], "experimental");
         }
     }
     let runners = result["runners"].as_array().unwrap();
@@ -57,10 +61,10 @@ fn capabilities_are_offline_and_separate_desktop_authority_from_runners() {
         let row = runners.iter().find(|r| r["provider"] == key).unwrap();
         assert_eq!(
             row["independent_check"],
-            if key == "codex" {
-                "separate_approval"
-            } else {
+            if key == "agy" {
                 "blocked"
+            } else {
+                "separate_approval"
             }
         );
     }
@@ -102,6 +106,17 @@ fn claude_probe_requires_an_explicit_target_and_preserves_offline_inspection() {
     };
     for args in [
         vec!["agent", "probe", "claude"],
+        vec!["agent", "probe", "zed"],
+        vec!["agent", "probe", "zed", "--channel-stdio"],
+        vec![
+            "agent",
+            "probe",
+            "zed",
+            "--bundle",
+            "/tmp/Zed.app",
+            "--conversation",
+            "abc",
+        ],
         vec![
             "agent",
             "probe",

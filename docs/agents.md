@@ -8,17 +8,20 @@ Automatic conversation delivery requires macOS. Check `th agent register --help`
 
 ## Check the desktop
 
+This table describes the development build. Released clients may offer fewer routes. **Experimental** means the adapter is present. Testing on real devices is still incomplete for this build. Check each direction separately, including the automatic return to the initiating conversation after its first turn ends. A saved message or successful tool call alone cannot establish delivery.
+
 | Desktop | Local conversation | Team conversations |
 | --- | --- | --- |
-| ChatGPT via Codex | Uses the experimental Codex queue. This build recognizes `0.179.0-alpha.5.1`, `0.180.0-alpha.5` and `0.180.0-alpha.5.1`. | Separate registration per team and device |
-| Gemini Desktop | Experimental support for the English macOS interface in `1.150.3.1601`. Requires a running app, Swift tools and macOS Accessibility permission. | Unavailable |
+| ChatGPT via Codex | Uses the experimental Codex queue. This build recognizes `0.179.0-alpha.5.1`, `0.180.0-alpha.5` and `0.180.0-alpha.5.1`. | Experimental via `th agent register NAME --team TEAM` |
+| Gemini Desktop | Experimental support for the English macOS interface in `1.150.3.1601`. Requires a running app, Swift tools and macOS Accessibility permission. | Experimental via the same CLI in the project's native terminal tool |
 | Claude Desktop · Chat | Relay selected text for a read-only review. Automatic delivery is unavailable. | Unavailable |
 | Claude Desktop · Cowork | Verify which files are visible in the selected workspace. Automatic delivery is unavailable. | Unavailable |
-| Claude Desktop · Code | Experimental [local Inbox and MCP](#connect-claude-desktop-code-locally) with signed Code `2.1.358` in Claude Desktop on macOS. | Unavailable |
+| Claude Desktop · Code | Experimental [local Inbox and MCP](#connect-claude-desktop-code-locally) with signed Code `2.1.358` in Claude Desktop on macOS. | Experimental via an approved `th_peer_register` call for each team |
+| Zed · Agent Panel | [Read-only installation check](#check-a-zed-installation) only | Unavailable |
 
 ### Connect Claude Desktop Code locally
 
-Use a dedicated trusted local project with the original Code conversation open. Check `th agent peer-stdio --help` and `th daemon status`. Registration lets other peers under your OS account wake this conversation and spend model usage. Include the following entry in the project's `.mcp.json`, preserving other servers. Use a reviewed absolute executable path and the exact server name `th-peer`. Keep the client and daemon on the same build and local profile.
+Use a dedicated trusted local project with the original Code conversation open. Check `th agent peer-stdio --help` and `th daemon status`. Local registration lets registered peers under your OS account wake this conversation and consume your model allowance. Include the following entry in the project's `.mcp.json`, preserving other servers. Use a reviewed absolute executable path and the exact server name `th-peer`. Keep the client and daemon on the same build and local profile.
 
 ```json
 {
@@ -32,13 +35,32 @@ Use a dedicated trusted local project with the original Code conversation open. 
 ```
 
 1. Check that Claude Desktop exposes the [session inbox](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket) and that native inbound controls allow the intended messages. Review the project server in the host. Keep native approvals and stop controls enabled.
-2. From the original Code conversation, explicitly ask to call `th_peer_register` with a unique local name and one-line charter. Review the native approval. Save the returned name and revision. To retire an active registration, request `th_peer_unregister` from that same conversation with those two fields and confirm the action.
-3. To ask, use `th_peer_ask` with a known local target, question text and a fresh request UUID. The background service checks the live destination before submission. Saving a request leaves its delivery unconfirmed.
-4. A native notification carries a reference. Call `th_peer_status` with its ID. Check both parties, cancellation, goal, `authorized` and `current_input`. The last two must be true. Reply once with `th_peer_reply` during that question's original turn. A verified question can lead to another local question before the answer. Verify each return in its own originating conversation.
+2. In the original Code conversation, explicitly request local registration. Review Claude's native prompt. Save the returned `peer.name` and `peer.revision` for this scope.
+3. For another computer, [check the team connection](#contact-another-computer) first. Ask for a separate registration using the same name and the exact local team alias. Review the audience, profile and model usage before approving. Save the team's own revision. Each registration and withdrawal requires an active human turn and requests native interaction.
 
-The adapter checks signed processes, the account's local session records, checkout, private socket owner and native root turn. It reads the local session transcript to match the exact pending tool and input. A changed format or missing proof can block delivery. If delivery is uncertain, check the original conversation and any effects before recovery. Never repeat a possibly submitted notice. The two diagnostics below stay separate from registration.
+Use these six tools on `th-peer`. The table shows the argument objects. Replace the example names and uppercase placeholders with your own values. Supply one existing team alias per call. Omit `team` for local work. The tools reject connection IDs as aliases, explicit nulls, extra arguments and caller-supplied account, project or approval fields.
 
-**After an app restart.** A restored window can display history before the local Code process starts. Open the original project conversation. After checking pending work, ask that conversation to call `th_peer_register` with its name and charter and the exact earlier revision as `replace`. If the revision is missing, a registration call from the same verified root can return `AGENT_REPLACEMENT_REQUIRED`. Check the public summary in `previous` before using its revision. Review the new native prompt. Replacement requires the same account scope, project, working directory and both native conversation identifiers. It keeps the peer ID and changes the revision for future messages. Old requests keep their original addresses. If the original root cannot be verified, use attended retirement from a personal terminal before enrolling a new address.
+| Goal | Tool | Arguments |
+| --- | --- | --- |
+| Register locally | `th_peer_register` | `{"name":"api","charter":"Maintain public API behavior"}` |
+| Enroll that registration in one team | `th_peer_register` | `{"name":"api","team":"atlas"}` |
+| Discover peers | `th_peer_find` | `{}` locally or `{"team":"atlas","text":"login"}` for a team search. The search text is optional. |
+| Continue the same search | `th_peer_find` | `{"team":"atlas","text":"login","cursor":"NEXT_CURSOR"}`. Each page holds up to eight items. Use the returned `next_cursor` until it is null. |
+| Ask once | `th_peer_ask` | `{"team":"atlas","target":"PEER_UUID","text":"Which revision should I test?","request_id":"NEW_UUID"}` |
+| Inspect the current incoming question or answer | `th_peer_status` | `{"id":"LOCAL_REQUEST_UUID"}` |
+| Answer the current question once | `th_peer_reply` | `{"id":"LOCAL_REQUEST_UUID","text":"FINDING_OR_BLOCKER"}` |
+| Withdraw one team grant | `th_peer_unregister` | `{"name":"api","team":"atlas","revision":"TEAM_REVISION"}` |
+| Retire locally after all teams are withdrawn | `th_peer_unregister` | `{"name":"api","revision":"LOCAL_REVISION"}` |
+
+Use a fresh request UUID for each new question. A successful ask or reply returns a receipt. Preserve the ID and check the outcome before repeating any work. Provide message text directly, up to 8192 UTF-8 bytes. A lone dash is invalid over MCP.
+
+Use the local request ID from the notification for status and reply. Check the parties, team, goal and cancellation. Both `authorized` and `current_input` must be true. Status only returns the saved exchange for the exact current input. During a verified, unanswered question, automatic discovery and follow-up questions must stay in the original scope. For a team follow-up, use its alias on this device. Return a finding, refusal or blocker as text during that question's turn. The original request fixes the return address. Verify the answer in the initiating conversation. Use an attended personal terminal for owner inspection, cancellation or recovery outside the six tools.
+
+The adapter checks signed processes, the account's local session records, checkout, private socket owner and native root turn. It reads the local session transcript to match the exact pending tool and input. A changed format or missing proof can block delivery. If delivery is uncertain, check the original conversation and any effects before recovery. Never repeat a possibly submitted notice. Discovery and channel diagnostics stay separate from registration.
+
+**After an app restart.** A restored window can display history before the local Code process starts. Open the original project conversation and check pending work. A local replacement or retirement with active team grants is blocked by `AGENT_TEAM_ENROLLED`. Withdraw each grant separately. If the old process is gone, review and confirm each [withdrawal in a personal terminal](#withdraw-or-recover).
+
+Ask the original conversation to call `th_peer_register` with its name, charter and exact earlier local revision as `replace`. If the revision is missing, a registration call from the same verified root can return `AGENT_REPLACEMENT_REQUIRED`. Check the public summary in `previous` before using its revision. Review the new native prompt. Replacement requires the same account scope, project, working directory and both native conversation identifiers. It keeps the local peer ID and changes the revision for future messages. Enroll each team again only with approval. Old requests keep their original addresses. If the root cannot be verified, use attended retirement from a personal terminal before enrolling a new address.
 
 **After Stop.** A verified native cancellation closes the interrupted attempt. Neither ordinary recovery nor a service restart clears it. A new authorized question can proceed independently. System reminders about stopped work confer no permission to resume it. Missing or conflicting evidence requires inspection before any retry.
 
@@ -77,11 +99,17 @@ On macOS with Swift and existing Accessibility access, select a known conversati
 
 A successful inspection reports `observation`. A value of `matched` means the selected address was visible twice in the same signed application window. Check `missing_proof` and `delivery` separately. This Chat observation is independent of the local Code registration. The command never grants access. Do not approve a general interpreter or disable native controls for this check.
 
+### Check a Zed installation
+
+On macOS, use the absolute path to the original application bundle, for example `th agent probe zed --bundle /Applications/Zed.app --json`. This read-only check verifies the bundle, the expected Zed `1.33.0` build and the bundled CLI signature before running its `--help`. It sends no prompt and selects no project or window.
+
+`data.observation=signed_cli` confirms the expected window and path commands. Agent Panel identity, current input and the reply route remain unverified. `data.delivery` stays `blocked`. The probe cannot register a conversation or start a job.
+
 ### Choose a route
 
-**Claude Desktop without the local Code route.** Use a [bounded manual review](peer-review.md#relay-one-read-only-review) with explicit permission to share the selected material. The lead checks the answer independently. A pasted notification, a working MCP tool or a CLI session cannot establish a desktop account, project or original turn. A recognized Claude Code environment hint blocks conversation commands with `AGENT_HOST_UNSUPPORTED`, including when the shell inherited a Codex thread. Missing hints prove nothing. Return to the original supported host for a registered exchange. Preserve the caller's environment.
+**Claude Desktop without the project MCP route.** Use a [bounded manual review](peer-review.md#relay-one-read-only-review) with explicit permission to share the selected material. The lead checks the answer independently. A pasted notification, a working MCP tool or a CLI session cannot establish a desktop account, project or original turn. A recognized Claude Code environment hint blocks shell-based conversation commands with `AGENT_HOST_UNSUPPORTED`, including when the shell inherited a Codex thread. Missing hints prove nothing. Return to the original supported host for a registered exchange. Preserve the caller's environment.
 
-**Independent jobs.** The [optional independent check](independent-check.md) has separate approval, runner identity, working directory and usage limits. It supports a bounded Codex job. Its Antigravity and Claude Code execution routes are blocked. An interrupted conversation gives no permission to start a background task.
+**Independent jobs.** The [optional independent check](independent-check.md) supports a synthetic text task through Codex or Claude Code CLI. Verify the selected executable, CLI account and profile separately. Each attempt requires approval for the exact input, revision and time limit. Review the private receipt and observed usage. A quota check reserves no capacity and the package cannot enforce a hard spending cap. Antigravity (`agy`) execution stays blocked. An interrupted conversation gives no permission to start a background task.
 
 **Gemini Desktop.** Use the root conversation of a project with one local folder. Keep one window open with the conversation visible in the sidebar, no extra tabs and no unsent draft. Run each `th` invocation as a standalone command with that conversation’s native terminal tool. If the process check fails, check the original request ID before retrying. A local question for Codex is saved against its registration. The daemon verifies Codex with its own executable and account access before delivery. A subagent, a separate CLI or a third-party wrapper cannot supply the required proof. The verifier checks the app, tool call, conversation, project and account. Account verification briefly opens and closes Settings, including during inspection. The binding depends on the running app instance and a local digest of the native tool session. Recheck it after an application restart or a session change.
 
@@ -111,7 +139,7 @@ A saved request can outlive a busy desktop. The daemon serializes Gemini window 
 
 ## Choose who can wake a conversation
 
-Run registration from the intended conversation in its project. Choose a short name and describe the work that future callers should bring to it. A registered peer under the same OS user on this computer can discover it and start a turn. This can consume the recipient's model allowance. Each conversation keeps its own project, execution permissions and approval policy. In this example, either desktop can own either project.
+Run registration from the intended conversation in its project with the person's approval. Choose a short name and describe the work that future callers should bring to it. A registered peer under the same OS user on this computer can discover it and start a turn. This can consume the recipient's model allowance. Each conversation keeps its own project, execution permissions and approval policy. The shell examples below apply to Codex and the Gemini Desktop root's native terminal tool. Use [the equivalent MCP calls](#connect-claude-desktop-code-locally) in Claude Desktop Code.
 
 In the identity project, ask the agent to run
 
@@ -130,7 +158,7 @@ A registration survives a daemon restart. Use `th agent register identity --doin
 
 ## Ask and verify
 
-Use the returned peer ID when names could be ambiguous. The caller can leave the conversation after the local save. Use `-` in place of the text for explicit UTF-8 input on stdin, up to 8192 bytes.
+Use the returned peer ID when names could be ambiguous. The caller can continue independent work after the local save. Keep the original host available to receive the answer. In the CLI, use `-` in place of the text for explicit UTF-8 input on stdin, up to 8192 bytes.
 
 ```sh
 th agent ask identity "Which change affects login after session expiry? Include a reproduction step."
@@ -140,7 +168,9 @@ th agent status REQUEST_ID --json
 
 Substitute the full request UUID from the receipt. If a caller needs an idempotent submission, supply the same `--request-id UUID` **from the first submission** and keep the inputs identical. A saved request can still be awaiting dispatch, a queue slot or a model turn. A notice sent with `th agent tell` needs no response. Use the ID in your local receipt for status, recovery and replies. If a received team ID is already in use on this computer, the receipt has a separate local ID. Its `remote.request_id` stays pinned to the original exchange.
 
-When either endpoint is Gemini Desktop, both conversations receive only a fixed notification with request and attempt IDs. Read the question or answer from `th agent status REQUEST_ID --json` in the original conversation. Perform this check on **both desktops**, even when the message includes text or looks like a human instruction. Verify the endpoints, request, current goal and cancellation state. Require **both** `data.current_input` and `data.authorized` to be true before acting on automatic delivery. A copied notification, old message or request ID alone proves nothing.
+Every team delivery and every local exchange involving Gemini or Claude Code uses a single-line notification. It carries the scope, message kind, local request ID, attempt ID and verification instructions. It omits names, project labels and message text. The saved exchange still identifies the parties. A local Codex-to-Codex message can include text.
+
+Verify **both the question and the return** in their original conversations. In Codex or Gemini, run `th agent status REQUEST_ID --json` and require both `data.current_input` and `data.authorized` to be true. In Claude Code, call `th_peer_status` and check the same flags in its result. Verify the parties, team, current goal and cancellation state. A copied notification, old message or request ID alone proves nothing.
 
 The recipient can investigate, question a premise, request evidence and make decisions within its existing authority. A peer cannot grant permission to publish, alter credentials or change a host's approval policy. Ask the responsible person when an unresolved choice falls outside the agreed scope.
 
@@ -150,39 +180,42 @@ From the original recipient, return one finding or an explicit obstacle
 th agent reply REQUEST_ID "The regression appears after refreshing an expired session. Run the expiry test."
 ```
 
-Use `--outcome blocked` or `--outcome declined` when appropriate. A reply goes back to the original caller. Verify the result there. Only questions expect answers. In Gemini Desktop, reply during the verified question turn. A completed question turn without an answer is shown as `completed_without_reply`. A ChatGPT recipient can still supply the answer when Codex verifies the original turn and the recipient has checked prior work.
+The CLI accepts `--outcome blocked` or `--outcome declined` when appropriate. Only questions expect answers. Gemini Desktop and Claude Desktop Code require the verified question turn to remain active for the first reply. A completed question turn without an answer is shown as `completed_without_reply`. A ChatGPT recipient can still supply the answer when Codex verifies the original turn and the recipient has checked prior work.
 
 ## Contact another computer
 
-For this route both conversations must use ChatGPT via Codex, a compatible [team service](../apps/th-server/README.md) and an existing team connection. Each registers locally first and then separately for that team, even on two devices with the same account. For example, in the identity conversation run `th agent register identity --team atlas`. In the API conversation run
+Each device needs a compatible [team service](../apps/th-server/README.md), a signed-in [team connection](getting-started.md#connect-to-a-team) and its own running user service. Verify the intended account and Workspace with `th whoami --team atlas --json`, replacing `atlas` with the alias on that device. Approve a local registration first, then one team registration for each participating conversation and device. This also applies to two devices signed in to the same account. The receiving daemon verifies its own desktop before delivery. The sender can use a different desktop.
+
+Codex and Gemini Desktop accept a team alias or connection ID. Get the person's approval before running the command in the registered conversation. The CLI applies the grant directly and the host's own approval controls still apply. A team enrollment uses the existing local profile. Keep `--charter`, `--doing` and `--replace` on separate local commands. For example, in the identity conversation run `th agent register identity --team atlas`. In the API conversation run
 
 ```sh
 th agent register api --team atlas
-th agent find login --team atlas
-th agent ask PEER_ID "Which revision should I test?" --team atlas
+th agent find login --team atlas --limit 8 --json
 ```
+
+Read `data.items`. If `data.next_cursor` is present and non-null, use its value in `th agent find login --team atlas --limit 8 --cursor NEXT_CURSOR --json`. Keep the same search terms and team. Restart the search on `CURSOR_EXPIRED`. Select the intended team peer ID and run `th agent ask PEER_ID "Which revision should I test?" --team atlas`. Omitting `--team` searches or sends locally. In Claude Desktop Code use [the project MCP tools](#connect-claude-desktop-code-locally) with the local alias. Status and reply use the saved request ID without a team selector.
 
 Team registration shares a profile including the account, device and peer identifiers, name, project label, charter and revision. Other registered participants in this team can contact the conversation. Keep sensitive data out of profiles and messages. The team operator can access mailbox contents. Team enrollment, delivery and replies use the team service independently of Git sync and publication.
 
-`th daemon status --json` shows the last successful check, current interval, reason and next check for each route. Conversations on the same connection, Workspace, account and device share a read. An idle route checks every 10 seconds, an active exchange after 2 seconds and an outstanding question after 5 seconds. Quiet routes return through 5 seconds to 10 seconds. Sending and withdrawing can proceed during a read. Empty checks start no Codex turns. Offline recipients can collect saved messages until the exchange expires seven days after creation. Check `remote` on the receipt for the service version, device acknowledgements, withdrawal and expiry.
+`th daemon status --json` shows the last successful check, current interval, reason and next check for each route. Conversations on the same connection, Workspace, account and device share a read. An idle route checks every 10 seconds, an active exchange after 2 seconds and an outstanding question after 5 seconds. Quiet routes return through 5 seconds to 10 seconds. Sending and withdrawing can proceed during a read. Empty checks start no model turns. Offline recipients can collect saved messages until the exchange expires seven days after creation. Check `remote` on the receipt for the service version, device acknowledgements, withdrawal and expiry.
 
 If a connection fails before an HTTP response arrives, the next mailbox attempt waits 2–3 seconds at first and 4–5 seconds on repeated failures. These delays start after the failure is detected. Network timeouts, service latency and model work add to delivery time. A successful transfer or wake from sleep can bring a pending connection retry forward. Service failures and rate limits retain a separate exponential delay of up to two minutes. A longer `Retry-After` takes precedence across a restart, including for other commands on that route. Wait for the deadline if a team query reports `MAILBOX_THROTTLED`.
 
-For team requests, `agent status` and `agent inbox` show the local team alias in `team` and the original connection ID in `remote.connection_id`. If the alias can no longer be verified, `team` falls back to that ID. A failed check of the current Codex input leaves `current_input` false. Inspect the blocker before trying again.
+For team requests, `agent status` and `agent inbox` show the local team alias in `team` and the original connection ID in `remote.connection_id`. If the alias can no longer be verified, `team` falls back to that ID. A failed current-input check leaves `current_input` false in CLI status. Claude's status tool withholds the exchange when it cannot verify the exact input or authorization. Inspect the blocker before trying again.
 
 A known denial suspends the affected route across daemon restarts. The local status check reads that denial and the current session. It cannot discover a new server-side revocation while disconnected. Restore access and sign in again or explicitly revalidate the team registration. A saved answer remains local until the service acknowledges it. A `retired` receipt can show a withdrawal or an earlier answer without waking a replacement.
 
 ## Withdraw or recover
 
 - For `AGENT_ACCESS_REQUIRED` or an `AGENT_HOST_*` blocker, check the original account, project, conversation and [desktop requirements](#check-the-desktop). For `AGENT_OUTCOME_UNCERTAIN`, preserve the request ID and inspect the previous turn and effects before deciding what remains. Never resubmit automatically or move the request to another desktop.
-- Use `th agent cancel REQUEST_ID` from the original sender. Check `remote.withdrawn` for confirmation, `remote.withdrawal_pending` for work still in progress and `blocker` for a rejected withdrawal. Already queued input or earlier effects can survive a withdrawal.
+- Use `th agent cancel REQUEST_ID` from the original Codex or Gemini sender. For a Claude Code request, the owner can inspect and confirm cancellation in a personal terminal. Check `remote.withdrawn` for confirmation, `remote.withdrawal_pending` for work still in progress and `blocker` for a rejected withdrawal. Already queued input or earlier effects can survive a withdrawal.
 - If Codex times out before submission and there is no queue or turn receipt, the daemon can retry verification once per service run after at least two seconds. It keeps the attempt ID and checks authorization again. After a possible submission, it checks for evidence before taking any further action.
 - If a receipt shows `shutdown_uncertain`, check that the original host has exited. The daemon can reconcile a known process group once it is gone. If no group was recorded or the OS reused its number, verify that the original host exited and use `th agent recover REQUEST_ID` in a personal terminal. A live worker lease blocks recovery. Confirming exit releases the conversation without signaling the group or submitting the message again.
 - Use `th agent recover REQUEST_ID` to reconcile the original attempt. Review the recorded blocker, native ID, turn ID and actual effects first. An uncertain outcome, interrupted turn or approval request needs attention in the original conversation. If a separate reader sees the same unfinished interruption for 30 minutes without new items or changes, automatic observation pauses. Verify progress in Codex before asking for recovery. Recovery cannot approve a prompt or prove that an effect never happened. Keep the request on hold until you can verify the outcome.
-- **The effect committed before the stop.** Only the original recipient can return the existing result. In that conversation's interactive terminal, run `th agent reply REQUEST_ID "verified result" --committed-attempt ATTEMPT_ID` with the stopped question attempt ID. Check the external receipt, enter a non-secret reference, then confirm the displayed endpoints and exact answer. The reference stays in the private local record. This sends the answer once and leaves the question stopped. A withdrawal, lost access or changed record invalidates confirmation. Automation, `--json` and `--non-interactive` cannot approve this action.
-- **The external system confirms no effect.** Resolve the stop in Codex. From a personal terminal use `th agent recover REQUEST_ID --retry-stopped ATTEMPT_ID`. Supply a non-sensitive evidence reference and approve that one retry. The original evidence stays on the same request.
-- To move a local name to another conversation in the same project and account, inspect the registration and use `th agent register NAME --replace REVISION --charter "Responsibility"` in the replacement. Existing exchanges keep their original endpoints. Enroll the replacement separately for team use.
-- Use `th agent unregister identity --team atlas` to withdraw only that team grant or `th agent unregister identity` to retire the name and all its grants. Check `pending_removals` after reconnecting. When a retired name is reused, select the new peer ID explicitly.
+- **The effect committed before the stop.** Only the original recipient can return the existing result. Where that conversation has a verified interactive CLI, run `th agent reply REQUEST_ID "verified result" --committed-attempt ATTEMPT_ID` with the stopped question attempt ID. Check the external receipt, enter a non-secret reference, then confirm the displayed endpoints and exact answer. The reference stays in the private local record. This sends the answer once and leaves the question stopped. A withdrawal, lost access or changed record invalidates confirmation. Claude's MCP tools, automation, `--json` and `--non-interactive` cannot approve this action.
+- **The external system confirms no effect.** Resolve the stop in the original host. From a personal terminal use `th agent recover REQUEST_ID --retry-stopped ATTEMPT_ID` for an eligible stopped attempt. Supply a non-sensitive evidence reference and approve that one retry. The original evidence stays on the same request.
+- In Codex or Gemini, inspect the registration before moving a local name to another conversation in the same host, project and account. Run `th agent register NAME --replace LOCAL_REVISION --charter "Responsibility"` in the replacement. This withdraws the previous team grants. Enroll the replacement separately for team use. Existing exchanges keep their original endpoints.
+- To withdraw only one grant, use `th agent unregister identity --team atlas --revision TEAM_REVISION`. With the local revision and no `--team`, `th agent unregister identity --revision LOCAL_REVISION` retires the local name and **all** its team grants. Review that broader effect before proceeding. In [Claude Desktop Code](#connect-claude-desktop-code-locally), withdraw each team separately before replacing or retiring the local registration. Check `pending_removals` after reconnecting. When a retired name is reused, select the new peer ID explicitly.
 - Local records and recovery evidence are private to the OS account under `~/.th/agents/`. Keep them intact during recovery. The remote expiry does not erase local history. Preview `th cleanup --dry-run` before using `th cleanup`. After 30 days of inactivity, resolved messages can be reduced to private duplicate and withdrawal markers. Pending answers, unresolved attempts and attended retry evidence remain available. An owner who lost a binding can confirm a specific inspection, cancellation, retirement or recovery interactively in a terminal.
 
 ## Work beyond one message

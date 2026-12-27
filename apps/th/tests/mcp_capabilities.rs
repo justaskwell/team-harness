@@ -1,4 +1,4 @@
-//! The first-party host may inspect build support. It acquires no th identity.
+//! Diagnostic endpoints and a standalone MCP process acquire no peer identity.
 use serde_json::{Value, json};
 use std::{
     io::Write,
@@ -263,6 +263,12 @@ fn peer_transport_requires_a_native_root_even_with_session_hints() {
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"th_peer_register","arguments":{"name":"private-marker","charter":"private-text"}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"th_peer_register","arguments":{"name":"private-marker","team":"private-team"}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"th_peer_find","arguments":{"team":"private-team"}}}),
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"th_peer_ask","arguments":{"target":"private-marker","text":"private-text","team":"private-team","request_id":"34ba7254-efe5-41b7-8aa9-d5ce286a27a9"}}}),
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"th_peer_unregister","arguments":{"name":"private-marker","revision":"34ba7254-efe5-41b7-8aa9-d5ce286a27a9","team":"private-team"}}}),
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"th_peer_register","arguments":{"name":"private-marker","team":"private-team","approved":true,"account":"private-user"}}}),
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"th_peer_find","arguments":{"team":["private-team","other"]}}}),
     ] {
         writeln!(input, "{frame}").unwrap();
     }
@@ -270,12 +276,28 @@ fn peer_transport_requires_a_native_root_even_with_session_hints() {
     assert_eq!(read()["result"]["capabilities"], json!({"tools":{}}));
     let tools = read();
     let list = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(list.len(), 5);
-    assert!(list.iter().any(|v| v["name"] == "th_peer_register"
-        && v["_meta"]["anthropic/requiresUserInteraction"] == true));
-    let denied = read();
-    assert_eq!(denied["result"]["isError"], true);
-    assert!(denied.to_string().contains("AGENT_ACCESS_REQUIRED"));
+    assert_eq!(list.len(), 6);
+    for tool in ["th_peer_register", "th_peer_unregister"] {
+        assert!(
+            list.iter()
+                .any(|v| v["name"] == tool
+                    && v["_meta"]["anthropic/requiresUserInteraction"] == true)
+        );
+    }
+    for id in 3..=7 {
+        let denied = read();
+        assert_eq!(denied["id"], id);
+        assert_eq!(denied["result"]["isError"], true);
+        assert_eq!(
+            denied["result"]["content"][0]["text"],
+            r#"{"code":"AGENT_ACCESS_REQUIRED"}"#
+        );
+    }
+    for id in 8..=9 {
+        let invalid = read();
+        assert_eq!(invalid["id"], id);
+        assert_eq!(invalid["error"]["code"], -32602);
+    }
     assert!(child.wait_timeout(timeout).unwrap().unwrap().success());
     for flags in [&["--json"][..], &["--workspace", "."], &["--team", "x"]] {
         let output = client().args(flags).stdin(Stdio::null()).output().unwrap();
