@@ -14,11 +14,13 @@ import time
 import uuid
 
 sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 import runners
 
-HERE = Path(__file__).resolve().parent
 ID = re.compile("[a-f0-9]{64}")
 LIMIT = 16384
+DESKTOPS = ("chatgpt", "gemini", "claude", "operator")
 
 
 def require(ok, code="INVALID"):
@@ -72,44 +74,87 @@ def artifacts(root, binary, prompt):
                         for name in ("job.py", "runners.py")}}
 
 
-def identity(provider, binary, profile):
-    evidence = runners.probe(provider, binary, profile)
+def verified(provider, evidence, quota):
     require(evidence["authenticated"], "LOGIN_REQUIRED")
+    blocker = runners.adapter(provider).blocker
+    require(not blocker, blocker)
     require(ID.fullmatch(evidence["principal"] or "") and evidence["version"] != "unknown",
             "IDENTITY_UNAVAILABLE")
-    return {"principal": evidence["principal"], "version": evidence["version"]}
+    require(not quota or evidence.get("quota"), "QUOTA_UNAVAILABLE")
+    return {"principal": evidence["principal"], "version": evidence["version"],
+            "quota": evidence.get("quota")}
 
 
-def prepare(root, args):
-    require(args.binary.is_absolute() and args.profile.is_absolute() and 1 <= args.timeout <= 180)
+def identity(provider, binary, profile, quota=False, cancelled=None):
+    evidence = runners.probe(provider, binary, profile, quota=quota, cancelled=cancelled)
+    return verified(provider, evidence, quota)
+
+
+def locations(args):
+    require(args.max_usd is None, "HARD_SPEND_CAP_UNAVAILABLE")
+    require(args.binary.is_absolute() and args.profile.is_absolute())
     binary = args.binary.resolve(strict=True)
     profile = args.profile.resolve(strict=True)
     require(binary.is_file() and os.access(binary, os.X_OK) and profile.is_dir())
+    require(profile.stat().st_uid == os.getuid() and not profile.stat().st_mode & 0o077,
+            "PRIVATE_PROFILE_REQUIRED")
+    return binary, profile
+
+
+def probe(args):
+    binary, profile = locations(args)
+    evidence = runners.probe(args.provider, binary, profile, quota=args.require_quota)
+    report = {"authorized": False, "capabilities": runners.capabilities(args.provider),
+              "authenticated": evidence["authenticated"], "version": evidence["version"],
+              "quota_response": evidence.get("quota_response")}
+    try:
+        info = verified(args.provider, evidence, args.require_quota)
+    except runners.RunnerError as exc:
+        return dict(report, status="blocked", error=exc.code)
+    return dict(report, status="identified", **info)
+
+
+def prepare(root, args):
+    require(1 <= args.timeout <= 180)
+    binary, profile = locations(args)
+    require(profile != root and profile not in root.parents and root not in profile.parents,
+            "SEPARATE_PROFILE_REQUIRED")
     prompt = selected(root, args.input)
     plan = dict(provider=args.provider, binary=str(binary), profile=str(profile),
                 input=args.input, timeout=args.timeout, nonce=uuid.uuid4().hex,
-                **artifacts(root, binary, prompt), **identity(args.provider, binary, profile))
+                requester=args.requester, require_quota=args.require_quota,
+                capabilities=runners.capabilities(args.provider),
+                **artifacts(root, binary, prompt),
+                **identity(args.provider, binary, profile, args.require_quota))
     plan["created"] = int(time.time())
     return {"id": fingerprint(plan), "plan": plan, "status": "pending"}
 
 
-def validate(root, plan, completed=False):
-    if not completed:
+def validate(root, plan, completed=False, offline=False, cancelled=None):
+    if not completed and not offline:
         require(0 <= time.time() - plan["created"] < 3600, "EXPIRED")
+    if offline:
+        require(str(root) == plan["root"] and git(root, "rev-parse", "--verify", "HEAD") == plan["revision"]
+                and digest(selected(root, plan["input"]).encode()) == plan["input_sha256"], "DRIFT")
+        return
     binary, profile = Path(plan["binary"]), Path(plan["profile"])
-    require(binary.resolve() == binary and binary.is_file() and profile.resolve() == profile, "DRIFT")
+    require(binary.resolve() == binary and binary.is_file() and profile.resolve() == profile
+            and profile.is_dir() and profile.stat().st_uid == os.getuid()
+            and not profile.stat().st_mode & 0o077, "DRIFT")
     prompt = selected(root, plan["input"])
     # Check the executable before even running the account probe.
     values = artifacts(root, binary, prompt)
     require(all(plan[k] == v for k, v in values.items()), "DRIFT")
-    account = identity(plan["provider"], binary, profile)
-    require(all(plan[k] == v for k, v in account.items()), "DRIFT")
+    account = identity(plan["provider"], binary, profile, plan["require_quota"] and not completed,
+                       cancelled)
+    require(all(plan[k] == account[k] for k in ("principal", "version"))
+            and plan["capabilities"] == runners.capabilities(plan["provider"]), "DRIFT")
     # Login discovery can race a checkout, an edit or a CLI update.
     require(selected(root, plan["input"]) == prompt and binary.resolve() == binary
             and profile.resolve() == profile and artifacts(root, binary, prompt) == values, "DRIFT")
     if not completed:
         require(0 <= time.time() - plan["created"] < 3600, "EXPIRED")
-    return prompt
+    return prompt, account["quota"]
 
 
 def save(folder, record):
@@ -147,6 +192,30 @@ def approved(folder):
     return jobs[0] if jobs else None
 
 
+def cancel_path(folder, obj):
+    return folder / (obj["id"] + ".cancel")
+
+
+def cancel(folder, args):
+    # Do not wait for the execution lock and never send a signal to a saved PID.
+    obj = load(folder, args.id)
+    require(obj["status"] == "uncertain" and obj["phase"] in ("preflight", "execution")
+            and obj["run_id"] == args.run_id, "NOT_RUNNING")
+    try:
+        fd = os.open(cancel_path(folder, obj), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        os.close(fd)
+    return {"status": "cancel_requested", "id": args.id, "run_id": args.run_id}
+
+
+def accounting(usage):
+    if not usage:
+        return "unmeasured"
+    return "measured" if {"input_tokens", "output_tokens"} <= usage.keys() else "partial"
+
+
 def execute(root, folder):
     run_id = os.getenv("TH_RUN_ID", "")
     require(str(Path(os.getenv("TH_WORKSPACE_ROOT", "/")).resolve()) == str(root)
@@ -156,14 +225,25 @@ def execute(root, folder):
     if not obj:
         return {"status": "idle", "findings": 0, "coverage": "complete"}
     plan = obj["plan"]
+    # Claim before external checks. An interrupted preflight must not leave
+    # an approved job for a second tick. Cancellation uses this exact run ID.
+    obj.update(status="uncertain", phase="preflight", run_id=run_id, claimed=int(time.time()))
+    save(folder, obj)
+
+    def cancelled():
+        return os.path.lexists(cancel_path(folder, obj))
+
     try:
-        prompt = validate(root, plan)
+        require(not cancelled(), "RUNNER_CANCELLED")
+        prompt, quota = validate(root, plan, cancelled=cancelled)
+        require(not cancelled(), "RUNNER_CANCELLED")
     except Exception as exc:
-        obj.update(status="blocked", phase="preflight", run_id=run_id,
+        obj.update(status="blocked", ended=int(time.time()), cancellation_requested=cancelled(),
                    code=exc.code if isinstance(exc, runners.RunnerError) else "CHECK_FAILED")
         save(folder, obj)
         raise
-    obj.update(status="uncertain", phase="execution", run_id=run_id)
+    obj.update(phase="execution", started=int(time.time()),
+               quota_at_start=quota, usage={}, accounting="unmeasured", exit_code=None)
     save(folder, obj)
     try:
         # A separate, empty repository keeps discovery away from the caller's
@@ -173,20 +253,51 @@ def execute(root, folder):
             require(root not in cwd.parents and Path(plan["profile"]) not in cwd.parents,
                     "UNSAFE_SCRATCH")
             git(cwd, "init", "--quiet", "--template=")
+            require(not cancelled(), "RUNNER_CANCELLED")
             result = runners.run(plan["provider"], Path(plan["binary"]), Path(plan["profile"]),
-                                 cwd, prompt, plan["timeout"])
-        obj.update(phase="verification", usage=result["usage"])
+                                 cwd, prompt, plan["timeout"], cancelled=cancelled)
+        obj.update(phase="verification", usage=result["usage"], exit_code=0,
+                   accounting=accounting(result["usage"]))
         save(folder, obj)
+        require(not cancelled(), "RUNNER_CANCELLED")
         validate(root, plan, completed=True)
         require(len(json.dumps(result)) <= 1024 * 1024, "RUNNER_OUTPUT_LIMIT")
     except Exception as exc:
         obj["code"] = exc.code if isinstance(exc, runners.RunnerError) else "CHECK_FAILED"
+        if isinstance(exc, runners.RunnerError) and obj["phase"] == "execution":
+            obj.update(exit_code=exc.exit_code, usage=exc.usage, accounting=accounting(exc.usage))
+        obj.update(phase="terminated" if obj["phase"] == "execution" else "verification",
+                   ended=int(time.time()), cancellation_requested=cancelled())
         save(folder, obj)
         raise
-    obj.update(status="completed", phase="verified", result=result)
+    obj.update(status="completed", phase="verified", result=result,
+               result_sha256=fingerprint(result), ended=int(time.time()))
     save(folder, obj)
     return {"id": obj["id"], "status": "completed", "run_id": run_id,
             "findings": 1, "coverage": "complete", "verification_required": True}
+
+
+def review(root, folder, args):
+    obj = load(folder, args.id)
+    require(obj["plan"]["root"] == str(root), "DRIFT")
+    if obj["status"] == "completed":
+        validate(root, obj["plan"], offline=True)
+        require(obj["result_sha256"] == fingerprint(obj["result"]) and obj["exit_code"] == 0,
+                "DRIFT")
+    if args.action == "inspect":
+        return obj
+    require(obj["status"] == "completed" and obj["run_id"] == args.run_id, "UNVERIFIED_RUN")
+    plan = obj["plan"]
+    result = {"id": args.id, "run_id": obj["run_id"], "revision": plan["revision"],
+              "requester": plan["requester"], "provider": plan["provider"],
+              "input_sha256": plan["input_sha256"], "result_sha256": obj["result_sha256"],
+              "accounting": obj["accounting"], "usage": obj["usage"],
+              "authorized": False, "verification_required": True}
+    if args.action == "verify":
+        require(args.revision == plan["revision"] and args.result_sha256 == obj["result_sha256"],
+                "DRIFT")
+        result.update(reviewer=args.reviewer, result=obj["result"], receipt_verified=True)
+    return result
 
 
 def dispatch(root, folder, args):
@@ -208,12 +319,12 @@ def dispatch(root, folder, args):
             require(obj["status"] in ("pending", "approved"), "CLOSED")
             obj["status"] = "declined"
             save(folder, obj)
-        elif obj["status"] == "completed":
-            validate(root, obj["plan"], completed=True)
     return {k: v for k, v in obj.items() if k != "checksum"}
 
 
 def process(args):
+    if args.action == "probe":
+        return probe(args)
     require(args.root, "WORKSPACE_REQUIRED")
     root = Path(args.root).resolve(strict=True)
     require(Path(git(root, "rev-parse", "--show-toplevel")) == root)
@@ -222,9 +333,16 @@ def process(args):
             and not git(root, "ls-files", "--", private), "PRIVATE_STATE_REQUIRED")
     folder = root / ".local" / "independent-check"
     for path in (folder.parent, folder):
-        path.mkdir(mode=0o700, exist_ok=True)
+        if args.action in ("prepare", "run"):
+            path.mkdir(mode=0o700, exist_ok=True)
+        else:
+            require(path.exists(), "NOT_FOUND")
         require(path.is_dir() and not path.is_symlink() and path.stat().st_uid == os.getuid())
     require(not folder.stat().st_mode & 0o077)
+    if args.action in ("inspect", "handoff", "verify"):
+        return review(root, folder, args)
+    if args.action == "cancel":
+        return cancel(folder, args)
     with os.fdopen(os.open(folder / ".lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), "r+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -233,22 +351,41 @@ def process(args):
         return dispatch(root, folder, args)
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Invalid arguments. See --help.\n")
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser()
+    parser = Parser(allow_abbrev=False)
     parser.add_argument("--root", default=os.getenv("TH_WORKSPACE_ROOT"))
     actions = parser.add_subparsers(dest="action", required=True)
-    create = actions.add_parser("prepare")
-    create.add_argument("--binary", required=True, type=Path)
-    create.add_argument("--profile", required=True, type=Path)
-    create.add_argument("--provider", choices=("codex", "agy"), required=True)
+    options = argparse.ArgumentParser(add_help=False)
+    options.add_argument("--binary", required=True, type=Path)
+    options.add_argument("--profile", required=True, type=Path)
+    options.add_argument("--provider", choices=tuple(runners.ADAPTERS), required=True)
+    options.add_argument("--require-quota", action="store_true",
+                         help="Require verified available quota before execution")
+    options.add_argument("--max-usd", help="Hard spend caps are unsupported and block the job")
+    actions.add_parser("probe", parents=[options])
+    create = actions.add_parser("prepare", parents=[options])
+    create.add_argument("--requester", choices=DESKTOPS, default="operator")
     create.add_argument("--input", required=True)
     create.add_argument("--timeout", type=int, default=120)
-    for name in ("approve", "decline", "inspect"):
-        actions.add_parser(name).add_argument("--id", required=True)
+    for name in ("approve", "decline", "inspect", "cancel", "handoff", "verify"):
+        action = actions.add_parser(name)
+        action.add_argument("--id", required=True)
+        if name in ("cancel", "handoff", "verify"):
+            action.add_argument("--run-id", required=True)
+        if name == "verify":
+            action.add_argument("--revision", required=True)
+            action.add_argument("--result-sha256", required=True)
+            action.add_argument("--reviewer", choices=DESKTOPS, required=True)
     actions.add_parser("run")
     try:
-        print(json.dumps(process(parser.parse_args(argv))))
-        return 0
+        report = process(parser.parse_args(argv))
+        print(json.dumps(report))
+        return int("error" in report)
     except runners.RunnerError as exc:
         print(json.dumps({"error": exc.code}))
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):

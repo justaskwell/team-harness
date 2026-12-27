@@ -6,11 +6,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-import runners
 
 
 class ClaudeDiagnostic(unittest.TestCase):
@@ -81,17 +79,18 @@ class ClaudeDiagnostic(unittest.TestCase):
         self.claude.symlink_to(self.claude)
         self.diagnose("INSPECTION_UNAVAILABLE")
 
-    def test_claude_cannot_be_prepared_or_dispatched(self):
+    def test_all_providers_have_an_offline_metadata_only_check(self):
+        for name in ("codex", "agy", "claude"):
+            self.trap(self.tools / name)
+            result = self.invoke("diagnose.py", "--provider", name)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(json.loads(result.stdout)["reason"], "IDENTITY_UNAVAILABLE")
+
+    def test_unregistered_workspace_cannot_launch_a_claude_probe(self):
         self.trap(self.claude)
         result = self.invoke("job.py", "prepare", "--provider", "claude",
                              "--binary", self.claude, "--profile", self.root, "--input", "case.txt")
-        self.assertEqual(result.returncode, 2)
-        with patch.object(runners, "_call") as call:
-            with self.assertRaisesRegex(runners.RunnerError, "RUNNER_INPUT"):
-                runners.probe("claude", self.claude, self.root)
-            with self.assertRaisesRegex(runners.RunnerError, "RUNNER_INPUT"):
-                runners.run("claude", self.claude, self.root, self.root, "case", 5)
-            call.assert_not_called()
+        self.assertEqual(result.returncode, 1)
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ class Parser(argparse.ArgumentParser):
 
 def main():
     parser = Parser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--provider", choices=("claude",), required=True)
+    parser.add_argument("--provider", choices=("codex", "claude", "agy"), required=True)
     parser.add_argument("--binary", type=Path, help="Inspect only this absolute path")
     args = parser.parse_args()
     if args.binary is not None:
@@ -40,7 +40,7 @@ def main():
         candidates = [args.binary]
     else:
         # A relative or empty PATH entry depends on the caller's checkout.
-        candidates = (Path(folder) / "claude" for folder in os.get_exec_path()
+        candidates = (Path(folder) / args.provider for folder in os.get_exec_path()
                       if os.path.isabs(folder))
 
     signal.signal(signal.SIGALRM, timed_out)
