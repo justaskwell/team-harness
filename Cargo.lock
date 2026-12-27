@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "th"
-version = "0.6.11"
+version = "0.6.12"
 dependencies = [
  "base64 0.22.1",
  "chrono",

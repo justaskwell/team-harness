@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.12
+
+- Teams can [map shared files and directories](docs/getting-started.md#map-shared-files-and-directories-to-local-paths) to local relative links in `path-mappings.yaml`. The client detects the source type. Team initialization and sync create missing links without running team scripts.
+- Review pending links with `th sync --fetch-only` followed by `th sync --dry-run --json`. Existing files and conflicting links stay in place. Removing a mapping preserves local links.
+- Run `th update`, check `th --version` and `th daemon status`, then run `th sync` in the team workspace. Older clients receive the declaration but do not create links. No server upgrade is required.
+
 ## 0.6.11
 
 - Gemini Desktop can now ask a local ChatGPT conversation when the native terminal omits the user bin directory from PATH. For Codex App Server, th checks executable launchers in absolute PATH directories in order, then `$HOME/.local/bin/codex`. The terminal environment stays unchanged.
