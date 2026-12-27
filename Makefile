@@ -23,6 +23,7 @@ check:
 	cargo clippy --locked -p th-server --lib --target $(WASM) -- -D warnings
 
 test:
+	$(PYTHON) -IB -m unittest discover -s scripts/tests
 	$(PYTHON) -IB -m unittest discover -s skills/peer-review/tests
 	$(PYTHON) -IB -m unittest discover -s skills/independent-check/tests
 	cargo test --locked --workspace --all-targets --all-features
