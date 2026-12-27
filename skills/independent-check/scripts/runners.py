@@ -123,20 +123,28 @@ def _call(binary, args, env, cwd, deadline, stdin=b"", event=None, conversation=
     except OSError:
         raise RunnerError("RUNNER_FAILED") from None
     finally:
-        if child.returncode is None:
-            try:
-                if own_group:
-                    os.killpg(child.pid, signal.SIGKILL)
-                else:
-                    child.kill()
-            except ProcessLookupError:
-                pass
-            try:
-                child.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                raise RunnerError("RUNNER_FAILED") from None
-        child.stdin.close()
-        child.stdout.close()
+        try:
+            if child.returncode is None:
+                try:
+                    if own_group:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    else:
+                        child.kill()
+                except (ProcessLookupError, PermissionError):
+                    # On macOS an exiting process group can return EPERM.
+                    # Reap the original child without signalling the group again.
+                    if own_group and child.poll() is None:
+                        try:
+                            child.kill()
+                        except (ProcessLookupError, PermissionError):
+                            pass
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    raise RunnerError("RUNNER_FAILED") from None
+        finally:
+            child.stdin.close()
+            child.stdout.close()
 
 
 def _version(raw):

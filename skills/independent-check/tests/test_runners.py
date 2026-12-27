@@ -230,6 +230,33 @@ class Runners(unittest.TestCase):
         """)
         self.reject("RUNNER_FAILED")
 
+    def test_exiting_group_preserves_failure_and_reaps_the_original_child(self):
+        self.fixture("""
+            sys.stdin.read()
+            emit({'type':'item.completed','item':{'type':'error','severity':'error','message':'private'}})
+        """)
+        started = []
+        launch = runners.subprocess.Popen
+
+        def start(*args, **kwargs):
+            child = launch(*args, **kwargs)
+            started.append(child)
+            return child
+
+        with patch.object(runners.subprocess, "Popen", side_effect=start), patch.object(
+                os, "killpg", side_effect=PermissionError()) as signal_group:
+            try:
+                self.reject("RUNNER_PROTOCOL")
+                child, = started
+                signal_group.assert_called_once_with(child.pid, runners.signal.SIGKILL)
+                self.assertIsNotNone(child.returncode)
+                self.assertTrue(child.stdin.closed and child.stdout.closed)
+            finally:
+                for child in started:
+                    child.wait(timeout=3)
+                    child.stdin.close()
+                    child.stdout.close()
+
     def test_agy_uses_single_sandboxed_input_and_disallows_tool_events(self):
         self.fixture("""
             assert 'CODEX_HOME' not in os.environ
