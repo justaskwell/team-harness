@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.10
+
+- `th doctor --skill NAME` now explains how to find a Skill when discovery fails. Check command availability separately in the execution environment.
+- `th daemon status` identifies an overlong control socket path. Start, enable and restart detect the problem before changing service state. Stop and disable remain available.
+- Release maintainers can [check a Linux build offline](CONTRIBUTING.md#verify-the-linux-login-prerequisite) and review a bounded receipt without executing the binary on the reviewer's machine.
+- Run `th update`, then verify `th --version` and `th daemon status`. For local Gemini Desktop delivery, check [macOS Accessibility for the updated executable](docs/agents.md#check-gemini-accessibility-on-macos). No service deployment or task migration is required.
+
 ## 0.6.9
 
 - On macOS, launchd starts a fresh daemon process after a managed upgrade so Accessibility checks use the current executable. The handoff waits for active work and imminent schedules. Linux keeps its supervised process ID.
