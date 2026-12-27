@@ -174,6 +174,17 @@ See `assets/template.txt` and `scripts/check.py`. [Template](assets/template.txt
     assert state["check"] == dict(status="available", path="scripts/check.py", executed=False)
     assert {t["name"]: t["status"] for t in state["tools"]} == {
         "fixture-tool": "present", "absent-tool": "missing"}
+    assert not any(w["code"] == "SKILL_NOT_FOUND" for w in result["warnings"])
+    # The first name resolves on PATH. Neither name has a Skill source.
+    for name in ("fixture-tool", "absent-tool"):
+        result = doctor(name)
+        assert not result["skills"]
+        warning, = [w for w in result["warnings"] if w["code"] == "SKILL_NOT_FOUND"]
+        assert warning["name"] == name
+        message = warning.get("message", "")
+        assert "Skill" in message and "PATH" in message and "th skill list" in message
+        assert message in doctor(name, human=True)
+
     refs = {r["path"]: (r["scope"], r["status"]) for r in state["references"]}
     assert refs[".agents/skills/demo/references/guide.md"] == ("package", "present")
     assert refs[".agents/skills/demo/references/guide fr.md"] == ("package", "present")

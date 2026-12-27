@@ -21,6 +21,8 @@ Check the executable, directory and account first. Run `th --version`, `th docto
 
 Run `th doctor --json` and `th skill list --json` in the workspace. Follow `next_cursor` for later pages. Each real source has one row, even if it has several entries. `installed` means the source has a user entry. `workspace_source` marks a valid source for installation from this workspace. A project-only Skill can still be visible locally. `workspace_link` identifies the direct user link to the selected workspace. `conflict` can be true on an installed Skill when another source uses its name. Use `th skill show <name> --source <absolute-directory>` to inspect each candidate. Agent discovery can vary by project. Verify the actual path in a fresh session.
 
+If `th doctor --skill NAME` reports `SKILL_NOT_FOUND`, check the Skill name and search locations with `th skill list`. For example, `th doctor --skill git` looks for a Skill named `git`. Run `command -v git` in the target environment to check command resolution. For a known Skill, inspect `skills[].readiness.tools` for declared programs. Verify the required version and behavior separately.
+
 A `SKILL_CONFLICT` stops the batch before any link changes. Check each item's `current_source`, `source`, `target` and file comparison. A null `identical` means the comparison was inconclusive. Check both packages manually and preserve any local work. To switch a known link after review, supply its exact old directory as an absolute path.
 
 ```sh

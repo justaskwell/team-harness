@@ -365,7 +365,7 @@ pub fn cli() -> Command {
         .arg(paths());
     let check = command("doctor", "Inspect agent entry points, Git and local setup")
         .arg(opt("repo", "Check access to a registered GitHub project"))
-        .arg(opt("skill", "Inspect Skill sources, references, tools, check entry and schedules without running Skill code")
+        .arg(opt("skill", "Use a Skill name to inspect its sources, references, declared tools, check entry and schedules without executing it")
             .conflicts_with("repo"))
         .after_help("Run in a task checkout to locate project and workspace guidance. Observed paths cannot prove a desktop loaded them. Use th doctor --skill NAME to locate each SKILL.md and inspect dependencies.");
     let main = Command::new("th")

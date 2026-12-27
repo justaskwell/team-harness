@@ -265,7 +265,7 @@ Check and activate a managed client release.
 Inspect agent entry points, Git and local setup.
 
 - `--repo` — Check access to a registered GitHub project
-- `--skill` — Inspect Skill sources, references, tools, check entry and schedules without running Skill code
+- `--skill` — Use a Skill name to inspect its sources, references, declared tools, check entry and schedules without executing it
 
 ### th init
 
