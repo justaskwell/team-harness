@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.11
+
+- Gemini Desktop can now ask a local ChatGPT conversation when the native terminal omits the user bin directory from PATH. For Codex App Server, th checks executable launchers in absolute PATH directories in order, then `$HOME/.local/bin/codex`. The terminal environment stays unchanged.
+- If launching Codex fails, `AGENT_HOST_UNAVAILABLE` distinguishes a missing executable from a launcher that could not start. Check its location and permissions. If startup or verification fails, th stops without trying a different Codex installation.
+- Run `th update`, then check `th --version` and `th daemon status`. For Gemini delivery, verify [macOS Accessibility for the new executable](docs/agents.md#check-gemini-accessibility-on-macos). Existing schedules require no migration.
+
 ## 0.6.10
 
 - `th doctor --skill NAME` now explains how to find a Skill when discovery fails. Check command availability separately in the execution environment.
