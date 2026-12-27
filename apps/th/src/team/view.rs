@@ -100,8 +100,7 @@ impl Team<'_> {
         let team = self.entries(Some(&base))?;
         let committed = self.entries(Some(&head))?;
         let index = self.entries(None)?;
-        let known = team.keys().chain(incoming.into_iter().flat_map(Tree::keys));
-        let work = self.work(filters, known)?;
+        let work = self.work(filters, [Some(&team), incoming])?;
         Ok(View {
             base,
             head,

@@ -191,16 +191,13 @@ impl Team<'_> {
     pub(super) fn entries(&self, tree: Option<&str>) -> Result<Tree> {
         self.repository().entries(tree)
     }
-    pub(super) fn work<'a>(
-        &self,
-        filters: &[String],
-        known: impl Iterator<Item = &'a String>,
-    ) -> Result<Tree> {
+    pub(super) fn work(&self, filters: &[String], versions: [Option<&Tree>; 2]) -> Result<Tree> {
         // Only expand user-specified directories and the original defaults.
         // Team paths stay exact even if they are now ignored or absent from the index.
         let mut command = self.command(&[
             "ls-files",
             "-z",
+            "-t",
             "--cached",
             "--others",
             "--exclude-standard",
@@ -208,8 +205,26 @@ impl Team<'_> {
         ]);
         command.args(th_resources::default_paths()).args(filters);
         let local = text(checked(&mut command)?)?;
-        let mut paths = BTreeSet::from_iter(local.split_terminator('\0'));
-        for path in known {
+        let mut paths = BTreeSet::new();
+        let links = std::cell::OnceCell::new();
+        for row in local.split_terminator('\0') {
+            let (tag, path) = row
+                .split_once(' ')
+                .ok_or_else(|| invalid("Invalid Git file listing"))?;
+            // Never skip an explicit selection or a tracked or incoming file.
+            // A changed link must still produce the normal overlap error.
+            if tag == "?"
+                && !filters.iter().any(|p| p == path)
+                && self.root.join(path).is_symlink()
+                && links
+                    .get_or_init(|| self.recognized_links(versions))
+                    .matches(self.root, path)
+            {
+                continue;
+            }
+            paths.insert(path);
+        }
+        for path in versions.into_iter().flatten().flat_map(Tree::keys) {
             paths.insert(path);
         }
         let mut result = Tree::new();

@@ -455,8 +455,7 @@ impl Team<'_> {
             .map(|id| self.entries(Some(id)))
             .transpose()?;
         let incoming = self.entries(Some(target))?;
-        let known = incoming.keys().chain(adopted.iter().flat_map(Tree::keys));
-        let work = self.work(&[], known)?;
+        let work = self.work(&[], [adopted.as_ref(), Some(&incoming)])?;
         let index = self.entries(None)?;
         Ok(format!(
             "{:x}",

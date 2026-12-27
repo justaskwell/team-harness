@@ -423,6 +423,16 @@ impl Team<'_> {
             return Ok(None);
         }
         let mut warnings = review_warnings(&changes, &remaining);
+        // A later publication can put a tracked file under an existing alias.
+        if let Some(entry) = candidate.get(super::mappings::CONFIG) {
+            super::mappings::parse(&self.contents(entry)?, &candidate)?;
+        }
+        if changes
+            .iter()
+            .any(|item| item.path == super::mappings::CONFIG)
+        {
+            warnings.insert("Team init and sync create local file and directory links. Removing a mapping keeps existing links.".into());
+        }
         let skill_impact =
             super::impact::validate(self, &v, &candidate, &changes, &remaining, &mut warnings)?;
         let author = match crate::runtime::git_author(self.root) {
