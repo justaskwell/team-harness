@@ -43,7 +43,7 @@ fn capabilities_are_offline_and_separate_desktop_authority_from_runners() {
             .find(|r| r["desktop"] == name && r["mode"] == mode)
             .unwrap();
         assert!(row["guidance"].is_string());
-        if name == "Claude Desktop" || !cfg!(target_os = "macos") {
+        if (name == "Claude Desktop" && mode != "Code") || !cfg!(target_os = "macos") {
             assert_eq!(row["local"], "unavailable");
             assert_eq!(row["team"], "unavailable");
         } else {

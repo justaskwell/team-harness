@@ -49,9 +49,9 @@ pub(crate) fn report() -> Value {
         desktop(
             "Claude Desktop",
             "Code",
+            true,
             false,
-            false,
-            "Inspect the selected checkout with th doctor where a local terminal is available.",
+            "For local Code 2.1.358 on macOS, configure th agent peer-stdio as th-peer in a trusted project. Register from that conversation. Requires its live inbox.",
         ),
     ];
     json!({

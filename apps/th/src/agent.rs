@@ -26,18 +26,25 @@ pub(crate) use store::compact_message;
 use store::{Binding, Record, Registry, Route, denied, lock, now, parse, records, stale, uuid};
 use th_mailbox::{Exchange, Profile, Reply};
 
-// Stdio diagnostics have no registry, host identity or dispatch privileges.
-pub(crate) fn diagnostic_stdio(op: &str, m: &ArgMatches) -> Option<std::io::Result<()>> {
+// The peer server is opt-in. Both diagnostic transports stay unprivileged.
+pub(crate) fn agent_stdio(op: &str, m: &ArgMatches) -> Option<Result<()>> {
     let endpoint = match op {
+        "agent.peer-stdio" => {
+            if m.get_flag("json") || m.get_one::<String>("workspace").is_some() {
+                return Some(Err(Error::input(
+                    "ARGUMENT_CONFLICT",
+                    "Use agent peer-stdio without --json or --workspace.",
+                )));
+            }
+            mcp::Endpoint::Peer
+        }
         "agent.capabilities" if m.get_flag("mcp-stdio") => mcp::Endpoint::Discovery,
         "agent.probe" if m.get_flag("channel-stdio") => mcp::Endpoint::channel(),
         _ => return None,
     };
-    Some(mcp::serve(
-        std::io::stdin().lock(),
-        std::io::stdout().lock(),
-        endpoint,
-    ))
+    Some(
+        mcp::serve(std::io::stdin().lock(), std::io::stdout().lock(), endpoint).map_err(Into::into),
+    )
 }
 
 pub fn readiness(op: &str) -> Result<()> {
@@ -136,6 +143,9 @@ impl Send {
         ))
     }
     fn save(self) -> Result<Record> {
+        self.save_with(|_| Ok(()))
+    }
+    fn save_with(self, recheck: impl FnOnce(&Binding) -> Result<()>) -> Result<Record> {
         let before = Registry::load()?;
         let peer = before.caller(&self.binding)?;
         if let Some(r) = self.retry()? {
@@ -176,7 +186,7 @@ impl Send {
             ));
         }
         if let Some(target) = &binding {
-            target.preflight(route.is_some())?;
+            target.preflight(&self.binding, route.is_some())?;
         }
         let _reg = lock("registry")?;
         let _guard = lock(&self.id)?;
@@ -220,6 +230,7 @@ impl Send {
         if !live.authorized(&r) || live.peers != before.peers {
             return Err(stale());
         }
+        recheck(r.sender.as_ref().ok_or_else(denied)?)?;
         r.save()?;
         Ok(r)
     }
@@ -302,8 +313,12 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
         "pending_approval" | "stopped" => {
             "Open the original conversation to check the pending decision or stop."
         }
-        "completed_without_reply" if r.recipient.as_ref().is_some_and(Binding::uses_window) => {
-            "A Gemini reply requires the original active turn. Verify any effects before asking again."
+        "completed_without_reply"
+            if r.recipient
+                .as_ref()
+                .is_some_and(Binding::requires_live_turn) =>
+        {
+            "A desktop reply requires the original active turn. Verify any effects before asking again."
         }
         "completed_without_reply" => {
             "The original recipient can still reply. Check results before repeating any work."
@@ -486,7 +501,7 @@ fn verify_reply(
         return Err(denied());
     }
     let (b, reader) = verified;
-    if b.uses_window()
+    if b.requires_live_turn()
         && initial.answer.is_none()
         && !initial
             .question
@@ -519,8 +534,17 @@ fn verify_reply(
 }
 
 fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
+    let verified = receipt_caller(interactive && op != "agent.reply")?;
+    existing_with(op, m, interactive, verified)
+}
+
+fn existing_with(
+    op: &str,
+    m: &ArgMatches,
+    interactive: bool,
+    mut verified: Option<(Binding, directory::Reader)>,
+) -> Result<Value> {
     let id = parse(m.get_one::<String>("id").unwrap())?;
-    let mut verified = receipt_caller(interactive && op != "agent.reply")?;
     let b = verified.as_ref().map(|(binding, _)| binding);
     let initial = Record::get(&id)?;
     let first = Registry::load()?;
@@ -579,7 +603,6 @@ fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
     } else {
         None
     };
-    drop(verified);
     let reg_lock = lock("registry")?;
     let request_lock = lock(&id)?;
     let reg = Registry::load()?;
@@ -595,9 +618,94 @@ fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
     {
         return Err(stale());
     }
+    if op == "agent.reply"
+        && let Some(v) = verified.as_mut()
+        && matches!(v.0.host, endpoint::Host::Claude(_))
+    {
+        verify_reply(&reg, &r, v)?;
+    }
     modify(op, &mut r, &reg, answer)?;
     drop((request_lock, reg_lock));
     Ok(view(&r, &reg, daemon::notify_agent(&id)))
+}
+
+// Body access is exclusive to a verified current status call, even on retries.
+fn peer_receipt(view: &Value) -> Value {
+    json!({"request_id":view["request_id"],"stage":view["stage"],"listener_ready":view["listener_ready"],"blocker":view["blocker"]})
+}
+#[test]
+fn peer_mutations_never_reveal_a_previous_exchange() {
+    let v = peer_receipt(
+        &json!({"text":"private", "reply":"private", "request_id":"id", "stage":"withdrawn"}),
+    );
+    assert_eq!(v["stage"], "withdrawn");
+    assert_eq!(v["request_id"], "id");
+    assert!(!v.to_string().contains("private"));
+}
+
+fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
+    if !matches!(verb, "register" | "unregister" | "ask" | "status" | "reply") {
+        return Err(denied());
+    }
+    let words = ["th", "agent", verb]
+        .into_iter()
+        .chain(args.iter().copied());
+    let cmd = crate::cli::cli()
+        .try_get_matches_from(words)
+        .map_err(|_| denied())?;
+    let (op, m) = crate::cli::leaf(&cmd);
+    if op != format!("agent.{verb}")
+        || m.get_flag("json")
+        || m.get_one::<String>("workspace").is_some()
+    {
+        return Err(denied());
+    }
+    let b = claude::metadata::caller()?;
+    let turn = claude::inbox::check_tool(&b, verb, arguments)?;
+    match verb {
+        "register" | "unregister" => {
+            directory::registration_with(m, verb == "register", false, || Ok(b))
+        }
+        "ask" => {
+            let r = Send {
+                binding: b,
+                id: parse(&value(m, "request-id").ok_or_else(denied)?)?,
+                kind: "ask".into(),
+                target: value(m, "target").ok_or_else(denied)?,
+                text: text(m)?,
+                team: None,
+            }
+            .save_with(|caller| {
+                if claude::inbox::check_tool(caller, verb, arguments)? != turn {
+                    return Err(denied());
+                }
+                Ok(())
+            })?;
+            Ok(peer_receipt(&view(
+                &r,
+                &Registry::load()?,
+                daemon::notify_agent(r.id()),
+            )))
+        }
+        "reply" | "status" => {
+            let result = existing_with(
+                &op,
+                m,
+                false,
+                Some((b.clone(), directory::Reader::Claude(b))),
+            )?;
+            if verb == "status" && (result["authorized"] != true || result["current_input"] != true)
+            {
+                return Err(denied());
+            }
+            Ok(if verb == "status" {
+                result
+            } else {
+                peer_receipt(&result)
+            })
+        }
+        _ => Err(denied()),
+    }
 }
 
 pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {

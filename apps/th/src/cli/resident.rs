@@ -37,9 +37,11 @@ pub(super) fn agent() -> Command {
         // a way to change the identity of a running conversation.
         .arg(opt("workspace", "Unsupported for conversation commands").global(true).hide(true))
         .before_help("Check support: th agent capabilities\nFind a peer: th agent find identity\nAsk a question: th agent ask PEER_ID \"What changed?\"\nCheck progress: th agent status REQUEST_ID")
-        .after_help("ChatGPT Desktop, Gemini Desktop and Claude Desktop can each lead a review. Registering permits automatic turns and may consume model usage. Peers retain their own permissions. A stopped daemon keeps durable work pending.\nChatGPT via Codex supports separate team registration. Gemini Desktop support is experimental and local only. Claude Desktop uses explicit material handoff without automatic delivery. See th agent register --help before use.")
+        .after_help("ChatGPT Desktop, Gemini Desktop and Claude Desktop can each lead a review. Registering permits automatic turns and may consume model usage. Peers retain their own permissions. A stopped daemon keeps durable work pending.\nChatGPT via Codex supports separate team registration. Gemini Desktop support is experimental and local only. Claude Desktop Code has an experimental local Inbox route via the th-peer MCP server. Chat and Cowork require an explicit handoff. See th agent register --help before use.")
         .subcommand_required(true)
         .subcommands([
+            command("peer-stdio","Serve local peer tools for a verified Claude Desktop Code session")
+                .after_help("Start through project MCP stdio only. Registration requires native approval, permits local automatic turns and can consume model usage. No team, terminal or background identity is accepted. See docs/agents.md."),
             command("probe","Check a visible Claude Chat address or test a Claude Code channel")
                 .arg(arg("desktop","Desktop to inspect").value_parser(["claude"]))
                 .arg(opt("conversation","Expected Claude Chat UUID").required_unless_present("channel-stdio"))

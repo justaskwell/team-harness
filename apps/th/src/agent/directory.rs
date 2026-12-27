@@ -24,18 +24,21 @@ pub(super) fn caller() -> Result<Binding> {
 pub(super) enum Reader {
     Chat(Box<host::Reader>),
     Gemini(Binding),
+    Claude(Binding),
 }
 impl Reader {
     pub fn current(&mut self, attempt: &str, body: &str, turn: Option<&str>) -> Result<bool> {
         match self {
             Self::Chat(r) => r.current(attempt, body, turn),
             Self::Gemini(b) => super::gemini::current(b, body),
+            Self::Claude(b) => super::claude::inbox::current(b, body, turn),
         }
     }
     pub fn can_reply(&mut self, d: &host::Delivery<'_>, turn: Option<&str>) -> Result<bool> {
         match self {
             Self::Chat(r) => r.can_reply(d, turn),
             Self::Gemini(b) => super::gemini::current(b, d.body),
+            Self::Claude(b) => super::claude::inbox::current(b, d.body, turn),
         }
     }
 }
@@ -293,6 +296,14 @@ fn publish_grant(
 }
 
 pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Result<Value> {
+    registration_with(m, add, interactive, caller)
+}
+pub(super) fn registration_with(
+    m: &ArgMatches,
+    add: bool,
+    interactive: bool,
+    resolve: impl FnOnce() -> Result<Binding>,
+) -> Result<Value> {
     let name = m.get_one::<String>("name").unwrap();
     let team = value(m, "team");
     let connection = team
@@ -303,10 +314,13 @@ pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Resu
     let previous = before.peers.iter().find(|p| p.profile.name == *name);
     // Fail before taking any write lock or mistaking a host access error for
     // a missing grant. Preserve the explicit owner path for retirement.
-    let binding = match caller() {
+    let binding = match resolve() {
         Err(error) if add || !interactive => return Err(error),
         result => result,
     };
+    let local_mcp = binding
+        .as_ref()
+        .is_ok_and(|b| matches!(b.host, super::endpoint::Host::Claude(_)));
     if !add && previous.is_some_and(|p| binding.as_ref().ok() != Some(&p.binding)) {
         let p = previous.unwrap();
         owner(
@@ -367,14 +381,28 @@ pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Resu
     {
         publish_grant(c, &profile, &before)?;
     }
-    for g in reg.removals.iter().filter(|g| g.profile.name == *name) {
-        let _ = remove_grant(g);
+    // Old team removals with a reused name belong to the daemon.
+    if !local_mcp {
+        for g in reg.removals.iter().filter(|g| g.profile.name == *name) {
+            let _ = remove_grant(g);
+        }
     }
     let ready = daemon::notify_agent("registry");
+    registration_receipt(&reg.device, &profile, add, team.as_deref(), ready)
+}
+
+fn registration_receipt(
+    device: &str,
+    profile: &Profile,
+    add: bool,
+    team: Option<&str>,
+    ready: bool,
+) -> Result<Value> {
+    let name = profile.name.as_str();
     let pending = Registry::load()?
         .removals
         .iter()
-        .filter(|g| g.profile.name == *name)
+        .filter(|g| g.profile.name == name)
         .count();
     let active = records()?
         .into_iter()
@@ -382,7 +410,7 @@ pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Resu
         .filter(|r| {
             [&r.exchange.sender, &r.exchange.recipient]
                 .iter()
-                .any(|p| p.name == *name && p.device_id == reg.device)
+                .any(|p| p.name == name && p.device_id == device)
                 && [&r.question, &r.response]
                     .into_iter()
                     .flatten()
@@ -390,8 +418,8 @@ pub(super) fn registration(m: &ArgMatches, add: bool, interactive: bool) -> Resu
         })
         .count();
     Ok(
-        json!({"peer":public(&profile),"registered":add,"scope":if team.is_some(){"team"}else{"local"},"team":team,
-        "listener_ready":ready,"wake_up":if !add{"New contact in the withdrawn scope is blocked. Queued work may still run."}else if connection.is_some(){"Agents registered for this team can wake this conversation and use your Codex allowance."}else{"Registered peers under this OS user can wake this conversation and use the receiving desktop's model allowance."},
+        json!({"peer":public(profile),"registered":add,"scope":if team.is_some(){"team"}else{"local"},"team":team,
+        "listener_ready":ready,"wake_up":if !add{"New contact in the withdrawn scope is blocked. Queued work may still run."}else if team.is_some(){"Agents registered for this team can wake this conversation and use your Codex allowance."}else{"Registered peers under this OS user can wake this conversation and use the receiving desktop's model allowance."},
         "pending_removals":pending,"in_flight":active}),
     )
 }

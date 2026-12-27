@@ -228,3 +228,58 @@ fn channel_probe_is_separate_single_use_and_never_authorizes_a_peer() {
     );
     assert!(temp.path().read_dir().unwrap().next().is_none());
 }
+
+#[test]
+fn peer_transport_requires_a_native_root_even_with_session_hints() {
+    use wait_timeout::ChildExt as _;
+    let temp = tempfile::tempdir().unwrap();
+    let client = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_th"));
+        c.env_clear()
+            .env("HOME", temp.path())
+            .env("PATH", temp.path())
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", "private-session")
+            .env(
+                "CLAUDE_CODE_MESSAGING_SOCKET",
+                temp.path().join("private-socket"),
+            )
+            .current_dir(temp.path())
+            .args(["agent", "peer-stdio"]);
+        c
+    };
+    let mut child = client()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let frames = channel_frames(child.stdout.take().unwrap());
+    let timeout = std::time::Duration::from_secs(6);
+    let read = || frames.recv_timeout(timeout).expect("peer frame");
+    for frame in [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"claude-code","version":"2.1.358"},"capabilities":{}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"th_peer_register","arguments":{"name":"private-marker","charter":"private-text"}}}),
+    ] {
+        writeln!(input, "{frame}").unwrap();
+    }
+    drop(input);
+    assert_eq!(read()["result"]["capabilities"], json!({"tools":{}}));
+    let tools = read();
+    let list = tools["result"]["tools"].as_array().unwrap();
+    assert_eq!(list.len(), 5);
+    assert!(list.iter().any(|v| v["name"] == "th_peer_register"
+        && v["_meta"]["anthropic/requiresUserInteraction"] == true));
+    let denied = read();
+    assert_eq!(denied["result"]["isError"], true);
+    assert!(denied.to_string().contains("AGENT_ACCESS_REQUIRED"));
+    assert!(child.wait_timeout(timeout).unwrap().unwrap().success());
+    for flags in [&["--json"][..], &["--workspace", "."], &["--team", "x"]] {
+        let output = client().args(flags).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{flags:?}");
+    }
+    assert!(temp.path().read_dir().unwrap().next().is_none());
+}

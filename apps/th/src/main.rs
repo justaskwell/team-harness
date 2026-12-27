@@ -406,21 +406,22 @@ fn main() -> ExitCode {
         Ok(m) => {
             let (id, command) = cli::leaf(&m);
             operation = id;
-            if let Some(result) = agent::diagnostic_stdio(&operation, command) {
-                return match result {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(_) => ExitCode::FAILURE,
-                };
-            }
-            if !inspect && !secret_commands::handles(&operation) {
-                update::schedule(&operation);
-            }
-            execute(&m).map(|mut data| {
-                if dry {
-                    data["mode"] = json!("dry_run");
+            match agent::agent_stdio(&operation, command) {
+                Some(Ok(())) => return ExitCode::SUCCESS,
+                Some(Err(e)) if e.code == "ARGUMENT_CONFLICT" => Err(e),
+                Some(Err(_)) => return ExitCode::FAILURE,
+                None => {
+                    if !inspect && !secret_commands::handles(&operation) {
+                        update::schedule(&operation);
+                    }
+                    execute(&m).map(|mut data| {
+                        if dry {
+                            data["mode"] = json!("dry_run");
+                        }
+                        data
+                    })
                 }
-                data
-            })
+            }
         }
         Err(e)
             if e.exit_code() != 0

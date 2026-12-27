@@ -170,6 +170,10 @@ Start now and automatically in future user sessions.
 
 Stop now and turn off automatic startup, keeping all approvals.
 
+### th agent peer-stdio
+
+Serve local peer tools for a verified Claude Desktop Code session.
+
 ### th agent probe
 
 Check a visible Claude Chat address or test a Claude Code channel.

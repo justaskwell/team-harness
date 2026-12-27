@@ -1,5 +1,6 @@
-//! Observe one explicitly selected Claude Chat address without navigating,
-//! enrolling a peer or releasing any exchange. A match never proves a caller.
+//! Separate visible Chat diagnostics from the local Code inbox and MCP host.
+pub(super) mod inbox;
+pub(super) mod metadata;
 use crate::{Error, Result, runtime, workspace};
 use serde_json::{Value, json};
 use std::process::{Command, Stdio};

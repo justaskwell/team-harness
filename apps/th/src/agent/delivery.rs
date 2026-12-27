@@ -372,7 +372,7 @@ impl Workers {
                 let eligible = retry_preflight
                     || self.reconcile(a)
                     || network.reconnected(r, a)
-                    || target.uses_window() && Self::desktop_due(a, r.issued, now());
+                    || target.requires_live_turn() && Self::desktop_due(a, r.issued, now());
                 if !eligible {
                     return Ok(());
                 }

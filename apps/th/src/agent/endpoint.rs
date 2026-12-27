@@ -1,7 +1,7 @@
 //! An admitted destination carries exactly one host proof. An observation
 //! or a process ancestry hint cannot be turned into a binding.
 use super::{
-    gemini,
+    claude, gemini,
     host::{self, Delivery, Journal},
     store::{Attempt, Binding, denied, lock, parse},
 };
@@ -14,6 +14,7 @@ use std::fs::File;
 pub(super) enum Host {
     Codex,
     Gemini(gemini::Desktop),
+    Claude(claude::metadata::Desktop),
 }
 
 impl Binding {
@@ -29,6 +30,7 @@ impl Binding {
     pub fn lock_destination(&self) -> Result<File> {
         let host = match self.host {
             Host::Codex => "codex",
+            Host::Claude(_) => "claude",
             Host::Gemini(_) => "gemini",
         };
         lock(&format!("destination-{host}-{}", parse(&self.thread)?))
@@ -38,11 +40,16 @@ impl Binding {
         match self.host {
             Host::Codex => &self.thread,
             Host::Gemini(_) => "gemini-window",
+            Host::Claude(ref c) => &c.host_session,
         }
     }
 
     pub fn uses_window(&self) -> bool {
         matches!(self.host, Host::Gemini(_))
+    }
+
+    pub fn requires_live_turn(&self) -> bool {
+        !matches!(self.host, Host::Codex)
     }
 
     pub fn accepts_team(&self) -> bool {
@@ -52,13 +59,22 @@ impl Binding {
     pub fn accepts_turn(&self, attempt: &Attempt) -> bool {
         match self.host {
             Host::Codex => true,
-            Host::Gemini(_) => attempt.stage == "running" && attempt.error.is_none(),
+            Host::Gemini(_) | Host::Claude(_) => {
+                attempt.stage == "running" && attempt.error.is_none()
+            }
         }
     }
 
-    pub fn preflight(&self, team: bool) -> Result<()> {
-        if team && !self.accepts_team() {
+    pub fn preflight(&self, sender: &Self, team: bool) -> Result<()> {
+        if team && (!self.accepts_team() || !sender.accepts_team()) {
             return Err(denied());
+        }
+        // The project MCP server belongs to Claude. Do not open another
+        // desktop or its account store under that app's permissions. Save
+        // to the registered local binding only. The daemon verifies the
+        // live destination before submission, just as it does for replies.
+        if matches!(sender.host, Host::Claude(_)) && !matches!(self.host, Host::Claude(_)) {
+            return Ok(());
         }
         match self.host {
             Host::Codex => {
@@ -68,6 +84,7 @@ impl Binding {
                 }
                 Ok(())
             }
+            Host::Claude(_) => claude::metadata::verify(self).map(|_| ()),
             // A busy window permits saving. Submission still requires the
             // worker's fresh account check and a single-use permit.
             Host::Gemini(_) => match gemini::verify(self) {
@@ -95,6 +112,7 @@ impl Binding {
         match self.host {
             Host::Codex if history_only => host::check_receipt(&delivery, job),
             Host::Codex => host::deliver(delivery, job),
+            Host::Claude(_) => claude::inbox::deliver(self, &delivery, job, history_only),
             Host::Gemini(_) => gemini::deliver(self, &delivery, job, history_only),
         }
     }
@@ -136,6 +154,24 @@ mod tests {
     }
 
     #[test]
+    fn claude_mcp_can_queue_locally_without_opening_other_desktops() {
+        let sender: Binding = serde_json::from_value(address(&json!({"claude":{
+            "code":11, "mcp":12, "desktop":13, "host_session":"synthetic",
+            "proc_start":"synthetic", "processes":vec![0;32], "socket_dev":1, "socket_ino":2
+        }})))
+        .unwrap();
+        for host in [gemini(10), json!("codex")] {
+            let target: Binding = serde_json::from_value(address(&host)).unwrap();
+            target.preflight(&sender, false).unwrap();
+            assert_eq!(
+                target.preflight(&sender, true).unwrap_err().code,
+                "AGENT_ACCESS_REQUIRED"
+            );
+            assert!(!target.same_conversation(&sender));
+        }
+    }
+
+    #[test]
     fn a_thread_id_is_scoped_to_its_host_and_does_not_prove_the_destination() {
         let codex: Binding = serde_json::from_value(address(&json!("codex"))).unwrap();
         let desktop: Binding = serde_json::from_value(address(&gemini(10))).unwrap();
@@ -148,7 +184,7 @@ mod tests {
         assert!(codex.accepts_team());
         assert!(!desktop.accepts_team());
         assert_eq!(
-            desktop.preflight(true).unwrap_err().code,
+            desktop.preflight(&codex, true).unwrap_err().code,
             "AGENT_ACCESS_REQUIRED"
         );
         let mut a = Attempt::new();

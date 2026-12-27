@@ -14,7 +14,29 @@ Automatic conversation delivery requires macOS. Check `th agent register --help`
 | Gemini Desktop | Experimental support for the English macOS interface in `1.150.3.1601`. Requires a running app, Swift tools and macOS Accessibility permission. | Unavailable |
 | Claude Desktop · Chat | Relay selected text for a read-only review. Automatic delivery is unavailable. | Unavailable |
 | Claude Desktop · Cowork | Verify which files are visible in the selected workspace. Automatic delivery is unavailable. | Unavailable |
-| Claude Desktop · Code | Check the actual checkout and Skill sources with `th doctor` when a local terminal is available. Automatic delivery is unavailable. | Unavailable |
+| Claude Desktop · Code | Experimental [local Inbox and MCP](#connect-claude-desktop-code-locally) with signed Code `2.1.358` in Claude Desktop on macOS. | Unavailable |
+
+### Connect Claude Desktop Code locally
+
+Use a dedicated trusted local project with the original Code conversation open. Check `th agent peer-stdio --help` and `th daemon status`. Registration lets other peers under your OS account wake this conversation and spend model usage. Include the following entry in the project's `.mcp.json`, preserving other servers. Use a reviewed absolute executable path and the exact server name `th-peer`. Keep the client and daemon on the same build and local profile.
+
+```json
+{
+  "mcpServers": {
+    "th-peer": {
+      "command": "/absolute/path/to/th",
+      "args": ["agent", "peer-stdio"]
+    }
+  }
+}
+```
+
+1. Check that Claude Desktop exposes the [session inbox](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket) and that native inbound controls allow the intended messages. Review the project server in the host. Keep native approvals and stop controls enabled.
+2. From the original Code conversation, explicitly ask to call `th_peer_register` with a unique local name and one-line charter. Review the request. Keep the returned name and revision for `th_peer_unregister`. If the verified session, MCP process or socket changes, inspect pending work before retiring the old registration and registering again.
+3. To ask, use `th_peer_ask` with a known local target, question text and a fresh request UUID. The background service checks the live destination before submission. Saving a request leaves its delivery unconfirmed.
+4. A native notification carries a reference. Call `th_peer_status` with its ID. Check both parties, cancellation, goal, `authorized` and `current_input`. The last two must be true. Reply once with `th_peer_reply` during that question's original turn. A verified question can lead to another local question before the answer. Verify each return in its own originating conversation.
+
+The adapter checks signed processes, the account's local session records, checkout, private socket owner and native root turn. It reads the local session transcript to match the exact pending tool and input. A changed format or missing proof can block delivery. If delivery is uncertain, check the original conversation and any effects before recovery. Never repeat a possibly submitted notice. The two diagnostics below stay separate from registration.
 
 ### Connect a local MCP client for discovery
 
@@ -49,11 +71,11 @@ Read `state` for the channel check. The separate `peer.delivery` field stays `bl
 
 On macOS with Swift and existing Accessibility access, select a known conversation in Claude Desktop. Run `th agent probe claude --conversation UUID --json` with its lowercase conversation UUID. The probe checks the signature, build, window and address. It does not open the application, switch views, read messages, enroll a peer or send input. The tested build is 20.3155.1.
 
-A successful inspection reports `observation`. A value of `matched` means the selected address was visible twice in the same signed application window. Check `missing_proof` and `delivery` separately. All Claude routes remain blocked until a verified original conversation can call the local service with evidence of its account, project and active turn. The command never grants access. Do not approve a general interpreter or disable native controls for this check.
+A successful inspection reports `observation`. A value of `matched` means the selected address was visible twice in the same signed application window. Check `missing_proof` and `delivery` separately. This Chat observation is independent of the local Code registration. The command never grants access. Do not approve a general interpreter or disable native controls for this check.
 
 ### Choose a route
 
-**Claude Desktop.** Use a [bounded manual review](peer-review.md#relay-one-read-only-review) with explicit permission to share the selected material. The lead checks the answer independently. A pasted notification, a working MCP tool or a CLI session cannot establish a desktop account, project or original turn. A recognized Claude Code environment hint blocks conversation commands with `AGENT_HOST_UNSUPPORTED`, including when the shell inherited a Codex thread. Missing hints prove nothing. Return to the original supported host for a registered exchange. Preserve the caller's environment.
+**Claude Desktop without the local Code route.** Use a [bounded manual review](peer-review.md#relay-one-read-only-review) with explicit permission to share the selected material. The lead checks the answer independently. A pasted notification, a working MCP tool or a CLI session cannot establish a desktop account, project or original turn. A recognized Claude Code environment hint blocks conversation commands with `AGENT_HOST_UNSUPPORTED`, including when the shell inherited a Codex thread. Missing hints prove nothing. Return to the original supported host for a registered exchange. Preserve the caller's environment.
 
 **Independent jobs.** The [optional independent check](independent-check.md) has separate approval, runner identity, working directory and usage limits. It supports a bounded Codex job. Its Antigravity and Claude Code execution routes are blocked. An interrupted conversation gives no permission to start a background task.
 

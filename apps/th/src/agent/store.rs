@@ -587,7 +587,10 @@ impl Record {
                     .is_some_and(|a| a.stage == "completed"))
             && self.question.as_ref().is_some_and(|a| {
                 a.has_receipt()
-                    || self.recipient.as_ref().is_some_and(Binding::uses_window)
+                    || self
+                        .recipient
+                        .as_ref()
+                        .is_some_and(Binding::requires_live_turn)
                         && a.submitted
                         && a.stage == "running"
             })
@@ -629,9 +632,15 @@ impl Record {
         if [&self.sender, &self.recipient]
             .into_iter()
             .flatten()
-            .any(Binding::uses_window)
+            .any(Binding::requires_live_turn)
         {
             let attempt = self.attempt(reply).map_or("pending", |a| a.id.as_str());
+            if self
+                .endpoint(reply)
+                .is_some_and(|b| matches!(b.host, super::endpoint::Host::Claude(_)))
+            {
+                return super::claude::inbox::notice(name, id, attempt);
+            }
             return local_notice(name, id, attempt);
         }
         let scope = if self.route.is_some() {
