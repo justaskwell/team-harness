@@ -19,6 +19,8 @@ The desktop adapter can briefly switch conversations while Gemini is in the back
 
 **ChatGPT.** Even read-only agent checks start a private Codex App Server. It needs writable local Codex state. If the tool sandbox prevents this, request approval for the exact `th agent` command through the host. `AGENT_HOST_PERMISSION_REQUIRED` indicates a blocked verification. Repeating it with unchanged permissions cannot resolve the problem. For `AGENT_HOST_STATE_UNAVAILABLE`, check that the original profile can open its database. Keep the same profile and leave sandbox policy intact. After a real disconnect, inspect the request and any effects before retrying.
 
+When Gemini asks a local ChatGPT conversation, th starts Codex to verify the destination before saving the request. A desktop terminal can have a different PATH from the user service. For its App Server, th checks absolute PATH directories in order, then `$HOME/.local/bin/codex`. It leaves PATH unchanged. If you see `AGENT_HOST_UNAVAILABLE`, check the selected launcher and its permissions. A failed launch or host check never switches to another installation.
+
 Codex can finish discovering the workspace after the first account check. On that notification, th verifies the user, workspace and backend again before trusting the result. `AGENT_HOST_ROUTING_UNAVAILABLE` means the workspace details were incomplete. Restore connectivity and inspect status from the original conversation. For `AGENT_HOST_MISMATCH`, check the selected account and project. A failed check gives no permission to act or to resend a message.
 
 ### Check Gemini Accessibility on macOS

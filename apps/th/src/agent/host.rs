@@ -90,6 +90,30 @@ fn backlog() -> Error {
     )
 }
 
+fn codex_command() -> Result<Command> {
+    use rustix::fs::{Access, access};
+    use std::env;
+
+    let home = crate::workspace::home()?;
+    // Desktop tools may omit the user's bin directory even when the service
+    // has it. Resolve just this executable, without changing the child's PATH.
+    let path = env::var_os("PATH").unwrap_or_default();
+    let program = env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .chain([home.join(".local/bin")])
+        .map(|dir| dir.join("codex"))
+        .find(|file| file.is_file() && access(file, Access::EXEC_OK).is_ok())
+        .ok_or_else(|| {
+            blocked(
+                "AGENT_HOST_UNAVAILABLE",
+                "Check for an executable codex on PATH or at $HOME/.local/bin/codex",
+            )
+        })?;
+    let mut command = Command::new(program);
+    command.current_dir(home);
+    Ok(command)
+}
+
 fn open(delivery: bool) -> Result<Server> {
     if !(cfg!(target_os = "macos")
         || cfg!(debug_assertions) && std::env::var_os("TH_TEST_CODEX_DIR").is_some())
@@ -99,10 +123,7 @@ fn open(delivery: bool) -> Result<Server> {
     if !delivery {
         rpc::check_host_access()?;
     }
-    let mut command = Command::new("codex");
-    if let Some(home) = std::env::var_os("HOME") {
-        command.current_dir(home);
-    }
+    let mut command = codex_command()?;
     let stop = Arc::new(AtomicBool::new(false));
     // The private delivery worker handles just one attempt and exits.
     if delivery {
