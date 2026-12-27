@@ -107,6 +107,31 @@ pub(super) fn try_lock(key: &str) -> Result<File> {
     workspace::lock(&lock_path(key)?)
 }
 
+// Only the lock pair can be retried. No write or host action is attempted
+// under a stale proof. Both guards are dropped before checking the UI again.
+fn after_window_proof(
+    mut acquire: impl FnMut() -> Result<(File, File)>,
+    wait: impl FnOnce() -> Result<(File, File)>,
+    refresh: impl FnOnce() -> Result<()>,
+) -> Result<(File, File)> {
+    match acquire() {
+        Err(e) if e.code == "BUSY" => {
+            drop(wait()?);
+            refresh()?;
+            acquire()
+        }
+        result => result,
+    }
+}
+
+pub(super) fn reply_guards(id: &str, refresh: impl FnOnce() -> Result<()>) -> Result<(File, File)> {
+    after_window_proof(
+        || Ok((try_lock("registry")?, try_lock(id)?)),
+        || Ok((lock("registry")?, lock(id)?)),
+        refresh,
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Binding {
@@ -409,10 +434,13 @@ impl Attempt {
             && (self.native_id.is_some() || self.turn_id.is_some())
             && matches!(self.stage.as_str(), "queued" | "running")
     }
-    pub fn observation_timed_out(&self) -> bool {
+    pub fn observation_deferred(&self) -> bool {
         self.submitted
-            && self.stage == "running"
-            && self.error.as_deref() == Some("AGENT_HOST_TIMEOUT")
+            && matches!(self.stage.as_str(), "submitting" | "running")
+            && matches!(
+                self.error.as_deref(),
+                Some("AGENT_HOST_TIMEOUT" | "AGENT_OBSERVATION_BUSY")
+            )
     }
     pub fn timed_out(&self) -> bool {
         self.has_receipt() && self.error.as_deref() == Some("AGENT_HOST_TIMEOUT")
@@ -765,3 +793,80 @@ fn restart_preserves_the_fractional_remainder_of_a_retry_deadline() {
 
 #[cfg(test)]
 mod team_tests;
+
+#[cfg(test)]
+mod window_reply_tests {
+    use super::*;
+
+    #[test]
+    fn an_observer_writing_either_file_requires_a_fresh_unlocked_proof() {
+        for name in ["registry", "request"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let registry = tmp.path().join("registry");
+            let request = tmp.path().join("request");
+            let writer = workspace::lock(&tmp.path().join(name)).unwrap();
+            let pair = || Ok((workspace::lock(&registry)?, workspace::lock(&request)?));
+            let mut checks = 0;
+            let guards = after_window_proof(
+                pair,
+                || {
+                    // End the real competing lock only after the nonblocking
+                    // acquisition has failed. No sleeps or scheduling assumptions.
+                    drop(writer);
+                    Ok((daemon::guard(&registry)?, daemon::guard(&request)?))
+                },
+                || {
+                    // A parallel fork can briefly retain a closed descriptor.
+                    // Check that both guards were dropped, then explicitly
+                    // release these test probes before the live nonblocking try.
+                    let r = daemon::guard(&registry)?;
+                    let q = daemon::guard(&request)?;
+                    q.unlock().unwrap();
+                    r.unlock().unwrap();
+                    checks += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(checks, 1);
+            assert_eq!(workspace::lock(&request).unwrap_err().code, "BUSY");
+            drop(guards);
+        }
+    }
+
+    #[test]
+    fn revoked_access_or_a_second_writer_cannot_reuse_the_initial_proof() {
+        for revoked in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let registry = tmp.path().join("registry");
+            let request = tmp.path().join("request");
+            let writer = workspace::lock(&request).unwrap();
+            let pair = || Ok((workspace::lock(&registry)?, workspace::lock(&request)?));
+            let mut held = None;
+            let e = after_window_proof(
+                pair,
+                || {
+                    drop(writer);
+                    Ok((daemon::guard(&registry)?, daemon::guard(&request)?))
+                },
+                || {
+                    if revoked {
+                        return Err(denied());
+                    }
+                    held = Some(daemon::guard(&request)?);
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(
+                e.code,
+                if revoked {
+                    "AGENT_ACCESS_REQUIRED"
+                } else {
+                    "BUSY"
+                }
+            );
+            assert!(daemon::guard(&registry).is_ok());
+        }
+    }
+}

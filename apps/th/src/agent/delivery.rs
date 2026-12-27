@@ -364,7 +364,7 @@ impl Workers {
     // checks while a user is working. A submitted attempt remains inspect-only.
     fn desktop_due(a: &Attempt, issued: u64, time: u64) -> bool {
         if a.stopped()
-            || !a.observation_timed_out()
+            || !a.observation_deferred()
                 && !matches!(a.error.as_deref(), Some("AGENT_HOST_PAUSED" | "BUSY"))
         {
             return false;
@@ -519,7 +519,11 @@ fn desktop_deferral_respects_age_and_never_resets_submission_or_stop() {
     assert!(Workers::desktop_due(&a, 100, a.updated + 60));
     assert!(a.submitted);
     a.error = Some("AGENT_HOST_TIMEOUT".into());
-    assert!(!Workers::desktop_due(&a, 100, u64::MAX));
+    // Interruptions after the durable press marker may only inspect the
+    // existing attempt, including after a second transient read failure.
+    assert!(Workers::desktop_due(&a, 100, u64::MAX));
+    a.error = Some("AGENT_OBSERVATION_BUSY".into());
+    assert!(Workers::desktop_due(&a, 100, u64::MAX));
     a.stage = "running".into();
     assert!(Workers::desktop_due(&a, 100, u64::MAX));
     a.error = Some("AGENT_HOST_PAUSED".into());

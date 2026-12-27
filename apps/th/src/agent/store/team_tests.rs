@@ -348,3 +348,42 @@ fn withdrawal_retirement_and_expiry_block_both_legs_before_session_access() {
         }
     }
 }
+
+#[test]
+fn current_input_checks_the_actual_observer_lease_before_comparing_snapshots() {
+    // Use one private HOME so no other test or application can touch the lease.
+    if std::env::var_os("TH_TEST_OBSERVER_LEASE").is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let name = std::thread::current().name().unwrap().to_owned();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("HOME", root.path())
+            .env("TH_TEST_OBSERVER_LEASE", "yes")
+            .args(["--exact", &name])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        return;
+    }
+    let [_, (_, mut r)] = pair(&hosts()[0], &hosts()[1], false);
+    let b = r.recipient.as_ref().unwrap().clone();
+    let mut a = Attempt::new();
+    a.stage = "running".into();
+    a.submitted = true;
+    r.question = Some(a.clone());
+    let mut observing = r.clone();
+    a.owner = Some(41);
+    a.process_group = Some(41);
+    let lease = a.lease().unwrap();
+    observing.question = Some(a);
+    let same = |old, new| super::super::same_input_record(old, new, false, &b);
+    assert!(same(&r, &observing));
+    lease.unlock().unwrap();
+    assert!(!same(&r, &observing));
+    assert!(same(&observing, &r));
+    assert_eq!(observing.shutdown(), Some(false));
+    assert_eq!(r.shutdown(), None);
+}

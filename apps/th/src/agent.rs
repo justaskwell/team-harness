@@ -341,6 +341,9 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
             );
             &permission_hint
         }
+        _ if to_window && a.is_some_and(store::Attempt::observation_deferred) => {
+            "The background window check was deferred. The daemon checks the same attempt without resending. Verify current_input in the original turn before acting."
+        }
         _ if to_window && problem == Some("AGENT_HOST_PAUSED") => {
             "Delivery is waiting for an available desktop. Preserve drafts and check pending decisions. Submitted attempts are only inspected."
         }
@@ -377,6 +380,39 @@ fn view(r: &Record, reg: &Registry, ready: bool) -> Value {
 fn participant(b: Option<&Binding>, r: &Record) -> bool {
     b.is_some_and(|v| r.sender.as_ref() == Some(v) || r.recipient.as_ref() == Some(v))
 }
+// A background observer can acquire or release its lease while Gemini
+// proves the exact current notification. A scheduling change is not a new
+// input. Every other receipt field, participant and grant must still match.
+fn normalize_observer(binding: &Binding, original: &store::Attempt, fresh: &mut store::Attempt) {
+    if fresh.updated < original.updated {
+        return;
+    }
+    fresh.updated = original.updated;
+    if binding.uses_window()
+        && original.submitted
+        && fresh.submitted
+        && binding.accepts_turn(original)
+        && binding.accepts_turn(fresh)
+    {
+        fresh.owner = original.owner;
+        fresh.process_group = original.process_group;
+        fresh.error.clone_from(&original.error);
+    }
+}
+
+// Inspect the real owner and process group before comparing snapshots.
+// Restoring the old owner first could hide a crash or invent a lost lease.
+fn same_input_record(r: &Record, fresh: &Record, reply: bool, b: &Binding) -> bool {
+    if fresh.shutdown().is_some() {
+        return false;
+    }
+    let mut comparable = fresh.clone();
+    if let (Some(original), Some(next)) = (r.attempt(reply), comparable.slot(reply)) {
+        normalize_observer(b, original, next);
+    }
+    comparable == *r
+}
+
 fn inspect(r: &Record, reg: &Registry, caller: Option<(Binding, Reader)>) -> Result<Value> {
     let reply = r.answer.is_some();
     if let Some((b, mut reader)) = caller
@@ -394,7 +430,7 @@ fn inspect(r: &Record, reg: &Registry, caller: Option<(Binding, Reader)>) -> Res
         && reg.authorized(r)
     {
         let current = reader.verify_input(&attempt.id, &r.body(reply), attempt.turn_id.as_deref());
-        let mut fresh = Record::get(r.id())?;
+        let fresh = Record::get(r.id())?;
         if fresh.sender != r.sender
             || fresh.recipient != r.recipient
             || fresh.route != r.route
@@ -404,14 +440,10 @@ fn inspect(r: &Record, reg: &Registry, caller: Option<(Binding, Reader)>) -> Res
         }
         let latest = Registry::load()?;
         let mut row = view(&fresh, &latest, daemon::listening());
-        // A worker may refresh its lease while the desktop answers. Compare the
-        // complete receipt except for a forward tick of this one timestamp.
-        if let Some(a) = fresh.slot(reply)
-            && a.updated >= attempt.updated
+        if row["authorized"] == true
+            && row["stage"] != "shutdown_uncertain"
+            && same_input_record(r, &fresh, reply, &b)
         {
-            a.updated = attempt.updated;
-        }
-        if fresh == *r && row["authorized"] == true && fresh.shutdown().is_none() {
             match current {
                 Ok(live) => row["current_input"] = json!(live),
                 Err(error) if row["blocker"].is_null() => {
@@ -496,6 +528,14 @@ fn receipt_caller(allow_owner: bool) -> Result<Option<(Binding, Reader)>> {
 // turn or a new submission needs its own verification.
 fn reply_evidence(a: &store::Attempt) -> (&str, Option<&str>, bool) {
     (&a.id, a.turn_id.as_deref(), a.submitted)
+}
+
+fn same_reply_target(original: &Record, fresh: &Record) -> bool {
+    original.question.as_ref().map(reply_evidence) == fresh.question.as_ref().map(reply_evidence)
+        && original.sender == fresh.sender
+        && original.recipient == fresh.recipient
+        && original.route == fresh.route
+        && original.exchange.same_request(&fresh.exchange)
 }
 
 fn verify_reply(
@@ -614,23 +654,29 @@ fn existing_with(
     } else {
         None
     };
-    // Never wait on the UI under the registry lock, or on a registry
-    // writer after a live UI check. Contention leaves the answer unsaved.
-    let acquire = if answer.is_some() && verified.as_ref().is_some_and(|v| v.0.uses_window()) {
-        store::try_lock
-    } else {
-        lock
-    };
-    let reg_lock = acquire("registry")?;
-    let request_lock = acquire(&id)?;
+    // A background observation can finish just as the live check returns.
+    // Drain that writer once, discard the proof and verify the same input
+    // again. No waiting for a writer after the final native check.
+    let (reg_lock, request_lock) =
+        if answer.is_some() && verified.as_ref().is_some_and(|v| v.0.uses_window()) {
+            store::reply_guards(&id, || {
+                let fresh = Record::get(&id)?;
+                if !same_reply_target(&initial, &fresh) || fresh.answer != initial.answer {
+                    return Err(stale());
+                }
+                verify_reply(
+                    &Registry::load()?,
+                    &fresh,
+                    verified.as_mut().ok_or_else(denied)?,
+                )
+            })?
+        } else {
+            (lock("registry")?, lock(&id)?)
+        };
     let reg = Registry::load()?;
     let mut r = Record::get(&id)?;
     if (!admitted && (r != initial || reg != first))
-        || op == "agent.reply"
-            && (r.question.as_ref().map(reply_evidence)
-                != initial.question.as_ref().map(reply_evidence)
-                || r.route != initial.route
-                || !r.exchange.same_request(&initial.exchange))
+        || op == "agent.reply" && !same_reply_target(&initial, &r)
         || r.sender != initial.sender
         || r.recipient != initial.recipient
     {

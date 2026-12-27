@@ -269,7 +269,7 @@ struct Desktop {
     }
 
     func run(target: Address, mode: String, notice: String, expected: String) throws {
-        if ["inspect", "send", "verify"].contains(mode), window.front == window.pid { throw Block.focus }
+        if ["inspect", "observe", "send", "verify"].contains(mode), window.front == window.pid { throw Block.focus }
         let original = try Address(page())
         if original.thread == target.thread && original != target { throw Block.identity }
         if original != target {
@@ -288,7 +288,7 @@ struct Desktop {
                 status = "verified"
             case "verify": status = "verified"
             case "send": status = try send(target, notice)
-            case "inspect", "current": status = try state(target, notice)
+            case "inspect", "observe", "current": status = try state(target, notice)
             default: throw Block.target
             }
             print(token, status)
@@ -301,6 +301,12 @@ struct Desktop {
         let env = ProcessInfo.processInfo.environment
         guard let pid = pid_t(env["TH_PID"] ?? ""),
             let parent = pid_t(env["TH_PARENT_PID"] ?? "") else { throw Block.identity }
+        // Before an observer has the window lock, even a read of the UI is
+        // forbidden. Its parent will never send a press permit on this pipe.
+        if env["TH_MODE"] == "observe" {
+            FileHandle.standardOutput.write(Data("observe\n".utf8))
+            guard readLine() == "inspect" else { exit(1) }
+        }
         try Desktop(pid, parent: parent).run(
             target: Address(thread: env["TH_THREAD"] ?? "", project: env["TH_PROJECT"] ?? ""),
             mode: env["TH_MODE"] ?? "", notice: env["TH_NOTICE"] ?? "", expected: env["TH_ACCOUNT"] ?? "")

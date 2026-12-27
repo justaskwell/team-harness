@@ -223,12 +223,11 @@ impl Binding {
     }
 
     pub fn accepts_turn(&self, attempt: &Attempt) -> bool {
-        // A timed-out observation cannot authorize a reply. Leave only
+        // A deferred observation cannot authorize a reply. Leave only
         // a previously observed live window eligible for a fresh proof.
         !self.requires_live_turn()
             || attempt.stage == "running"
-                && (attempt.error.is_none()
-                    || self.uses_window() && attempt.observation_timed_out())
+                && (attempt.error.is_none() || self.uses_window() && attempt.observation_deferred())
     }
 
     // Only a same-application local caller may reject a known stale target early.
@@ -304,6 +303,50 @@ impl Binding {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn current_window_proof_survives_only_non_authoritative_observer_changes() {
+        let window: Binding = serde_json::from_value(address(&gemini(10))).unwrap();
+        let codex: Binding = serde_json::from_value(address(&json!("codex"))).unwrap();
+        let mut original = Attempt::new();
+        original.submitted = true;
+        original.stage = "running".into();
+        let mut held = original.clone();
+        held.owner = Some(101);
+        held.process_group = Some(101);
+        let same = |b, a, mut next: Attempt| {
+            super::super::normalize_observer(b, a, &mut next);
+            &next == a
+        };
+        assert!(same(&window, &original, held.clone()));
+        assert!(!same(&codex, &original, held.clone()));
+        for error in ["AGENT_OBSERVATION_BUSY", "AGENT_HOST_TIMEOUT"] {
+            let mut released = original.clone();
+            released.updated += 1;
+            released.error = Some(error.into());
+            assert!(same(&window, &held, released));
+        }
+        for error in [
+            "AGENT_ACCESS_REQUIRED",
+            "AGENT_HOST_STOPPED",
+            "AGENT_SHUTDOWN_UNCERTAIN",
+            "AGENT_HOST_PAUSED",
+            "AGENT_HOST_APPROVAL",
+            "AGENT_HOST_UNSUPPORTED",
+        ] {
+            let mut blocked = held.clone();
+            blocked.error = Some(error.into());
+            assert!(!same(&window, &original, blocked));
+        }
+        let mut different = held.clone();
+        different.id = crate::agent::store::uuid();
+        assert!(!same(&window, &original, different));
+        for stage in ["completed", "pending_approval", "stopped", "submitting"] {
+            let mut changed = held.clone();
+            changed.stage = stage.into();
+            assert!(!same(&window, &original, changed));
+        }
+    }
 
     fn address(host: &Value) -> Value {
         json!({"thread":"13c7411d-10fd-4541-9941-5b24eaf5bd2a", "cwd":"/work", "project":"/work",

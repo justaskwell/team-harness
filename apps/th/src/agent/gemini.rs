@@ -122,7 +122,7 @@ fn response(value: &[u8], expected: &str) -> Result<(String, String)> {
 fn valid_input(mode: &str, notice: &str) -> bool {
     match mode {
         "caller" | "verify" => notice.is_empty(),
-        "current" | "inspect" | "send" => {
+        "current" | "inspect" | "observe" | "send" => {
             notice.starts_with("[th] ")
                 && notice.len() <= 1024
                 && !notice.contains(char::is_control)
@@ -175,10 +175,18 @@ fn checked(out: &std::process::Output, expected: &str) -> Result<(String, String
 
 // A slow read does not change the identity or support status of the
 // application. This path never presses Send and grants no input authority.
+fn read_timeout(step: &str) -> Error {
+    Error::new(
+        4,
+        "AGENT_HOST_TIMEOUT",
+        "The Gemini window check timed out. Inspect the original request before any further action.",
+    )
+    .data(json!({"step":step}))
+}
+
 fn read_error(e: &Error) -> Error {
     if e.code == "COMMAND_TIMEOUT" {
-        Error::new(4,"AGENT_HOST_TIMEOUT","The Gemini window check timed out. Inspect the original request before any further action.")
-            .data(json!({"step":"window_read"}))
+        read_timeout("window_read")
     } else {
         problem("adapter")
     }
@@ -277,6 +285,29 @@ pub(super) fn deliver(
     history_only: bool,
 ) -> Result<()> {
     let _guard = j.lock()?;
+    if history_only || d.submitted {
+        return dispatch(j, history_only, d.submitted, |_| {
+            let cmd = adapter(b, "observe", d.body)?;
+            let mut window = None;
+            let out = worker::observe(cmd, || {
+                // The interpreter is ready. Yield to a foreground proof instead
+                // of occupying its window while loading the Swift toolchain.
+                window = Some(super::store::try_lock("gemini-window").map_err(|e| {
+                    if e.code == "BUSY" {
+                        Error::new(
+                            4,
+                            "AGENT_OBSERVATION_BUSY",
+                            "Waiting to inspect the original Gemini turn.",
+                        )
+                    } else {
+                        e
+                    }
+                })?);
+                j.check()
+            })?;
+            checked(&out, &b.account).map(|v| v.1)
+        });
+    }
     let _ui = lock("gemini-window")?;
     dispatch(j, history_only, d.submitted, |grant| {
         let Some(grant) = grant else {
@@ -668,9 +699,53 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires Apple Swift, stops before desktop access"]
+    fn swift_observer_needs_the_parent_before_ax() {
+        let mut cmd = Command::new("/usr/bin/swift");
+        cmd.args(["-e", SWIFT])
+            .env("TH_MODE", "observe")
+            .env("TH_PID", "0")
+            .env("TH_PARENT_PID", "0");
+        let mut called = false;
+        let e = worker::observe(cmd, || {
+            called = true;
+            Err(problem("busy"))
+        })
+        .unwrap_err();
+        assert!(called);
+        assert_eq!(e.code, "AGENT_HOST_PAUSED");
+    }
+
+    #[test]
+    #[ignore = "replays a 15 second cold startup and a two second native read"]
+    fn cold_observer_does_not_resubmit_or_lose_its_read_budget() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c").arg(
+            r#"
+            sleep 15
+            echo observe
+            read -r ack && test "$ack" = inspect || exit 2
+            sleep 2
+            echo completed
+        "#,
+        );
+        let log = Log::default();
+        let mut test = Some(cmd);
+        dispatch(&log, false, true, |grant| {
+            assert!(grant.is_none());
+            let out = worker::observe(test.take().unwrap(), || Ok(()))?;
+            assert!(out.status.success());
+            Ok(String::from_utf8(out.stdout).unwrap().trim().into())
+        })
+        .unwrap();
+        assert_eq!(*log.0.borrow(), ["completed"]);
+    }
+
     #[test]
     fn only_bounded_single_line_notifications_reach_the_adapter() {
-        for mode in ["send", "inspect", "current"] {
+        for mode in ["send", "inspect", "observe", "current"] {
             assert!(valid_input(mode, "[th] local Question"));
             for invalid in ["", "private message", "[th] first\nsecond", "[th] text\0"] {
                 assert!(!valid_input(mode, invalid));
