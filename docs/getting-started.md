@@ -92,6 +92,38 @@ The template includes `AGENTS.md`, `README.md`, `.gitignore`, `repositories.yaml
 
 **Check intentional deletions before applying.** Fill uses the bundled defaults for every missing path. To recover a customized version, restore it from Git first. Fill leaves the index and history untouched. Review any local changes before publishing. After an interruption, preview again to see what remains.
 
+## Map shared files and directories to local paths
+
+To expose the same instructions and Skills at several paths, add `path-mappings.yaml` at the team workspace root. Both paths are relative to that root. For example, for a team that already shares `AGENTS.md` and at least one Skill:
+
+```yaml
+mappings:
+  - source: AGENTS.md
+    target: CLAUDE.md
+  - source: .agents/skills
+    target: .claude/skills
+```
+
+The client infers the source type from the selected team version. A file has an exact entry. A directory has shared files beneath it. Team `th init` and `th sync` verify the local type, create missing parents and make relative links. This example creates `CLAUDE.md -> AGENTS.md` and `.claude/skills -> ../.agents/skills`. The client runs no team scripts for this step.
+
+**Review the source and destination together.** A directory link exposes all local contents, including unpublished files. Check which files the consuming tool will load or execute. Editing through a link can change the source. If the team already tracks `CLAUDE.md` or files under `.claude/skills/`, keep them until the team has reviewed a migration.
+
+- Declare up to 32 mappings. Multiple targets can share a source. Keep targets separate from shared files, mapped source directories and other targets.
+- Use portable workspace paths. Absolute paths, traversal, Git metadata, `.local/`, `.worktrees/`, `repositories/`, the declaration itself and chained mappings are excluded.
+- Review with `th publish path-mappings.yaml --dry-run` at the workspace root. Include new sources in the selection. Share the declaration and sources through Git. Only the client creates links.
+- Older clients receive the declaration without creating links. For checkouts also used by older clients, list local targets in `.gitignore`, such as `/.claude/skills` without a trailing slash. Run `th sync` on the publisher's machine too.
+
+To preview a downloaded version, run `th sync --fetch-only` followed by `th sync --dry-run --json`. Neither creates links. Inspect `data.mappings` after sync or `data.team.mappings` after init. Adopting the Git revision can succeed even if a link needs attention.
+
+| Status | Meaning or next step |
+| --- | --- |
+| `would_create`, `created`, `ready` | Planned, new or matching link. |
+| `conflict`, `blocked` | Existing files and links stay in place. Check the target, parent directories, nested checkouts and permissions. |
+| `local_changes`, `source_unavailable` | Compare the local declaration and source type with the adopted version. |
+| `check_failed`, `record_failed` | Check the declaration, shared paths and local workspace metadata. Links may already exist after a record failure. |
+
+Rerun `th sync` after resolving a conflict, even if the revision is unchanged. Changing or removing a declaration preserves existing links. The private scan cache in `.git/th/path-mappings.json` remembers verified destinations and exact link text. Automatic discovery skips matching untracked links. Explicitly selecting a link for publication or redirecting it to an unrelated source still triggers a conflict. Review retained links separately before reusing their paths.
+
 ## Use a Skill across projects
 
 From an initialized personal or team workspace, run `th skill install` to choose by number. Enter several numbers separated by spaces or commas. Press Enter on an empty line to cancel. For an explicit selection, run these commands in the workspace or use `th --workspace <root> skill install <name>` from another project.

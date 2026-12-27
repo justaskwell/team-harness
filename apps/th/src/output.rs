@@ -585,6 +585,8 @@ pub fn list(op: &str, data: Value) -> String {
         "sync" if data["changed"].is_boolean() && data["adopted"].is_string() => {
             let mut out = if data["changed"] == true {
                 String::from("Updated to the team version.\n")
+            } else if data["mappings"].is_array() {
+                String::from("Team revision unchanged.\n")
             } else {
                 String::from("No workspace changes.\n")
             };
@@ -611,6 +613,14 @@ pub fn list(op: &str, data: Value) -> String {
                     };
                     let _ = writeln!(out, "{reason} Run {}", command_line(args));
                 }
+            }
+            for row in data["mappings"].as_array().into_iter().flatten() {
+                let _ = writeln!(
+                    out,
+                    "Mapping {}  {}",
+                    cell(&row["target"]),
+                    cell(&row["status"])
+                );
             }
             if data["latest"] != data["adopted"] {
                 out.push_str("A newer team version is available. Run th sync to get it.\n");

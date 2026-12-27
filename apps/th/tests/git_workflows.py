@@ -29,7 +29,8 @@ def configured_home(root, owner, url):
 
 
 class Profile:
-    def __init__(self, root, name, server):
+    def __init__(self, root, name, server, binary=None):
+        self.binary = binary or sys.argv[1]
         url = f"http://127.0.0.1:{server.server_port}"
         self.home = configured_home(root, name, url)
         self.root = self.home / "team"
@@ -41,7 +42,7 @@ class Profile:
         self.th("init", str(self.root), "--team", "team")
 
     def th(self, *args, exit_code=0, cwd=None):
-        r = subprocess.run([sys.argv[1], *args, "--json"], env=self.env,
+        r = subprocess.run([self.binary, *args, "--json"], env=self.env,
                            cwd=cwd or (self.root if self.root.exists() else self.home),
                            capture_output=True, timeout=180, stdin=subprocess.DEVNULL)
         assert r.returncode == exit_code, (args, r.returncode, r.stdout, r.stderr)
@@ -390,6 +391,109 @@ def existing_snapshot(base, server, fixture, binary):
     assert fixture.sends == 1
 
 
+def path_mappings(base, server):
+    author = Profile(base, "writer", server)
+    member = Profile(base, "reader", server)
+    # Only declared links can be skipped by ordinary Git discovery.
+    unrelated = member.root / "docs/unrelated-link"
+    unrelated.parent.mkdir(exist_ok=True)
+    unrelated.symlink_to("../AGENTS.md")
+    member.th("status", exit_code=4)
+    assert os.readlink(unrelated) == "../AGENTS.md"
+    unrelated.unlink()
+    config = "path-mappings.yaml"
+    declaration = author.root / config
+    declaration.write_text("mappings: [{source: AGENTS.md, target: ../outside}]")
+    author.th("publish", config, "--dry-run", exit_code=2)
+    declaration.write_text("""mappings:
+  - source: .agents/skills
+    target: .claude/skills
+  - source: .agents/skills
+    target: .other/skills
+  - source: AGENTS.md
+    target: CLAUDE.md
+  - source: .agents/skills/mapped/SKILL.md
+    target: docs/linked/reference.md
+""")
+    package = ".agents/skills/mapped/SKILL.md"
+    source = author.root / package
+    source.parent.mkdir(parents=True)
+    source.write_text("---\nname: mapped\ndescription: Test directory mappings\n---\nRead this.\n")
+    # The selected version must contain all sources.
+    author.th("publish", config, "--dry-run", exit_code=2)
+    author.confirm(author.preview(config, package))
+    # Exercise a real older client when its debug executable is supplied.
+    if prior := os.environ.get("TH_TEST_MAPPING_LEGACY"):
+        legacy = Profile(base, "legacy", server, binary=prior)
+        legacy.th("sync")
+        assert (legacy.root / config).read_bytes() == declaration.read_bytes()
+        assert not (legacy.root / "CLAUDE.md").is_symlink()
+        assert not legacy.th("status")["items"]
+        legacy.binary = sys.argv[1]
+        assert legacy.th("sync")["mappings"][0]["status"] == "created"
+        assert (legacy.root / "CLAUDE.md").samefile(legacy.root / "AGENTS.md")
+    # Publishing another file must also respect the adopted declaration.
+    tracked = author.root / ".other/skills/README.md"
+    tracked.parent.mkdir(parents=True)
+    tracked.write_text("keep")
+    author.th("publish", ".other/skills/README.md", "--dry-run", exit_code=2)
+    assert tracked.read_text() == "keep"
+    link = member.root / ".claude/skills"
+    other = member.root / ".other/skills"
+    other.mkdir(parents=True)
+    (other / "keep").write_text("local")
+    member.th("sync", "--fetch-only")
+    preview = member.th("sync", "--dry-run")["mappings"]
+    assert [r["status"] for r in preview] == ["would_create", "conflict", "would_create", "would_create"], preview
+    cache = member.root / ".git/th/path-mappings.json"
+    assert not cache.exists()
+    assert not link.parent.exists()
+    assert not (member.root / "CLAUDE.md").is_symlink()
+    assert not (member.root / "docs/linked").exists()
+    rows = member.th("sync")["mappings"]
+    assert [r["status"] for r in rows] == ["created", "conflict", "created", "created"], rows
+    assert [r["kind"] for r in rows] == ["directory", "directory", "file", "file"]
+    assert os.readlink(member.root / "CLAUDE.md") == "AGENTS.md"
+    reference = member.root / "docs/linked/reference.md"
+    assert os.readlink(reference) == "../../.agents/skills/mapped/SKILL.md"
+    assert reference.read_text() == source.read_text()
+    assert os.readlink(link) == "../.agents/skills"
+    assert (link / "mapped/SKILL.md").read_text() == source.read_text()
+    assert (other / "keep").read_text() == "local"
+    recorded = json.loads(cache.read_text())["links"]
+    assert recorded[".claude/skills"] == "../.agents/skills" and ".other/skills" not in recorded
+    cache_id = cache.stat().st_ino
+    assert member.th("sync")["mappings"][0]["status"] == "ready"
+    assert cache.stat().st_ino == cache_id
+    assert not member.th("status")["items"]
+    member.th("publish", "docs/linked/reference.md", "--dry-run", exit_code=4)
+    member.th("sync", "--fetch-only")
+    fresh = Profile(base, "fresh", server)
+    assert (fresh.root / ".other/skills").samefile(fresh.root / ".agents/skills")
+    assert (fresh.root / "CLAUDE.md").samefile(fresh.root / "AGENTS.md")
+    # Losing the local scan cache must not break discovery or authorize cleanup.
+    fresh_cache = fresh.root / ".git/th/path-mappings.json"
+    fresh_cache.unlink()
+    assert not fresh.th("status")["items"]
+    assert not fresh_cache.exists()
+    fresh.th("sync")
+    assert fresh_cache.is_file()
+    (member.root / config).write_text("mappings: [{source: AGENTS.md, target: .private/skills}]")
+    assert member.th("sync", "--dry-run")["mappings"][0]["status"] == "local_changes"
+    assert member.th("sync")["mappings"][0]["status"] == "local_changes"
+    assert not (member.root / ".private").exists()
+    declaration.unlink()
+    author.confirm(author.preview(config))
+    fresh.th("sync")
+    assert (fresh.root / ".other/skills").is_symlink()
+    assert not fresh.th("status")["items"]
+    retained = fresh.root / "docs/linked/reference.md"
+    retained.unlink()
+    retained.symlink_to("../../AGENTS.md")
+    fresh.th("status", exit_code=4)
+    assert os.readlink(retained) == "../../AGENTS.md"
+
+
 def flows(base, server, fixture):
     a, b = Profile(base,"alex",server), Profile(base,"blair",server)
     assert not a.git("status", "--porcelain")
@@ -623,6 +727,7 @@ def flows(base, server, fixture):
     nested_sources(b)
     interrupted_publication(b, fixture)
     oversized_publication(b, fixture)
+    path_mappings(base, server)
     for user in [a,b]:
         user.git("fsck","--strict","--no-dangling")
         assert not user.git("remote")

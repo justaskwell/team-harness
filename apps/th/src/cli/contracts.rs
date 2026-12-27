@@ -234,7 +234,7 @@ fn checkout_variants(id: &str) -> Vec<Value> {
                 "dry-run",
                 &[
                     CHECKOUT,
-                    "mode:string base:string? head:string? has_personal_commits:boolean target:string? downloaded:string? verified:string? differences_known:boolean adoption_pending:boolean would_adopt:boolean? warnings?:array remote_error?:string incoming?:string local_overlap?:array",
+                    "mode:string base:string? head:string? has_personal_commits:boolean target:string? downloaded:string? verified:string? differences_known:boolean adoption_pending:boolean would_adopt:boolean? mappings?:array warnings?:array remote_error?:string incoming?:string local_overlap?:array",
                 ],
             ),
             variant(
@@ -248,7 +248,7 @@ fn checkout_variants(id: &str) -> Vec<Value> {
                 "adopt",
                 &[
                     CHECKOUT,
-                    "target?:string downloaded:string? adopted:string changed:boolean updated_paths?:array schedules?:array head:string latest:string recovery_ref?:string? agents_md?:boolean skills_directory?:boolean secrets?:object",
+                    "target?:string downloaded:string? adopted:string changed:boolean updated_paths?:array schedules?:array head:string latest:string recovery_ref?:string? agents_md?:boolean skills_directory?:boolean mappings?:array secrets?:object",
                 ],
             ),
         ],

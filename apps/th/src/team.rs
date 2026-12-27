@@ -3,6 +3,7 @@
 mod adopt;
 mod git;
 mod impact;
+mod mappings;
 mod publish;
 mod transport;
 mod view;
@@ -118,6 +119,13 @@ pub fn run(
                 crate::secrets::refresh(&connection.record, false, || ctx.session_token())
             });
             let mut result = ctx.sync(m, op == "init");
+            if updating
+                && let Ok(v) = &mut result
+                && let Some(id) = v["adopted"].as_str()
+            {
+                let report = ctx.apply_mappings(id);
+                mappings::attach(v, report);
+            }
             if let Some(report) = secrets {
                 let report = crate::secrets::after_sync(&connection.record, report);
                 match &mut result {
@@ -159,6 +167,18 @@ impl Team<'_> {
             server: c.server.clone(),
         })
     }
+    fn preview_checkout(&self, info: &mut Value, target: &str) -> Result<()> {
+        let incoming = self.entries(Some(target))?;
+        let view = self.view(&[], Some(&incoming))?;
+        mappings::attach(info, self.mapping_report(&incoming, Some(&view.team)));
+        let overlap: Vec<_> = view
+            .incoming(&incoming)
+            .filter(|p| view.changed(p))
+            .collect();
+        info["local_overlap"] = json!(overlap);
+        Ok(())
+    }
+
     fn sync(&self, m: &ArgMatches, init: bool) -> Result<Value> {
         let base = self.reference(BASE)?;
         let published = self.reference(PUBLISHED)?;
@@ -192,13 +212,7 @@ impl Team<'_> {
             }
             if known && let (Some(a), Some(b)) = (&base, &published) {
                 info["incoming"] = json!(self.patch(a, b)?);
-                let incoming = self.entries(Some(b))?;
-                let view = self.view(&[], Some(&incoming))?;
-                let overlap: Vec<_> = view
-                    .incoming(&incoming)
-                    .filter(|p| view.changed(p))
-                    .collect();
-                info["local_overlap"] = json!(overlap);
+                self.preview_checkout(&mut info, b)?;
             }
             return Ok(info);
         }
