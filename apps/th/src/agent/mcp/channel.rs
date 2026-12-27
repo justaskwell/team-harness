@@ -64,20 +64,72 @@ impl Check {
             (STATUS, Arguments::Empty {}) => {}
             _ => return None,
         }
-        let state = match self {
-            Self::Idle => "idle",
-            Self::Pending { .. } => "pending",
-            Self::Observed => "receipt_observed",
-            Self::Expired => "expired",
+        // A probe can receive a valid return even when peer messaging is blocked.
+        let (state, guidance) = match self {
+            Self::Idle => (
+                "idle",
+                "No check has started on this connection. Verify the host's channel opt-in before testing.",
+            ),
+            Self::Pending { .. } => (
+                "pending",
+                "Waiting for a matching receipt. Peer permissions do not affect this check. Do not retry.",
+            ),
+            Self::Observed => (
+                "receipt_observed",
+                "This connection returned the challenge. The check cannot verify a native turn or grant peer access.",
+            ),
+            Self::Expired => (
+                "expired",
+                "No matching receipt arrived in time. Check session channel opt-in and any pending approval. The cause is unknown. Do not resend.",
+            ),
         };
-        Some(json!({"state":state,"window_seconds":WINDOW.as_secs(),
-            "verified_identity":false,"authorized":false,"delivery":"blocked"}))
+        Some(json!({
+            "state":state,"window_seconds":WINDOW.as_secs(),"guidance":guidance,
+            "peer":{"verified_identity":false,"authorized":false,"delivery":"blocked"}
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_after_silence_reports_only_missing_receipt_and_never_resends() {
+        let now = Instant::now();
+        let mut check = Check::Idle;
+        let mut event = None;
+        let pending = check
+            .call(START, Arguments::Empty {}, now, &mut event)
+            .unwrap();
+        let notice = event.take().unwrap();
+        assert_eq!(pending["state"], "pending");
+        assert!(
+            !pending
+                .to_string()
+                .contains(notice["params"]["meta"]["challenge"].as_str().unwrap())
+        );
+        assert_eq!(pending["peer"]["delivery"], "blocked");
+        assert!(pending.get("delivery").is_none());
+
+        // The first call after the live test window was status, with no receipt in between.
+        let observed = now + Duration::from_secs(166);
+        for _ in 0..2 {
+            let report = check
+                .call(STATUS, Arguments::Empty {}, observed, &mut event)
+                .unwrap();
+            assert_eq!(report["state"], "expired");
+            assert_eq!(report["window_seconds"], 120);
+            assert!(
+                report["guidance"]
+                    .as_str()
+                    .unwrap()
+                    .contains("No matching receipt")
+            );
+            assert_eq!(report["peer"], pending["peer"]);
+            assert!(event.is_none());
+        }
+    }
 
     #[test]
     fn a_dropped_event_expires_without_retry_or_authorization() {
@@ -107,7 +159,7 @@ mod tests {
             .call(STATUS, Arguments::Empty {}, boundary, &mut event)
             .unwrap();
         assert_eq!(report["state"], "expired");
-        assert_eq!(report["authorized"], false);
+        assert_eq!(report["peer"]["authorized"], false);
         assert!(event.is_none());
     }
 

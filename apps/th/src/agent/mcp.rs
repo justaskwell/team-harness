@@ -65,7 +65,7 @@ impl Endpoint {
         if matches!(self, Self::Channel(_)) {
             result["capabilities"]["experimental"] = json!({"claude/channel":{}});
             result["instructions"] = json!(
-                "Start a channel check only at the user's request. Acknowledge only a live event from this server with th_channel_receipt and its challenge attribute. No other actions."
+                "Start a channel check only at the user's request. Acknowledge only a live event from this server with th_channel_receipt and its challenge attribute. Report the check's state separately from peer permissions. No other actions."
             );
         }
         result
@@ -259,6 +259,25 @@ mod tests {
             expected_calls
         );
         results
+    }
+
+    #[test]
+    fn channel_handshake_only_advertises_a_notification_capable_revision() {
+        for (offer, selected) in [
+            ("2025-06-18", "2025-06-18"),
+            ("2025-11-25", "2025-11-25"),
+            ("2026-07-28", "2025-11-25"),
+        ] {
+            let wire = format!("{}\n{}\n", init(offer), ready());
+            let mut output = Vec::new();
+            serve(wire.as_bytes(), &mut output, Endpoint::channel()).unwrap();
+            let response: Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(response["result"]["protocolVersion"], selected);
+            assert_eq!(
+                response["result"]["capabilities"],
+                json!({"tools":{},"experimental":{"claude/channel":{}}})
+            );
+        }
     }
 
     #[test]

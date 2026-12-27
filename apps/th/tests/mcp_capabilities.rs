@@ -176,8 +176,12 @@ fn channel_probe_is_separate_single_use_and_never_authorizes_a_peer() {
         assert_eq!(v["result"]["isError"], false);
         let r: Value =
             serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(r["verified_identity"], false);
-        assert_eq!(r["delivery"], "blocked");
+        assert_eq!(
+            r["peer"],
+            json!({"delivery":"blocked","authorized":false,"verified_identity":false})
+        );
+        assert!(r.get("delivery").is_none());
+        assert!(r["guidance"].is_string());
         r["state"].clone()
     };
     send(call(3, "th_channel_status", json!({})));

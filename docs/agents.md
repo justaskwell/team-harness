@@ -43,7 +43,7 @@ Use a dedicated test project and a build that lists `--channel-stdio` in `th age
 2. For an approved diagnostic, request `th_channel_check` once. It asks Claude Code for [explicit user interaction](https://code.claude.com/docs/en/mcp) and can consume model usage. Connecting or listing tools emits nothing. The check writes one synthetic notification with a fresh challenge. It accepts no message body and requests no permission relay.
 3. Only a live event from that server should elicit `th_channel_receipt` with the challenge. Never paste it. Use `th_channel_status` on the same connection to distinguish `idle`, `pending`, `receipt_observed` and `expired`. The window closes after 120 seconds. Restarting loses the pending check. Do not automatically repeat an unresolved check.
 
-A receipt proves only that the client returned this connection's value. A missing receipt can also mean a tool was declined or a turn stopped. Neither result identifies a person, project or conversation. The server cannot register a peer, relay a real question, approve a command or invoke a runner. No Claude diagnostic submits text through Accessibility.
+Read `state` for the channel check. The separate `peer.delivery` field stays `blocked` even after a valid receipt because this diagnostic cannot register a peer or authorize messages. A receipt proves only that the client returned this connection's value. If the check expires, verify the session's channel opt-in and any pending tool approval before another trial. The host can silently drop an event while MCP tools continue to work. No Claude diagnostic submits text through Accessibility.
 
 ### Check a Claude Chat address
 
