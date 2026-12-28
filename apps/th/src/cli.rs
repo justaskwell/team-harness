@@ -540,6 +540,26 @@ pub fn allows_workspace(id: &str) -> bool {
         )
 }
 
+fn resident_scope(id: &str, v: &mut Value) {
+    if id.starts_with("agent.") || id.starts_with("daemon.") {
+        v["workspace_required"] = json!(false);
+        v["scope"] = json!("os_user");
+        if id.starts_with("agent.") {
+            v["team_scope"] = json!(
+                "ChatGPT via Codex and Gemini Desktop support explicit --team on registration, discovery or send. Claude Desktop Code uses a team alias through approved project MCP. Existing exchanges retain their original route."
+            );
+            if !matches!(id, "agent.capabilities" | "agent.probe") {
+                v["max_text_bytes"] = json!(th_mailbox::MAX_TEXT);
+            }
+            if id == "agent.recover" {
+                v["terminal_only"] = json!(["retry-stopped"]);
+            } else if id == "agent.reply" {
+                v["terminal_only"] = json!(["committed-attempt"]);
+            }
+        }
+    }
+}
+
 fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
     if reviewed {
         let mut required = vec!["review"];
@@ -598,21 +618,7 @@ fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
             _ => {}
         }
     }
-    if id.starts_with("agent.") || id.starts_with("daemon.") {
-        v["workspace_required"] = json!(false);
-        v["scope"] = json!("os_user");
-        if id.starts_with("agent.") {
-            v["team_scope"] = json!(
-                "ChatGPT via Codex supports explicit --team on registration, discovery or send. Gemini Desktop is local only. Other operations retain the original route."
-            );
-            v["max_text_bytes"] = json!(th_mailbox::MAX_TEXT);
-            if id == "agent.recover" {
-                v["terminal_only"] = json!(["retry-stopped"]);
-            } else if id == "agent.reply" {
-                v["terminal_only"] = json!(["committed-attempt"]);
-            }
-        }
-    }
+    resident_scope(id, v);
     if id.starts_with("schedule.") {
         v["workspace_required"] = json!(true);
         if effect(id) == "inspect" || matches!(id, "schedule.run" | "schedule.enable") {
@@ -647,7 +653,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     let mut v = json!({"action_kind":if reviewed {"reviewed"}else{"direct"},"id":id,"group":if id.starts_with("operator.") {"operator"} else {"member"},"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
     "interaction":match id {
     "agent.status"|"agent.cancel"|"agent.recover"|"agent.unregister"=>"verified participant or one attended owner decision",
-    "agent.register"|"agent.find"|"agent.ask"|"agent.tell"|"agent.reply"|"agent.inbox"=>"verified desktop conversation",
+    "agent.register"|"agent.find"|"agent.ask"|"agent.tell"|"agent.reply"|"agent.inbox"|"agent.peer-stdio"=>"verified desktop conversation",
     "login"=>"browser authorization may be required",
     "skill.install"=>"optional terminal selection, explicit names or --all for automation",
     "init"=>"may prompt to replace a stale registration in a terminal",
@@ -664,38 +670,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
         v["output_schema"] = contracts::output_schema(id);
         v["arguments"] = arguments(c, id);
         forms(c, id, reviewed, &mut v);
-        v["recovery"] = json!(match id {
-            "secret.set" | "secret.delete" =>
-                "Check the current team and revision with th sync and th secret list before retrying a write.",
-            "run" | "secret.get" | "secret.list" =>
-                "Check the registered team and th sync. If a program already started, verify its effects before retrying.",
-            id if id.starts_with("daemon.") =>
-                "Check th daemon status before changing startup policy.",
-            id if id.starts_with("agent.") =>
-                "Inspect the original exchange with th agent status ID. Reconcile uncertain effects before any retry.",
-            id if id.starts_with("schedule.") =>
-                "Inspect schedule status and logs before retrying. Check changed inputs before authorizing the task again.",
-            "skill.install" =>
-                "Inspect skill list and conflict items. Review both sources before replacing a known link with --replace-from. Recheck after any failure.",
-            "skill.uninstall" =>
-                "Check skill list and doctor. Only links to the selected workspace can be removed.",
-            "init" =>
-                "For STALE_REGISTRATION, verify the target, run forget_args with --json, then retry_args with --json. Never drop the --stale guard.",
-            "workspace.forget" =>
-                "Check workspace list. Run init on a preserved root to register it again. Stop if the local ID or directory changed.",
-            "publish" => "Run th status to check the original request before retrying.",
-            "sync" =>
-                "Inspect status and resume from the last verified state in the same workspace.",
-            "member.invite" | "member.revoke" =>
-                "Verify member invitations before trying another write.",
-            "member.leave" | "member.role" | "member.remove" =>
-                "Read back membership before another change.",
-            "operator.bootstrap" =>
-                "Repeat the same command in the original home to check the saved Workspace ID before retrying creation.",
-            "login" => "Use a personal terminal for authorization. Check whoami before retrying.",
-            "update" => "Check the active version before trying the official installer.",
-            _ => "Check the target, inputs and reported blockers before retrying.",
-        });
+        v["recovery"] = recovery_guidance(id);
         v["output"] = json!(match id {
             "run" =>
                 "team, revision, last access check, names, collisions and launch status. Existing environment values win for collisions, even when empty. No child output in JSON mode.",
@@ -721,6 +696,12 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 "workspace, project_entries, instructions, official_skill, skill_summary, skills, warnings and local tool status. Observed entries do not prove host loading. Each skills[].guide locates SKILL.md. Each skills[].readiness includes static references, tools and an unexecuted check. With --skill, inspect matching sources, schedules and declared team Secrets.",
             "publish" =>
                 "selected changes and skill_impact for the proposed tree, a saved review, an unchanged result or a publication receipt. Check th status after interruption.",
+            "agent.peer-stdio" =>
+                "MCP stdio. Offers registration, discovery, ask, status, reply and retirement for a verified local Claude Desktop Code root. Each team requires separate enrollment.",
+            "agent.probe" =>
+                "With --conversation, report the visible address match and missing evidence. With --channel-stdio, serve an isolated transport check over MCP. With --bundle, inspect a signed Zed installation. No probe verifies identity or authorizes delivery.",
+            "agent.capabilities" =>
+                "Build support by desktop mode and independent-check provider. With --mcp-stdio, serve only th_capabilities over JSON-RPC. Runtime identity and permission remain unchecked.",
             "status" => "versions, changes, preview, receipt or operation blockers",
             "init" =>
                 "path, local_id, mode and created, or a stale registration with forget_args and retry_args",
@@ -812,4 +793,41 @@ fn arguments(c: &Command, id: &str) -> Value {
                 "description": a.get_help().map(ToString::to_string)
             })
         }).collect()
+}
+
+fn recovery_guidance(id: &str) -> Value {
+    json!(match id {
+        "secret.set" | "secret.delete" =>
+            "Check the current team and revision with th sync and th secret list before retrying a write.",
+        "run" | "secret.get" | "secret.list" =>
+            "Check the registered team and th sync. If a program already started, verify its effects before retrying.",
+        id if id.starts_with("daemon.") => "Check th daemon status before changing startup policy.",
+        "agent.probe" =>
+            "Check the selected conversation. A visible address cannot authorize delivery.",
+        "agent.capabilities" =>
+            "Use th agent register --help for host prerequisites before registering.",
+        id if id.starts_with("agent.") =>
+            "Inspect the original exchange with th agent status ID. Reconcile uncertain effects before any retry.",
+        id if id.starts_with("schedule.") =>
+            "Inspect schedule status and logs before retrying. Check changed inputs before authorizing the task again.",
+        "skill.install" =>
+            "Inspect skill list and conflict items. Review both sources before replacing a known link with --replace-from. Recheck after any failure.",
+        "skill.uninstall" =>
+            "Check skill list and doctor. Only links to the selected workspace can be removed.",
+        "init" =>
+            "For STALE_REGISTRATION, verify the target, run forget_args with --json, then retry_args with --json. Never drop the --stale guard.",
+        "workspace.forget" =>
+            "Check workspace list. Run init on a preserved root to register it again. Stop if the local ID or directory changed.",
+        "publish" => "Run th status to check the original request before retrying.",
+        "sync" => "Inspect status and resume from the last verified state in the same workspace.",
+        "member.invite" | "member.revoke" =>
+            "Verify member invitations before trying another write.",
+        "member.leave" | "member.role" | "member.remove" =>
+            "Read back membership before another change.",
+        "operator.bootstrap" =>
+            "Repeat the same command in the original home to check the saved Workspace ID before retrying creation.",
+        "login" => "Use a personal terminal for authorization. Check whoami before retrying.",
+        "update" => "Check the active version before trying the official installer.",
+        _ => "Check the target, inputs and reported blockers before retrying.",
+    })
 }

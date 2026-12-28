@@ -1,13 +1,16 @@
 //! Bind only a tool call in a top-level Gemini Desktop conversation. The
 //! desktop verifier separately checks the live account and the two processes.
 use super::denied;
-use crate::{Result, runtime};
+use crate::{
+    Result,
+    agent::ancestry::{GEMINI_CLI as CLI, parent, run},
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     env,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::Command,
     time::{Duration, Instant},
 };
 use th_mailbox::valid_id;
@@ -19,70 +22,6 @@ pub(super) struct Identity {
     pub pid: u32,
     pub helper_pid: u32,
     pub trajectory: [u8; 32],
-}
-
-const CLI: &str = "Gemini.app/Contents/Helpers/agy";
-
-fn run(cmd: &mut Command, until: Instant, limit: u64) -> Result<Output> {
-    let seconds = until.saturating_duration_since(Instant::now()).as_secs();
-    if seconds == 0 {
-        return Err(denied());
-    }
-    let out =
-        runtime::output(cmd.stdin(Stdio::null()), seconds, limit + 1).map_err(|_| denied())?;
-    if !out.status.success() || out.stdout.len() as u64 > limit {
-        return Err(denied());
-    }
-    Ok(out)
-}
-
-fn parent(pid: u32, until: Instant) -> Result<(u32, PathBuf)> {
-    let out = run(
-        Command::new("/bin/ps").env_clear().args([
-            "-ww",
-            "-p",
-            &pid.to_string(),
-            "-o",
-            "ppid=,comm=",
-        ]),
-        until,
-        4096,
-    )?;
-    let row = std::str::from_utf8(&out.stdout)
-        .map_err(|_| denied())?
-        .trim();
-    let (ancestor, exe) = row.split_once(char::is_whitespace).ok_or_else(denied)?;
-    Ok((
-        ancestor.parse().map_err(|_| denied())?,
-        PathBuf::from(exe.trim_start()),
-    ))
-}
-
-// Negative signal only. Clearing the Gemini environment and claiming a
-// Codex thread must not silently select the other desktop's caller path.
-fn in_gemini_tree(mut pid: u32, mut process: impl FnMut(u32) -> Result<(u32, PathBuf)>) -> bool {
-    for _ in 0..6 {
-        if pid <= 1 {
-            break;
-        }
-        let Ok((next, exe)) = process(pid) else {
-            break;
-        };
-        if exe.ends_with(CLI) || exe.ends_with("Gemini.app/Contents/MacOS/Gemini") {
-            return true;
-        }
-        pid = next;
-    }
-    false
-}
-
-pub(super) fn gemini_ancestor() -> bool {
-    if !cfg!(target_os = "macos") {
-        return false;
-    }
-    let until = Instant::now() + Duration::from_secs(2);
-    rustix::process::getppid()
-        .is_some_and(|id| in_gemini_tree(id.as_raw_pid().cast_unsigned(), |p| parent(p, until)))
 }
 
 fn ancestry(
@@ -239,7 +178,11 @@ fn workspace(bytes: &[u8], thread: &str, project: &str, cwd: &Path) -> Result<Pa
 }
 
 fn at(step: &'static str) -> crate::Error {
-    denied().data(serde_json::json!({"step":step}))
+    let mut error = denied().data(serde_json::json!({"step":step}));
+    if step == "lineage" {
+        error.message = "Could not verify the Gemini Desktop terminal process. Check the request ID before retrying. Run th as one standalone command in the original project terminal.".into();
+    }
+    error
 }
 
 // Desktop metadata can be looked up by a different conversation in the
@@ -307,6 +250,15 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    #[test]
+    fn lineage_failure_explains_safe_recovery_without_granting_access() {
+        let e = at("lineage");
+        assert_eq!(e.code, "AGENT_ACCESS_REQUIRED");
+        assert_eq!(e.data, json!({"step":"lineage"}));
+        assert!(e.message.contains("standalone command") && e.message.contains("request ID"));
+        assert_ne!(at("environment").message, e.message);
+    }
+
     const THREAD: &str = "1334f853-1891-4c8c-b24c-03cf470aab12";
     const PROJECT: &str = "bcd5fffe-873b-4d18-b13a-32afc26902a9";
 
@@ -345,20 +297,6 @@ mod tests {
             .is_err()
         );
         assert!(ancestry(7, cli, |_| Ok((7, "/bin/sh".into()))).is_err());
-    }
-
-    #[test]
-    fn a_stripped_environment_cannot_disguise_the_gemini_parent_as_codex() {
-        let tree = |pid| match pid {
-            5 => Ok((4, "/tmp/other-wrapper".into())),
-            4 => Ok((3, "/Applications/Gemini.app/Contents/Helpers/agy".into())),
-            3 => Ok((1, "/Applications/Gemini.app/Contents/MacOS/Gemini".into())),
-            2 => Ok((1, "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT".into())),
-            _ => Err(denied()),
-        };
-        assert!(in_gemini_tree(5, tree));
-        assert!(in_gemini_tree(3, tree));
-        assert!(!in_gemini_tree(2, tree));
     }
 
     #[test]

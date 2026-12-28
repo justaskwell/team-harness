@@ -68,9 +68,9 @@ Keep everyday guidance in `AGENTS.md`. For a code project, `th repo add owner/na
 
 ## Continue in another desktop
 
-ChatGPT and Gemini Desktop are peers. Either can start a project, leave evidence and complete the next authorized change. Open the checkout in the other desktop with just the current goal and permissions. Use the same project files and Skill packages in both. This workflow also works offline without registering a conversation or running the daemon.
+ChatGPT Desktop, Gemini Desktop and Claude Desktop are equal peers. Any of them can start a project, leave evidence and complete the next authorized change. Open the checkout in the other desktop with just the current goal and permissions. Check that each participant sees the approved files and Skill packages. If a desktop lacks access, [relay only selected material](peer-review.md#relay-one-read-only-review) with permission. This workflow also works offline without registering a conversation or running the daemon.
 
-Run `th doctor --json` in the task checkout. `project_entries` shows the paths, types and origins of observed guidance, READMEs, documentation directories and catalogs. An independent worktree uses its own entries and the enclosing workspace's. The list can show `GEMINI.md`, `AGENTS.override.md` and the shared `AGENTS.md` together. `instructions` retains the existing AGENTS selection with overrides. A path or user configuration in `agent_entries` cannot establish which instructions a desktop loaded. Check the actual source and resolve any conflicting guidance before relying on it.
+Run `th doctor --json` in the task checkout. `project_entries` shows the paths, types and origins of observed guidance, READMEs, documentation directories and catalogs. An independent worktree uses its own entries and the enclosing workspace's. The list can show `CLAUDE.md`, `.claude/CLAUDE.md`, `GEMINI.md`, `AGENTS.override.md` and the shared `AGENTS.md` together. Check project `.claude/skills/` sources with `th doctor --skill NAME` and use `th skill show NAME --source PATH` to resolve conflicting copies. User Claude profiles remain metadata-only. Project discovery alone does not install, schedule or publish a Skill. `instructions` retains the existing AGENTS selection with overrides. A path or user configuration in `agent_entries` cannot establish which instructions a desktop loaded. Check the actual source and resolve any conflicting guidance before relying on it.
 
 If automatic discovery misses a package, use `th skill search release` and `th doctor --skill check-release-notes --json`. Each matching source provides an absolute `guide` path to its `SKILL.md`. For ambiguous names, compare `th skill show <name> --source <directory>` for each source. Read the selected guide and verify the result on a safe input with the member's permissions. This needs no user-wide installation.
 
@@ -176,7 +176,9 @@ Here `scripts/export.py` travels inside the Skill when selected. The workspace h
 
 Use `th schedule list` inside a registered workspace. To test a recurring check, [create a personal task or inspect a shared recipe](schedules.md). Test one run, review its result, then decide whether to approve recurring execution. Use [the user service](schedules.md#manage-the-user-service) to start automatic dispatch.
 
-On macOS the same service can [deliver messages between registered ChatGPT and Gemini Desktop conversations](agents.md). Gemini Desktop delivery is experimental and local only. Team access uses the Codex interface with an additional registration on each device. Approving a schedule grants no permission to wake a conversation.
+On macOS the same service handles [desktop messages](agents.md). Run `th agent capabilities` to check your build. This development build lists experimental local and team routes for ChatGPT via Codex, Gemini Desktop and Claude Desktop Code. Check the actual host, account and project before relying on delivery. Approving a schedule grants no permission to wake a conversation.
+
+With the person's approval, register from the original conversation. Use `th agent register NAME --charter "Responsibility"` in Codex or Gemini's native terminal, or [the project MCP server](agents.md#connect-claude-desktop-code-locally) in Claude Desktop Code. For [another computer](agents.md#contact-another-computer), sign in to the intended team and approve an additional team registration on each device. A [background check](independent-check.md) uses its own CLI identity and a separate one-use approval.
 
 ## Connect to a team
 

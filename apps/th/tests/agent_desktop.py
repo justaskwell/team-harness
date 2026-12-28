@@ -151,9 +151,16 @@ def shared_window():
     registry = json.loads(path.read_text())
     for peer in registry["peers"]:
         if peer["profile"]["name"] in names:
-            peer["binding"]["gemini"] = dict(project="invalid", pid=0, helper=0, trajectory=[0] * 32)
+            peer["binding"]["host"] = {"gemini": dict(project="invalid", pid=0, helper=0, trajectory=[0] * 32)}
     f.replace_receipt(path, registry)
     assert f.agent(sender, "ask", names[0], "Invalid host", reject=True) == "AGENT_ACCESS_REQUIRED"
+    # An intact but no longer running destination is different from a malformed
+    # address. The sending application must not try to launch Swift or probe it.
+    for peer in registry["peers"]:
+        if peer["profile"]["name"] in names:
+            peer["binding"]["host"]["gemini"].update(project=str(uuid.uuid4()),
+                                                    pid=2147483647, helper=2147483646)
+    f.replace_receipt(path, registry)
     lock = root / "locks/gemini-window"
     with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR, 0o600), "r+") as owner:
         fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)

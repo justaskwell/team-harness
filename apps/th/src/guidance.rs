@@ -14,6 +14,12 @@ fn location(var: &str, default: PathBuf) -> PathBuf {
         .unwrap_or(default)
 }
 
+pub const CLAUDE_SKILLS: &str = ".claude/skills";
+
+pub fn claude_config(home: &Path) -> PathBuf {
+    location("CLAUDE_CONFIG_DIR", home.join(".claude"))
+}
+
 fn status(path: &Path) -> &'static str {
     match path.symlink_metadata() {
         Ok(m) if m.is_symlink() => "link",
@@ -28,15 +34,24 @@ fn status(path: &Path) -> &'static str {
 // List the shared entry even when an individual host selects an override.
 // Metadata alone says nothing about a desktop's loading order or permissions.
 pub fn project_entries(dir: &Path, origin: &str) -> Vec<Value> {
+    // A linked configuration directory is itself an observed entry. Do not
+    // follow it to enumerate files belonging to a different project or user.
+    let nested: &[&str] = match status(&dir.join(".claude")) {
+        "directory" => &[".claude/CLAUDE.md", CLAUDE_SKILLS],
+        "absent" => &[],
+        _ => &[".claude"],
+    };
     [
         "AGENTS.md",
         "AGENTS.override.md",
+        "CLAUDE.md",
         "GEMINI.md",
         "README.md",
         "docs",
         "repositories.yaml",
     ]
     .into_iter()
+    .chain(nested.iter().copied())
     .filter_map(|name| {
         let path = dir.join(name);
         let status = status(&path);
@@ -54,7 +69,7 @@ pub fn entries(home: &Path) -> Vec<Value> {
             &["AGENTS.md", "AGENTS.override.md", "config.toml", "skills"][..],
         ),
         (
-            location("CLAUDE_CONFIG_DIR", home.join(".claude")),
+            claude_config(home),
             &["CLAUDE.md", "settings.json", "skills"],
         ),
         (

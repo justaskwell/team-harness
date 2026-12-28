@@ -39,7 +39,7 @@ class Runners(unittest.TestCase):
             "for key in ('CODEX_THREAD_ID', 'ANTIGRAVITY_PROJECT_ID', 'OPENAI_API_KEY', 'GOOGLE_API_KEY'):\n"
             "    assert key not in os.environ\n"
             "assert 'private-prompt' not in ' '.join(args)\n"
-            "assert Path(os.environ['HOME']).name == 'profile'\n"
+            "assert Path(os.environ.get('CLAUDE_CONFIG_DIR', os.environ['HOME'])).name == 'profile'\n"
             "def emit(row): print(json.dumps(row), flush=True)\n"
             + textwrap.dedent(source)
         )
@@ -257,29 +257,265 @@ class Runners(unittest.TestCase):
                     child.stdin.close()
                     child.stdout.close()
 
-    def test_agy_uses_single_sandboxed_input_and_disallows_tool_events(self):
+    def test_codex_checks_available_quota_only_when_requested(self):
         self.fixture("""
-            assert 'CODEX_HOME' not in os.environ
-            assert 'private-prompt' in sys.stdin.read()
-            assert '--no-server' in args and '--sandbox' in args and '--disable-slash-commands' in args
-            assert args[args.index('--mode') + 1] == 'plan'
-            assert '--dangerously-skip-permissions' not in args
-            emit({'type':'system','subtype':'init'})
-            emit({'type':'assistant','message':{'content':[{'type':'tool_use','name':'private'}]}})
+            assert args == ['app-server', '--stdio']
+            assert json.loads(input())['method'] == 'initialize'
+            assert json.loads(input())['method'] == 'initialized'
+            assert json.loads(input())['method'] == 'account/read'
+            assert json.loads(input()) == {'id':3, 'method':'account/rateLimits/read'}
+            emit({'id':1, 'result':{'userAgent':'th/0.180.0'}})
+            emit({'id':2, 'result':{'account':{'type':'chatgpt'}, 'userId':'private',
+                 'workspaceRouting':{'chatgptAccountId':'private','backendOrigin':'https://example.invalid'}}})
+            emit({'id':3, 'result':{'rateLimits':json.loads(Path("limit").read_text())}})
+            assert not sys.stdin.read()
+        """)
+        def quota(**fields):
+            (self.profile / "limit").write_text(json.dumps(dict(limitId="codex", **fields)))
+            return runners.probe("codex", self.binary, self.profile, quota=True)["quota"]
+
+        window = dict(usedPercent=20, resetsAt=5000000000)
+        self.assertEqual(quota(primary=window)[0]["used_percent"], 20)
+        for invalid in [None, {}, dict(window, usedPercent=True), dict(window, resetsAt=0)]:
+            with self.assertRaisesRegex(runners.RunnerError, "QUOTA_UNAVAILABLE"):
+                quota(primary=invalid)
+        for fields in [dict(secondary=dict(window, usedPercent=100)), dict(rateLimitReachedType="limit")]:
+            with self.assertRaisesRegex(runners.RunnerError, "QUOTA_EXHAUSTED"):
+                quota(primary=window, **fields)
+        for reached in (False, None):
+            self.assertEqual(quota(primary=window, spendControlReached=reached)[0]["window"], "primary")
+        with self.assertRaisesRegex(runners.RunnerError, "QUOTA_EXHAUSTED"):
+            quota(primary=window, spendControlReached=True)
+
+    def test_out_of_order_quota_and_account_replies_require_unique_exact_ids(self):
+        self.fixture("""
+            for _ in range(4): input()
+            for row in json.loads(Path("events").read_text()): emit(row)
+        """)
+        bucket = {"limitId": "codex", "primary": {"usedPercent": 25, "resetsAt": 5000000000},
+                  "spendControlReached": False, "individualLimit": None, "rateLimitReachedType": None}
+        limits = {"accountId": "fixture", "ordinaryUsageAllowed": True, "rateLimits": bucket,
+                  "rateLimitsByLimitId": {"codex": bucket}}
+        hello = {"id": 1, "result": {"userAgent": "th/0.180.0"}}
+        account = {"id": 2, "result": {"account": {"type": "chatgpt"}, "userId": "fixture-user",
+                   "workspaceRouting": {"chatgptAccountId": "fixture", "backendOrigin": "https://example.invalid"}}}
+        events = [hello, {"method": "account/updated"}, {"method": "account/rateLimits/updated"},
+                  {"id": 3, "result": limits}, account]
+
+        def probe(rows):
+            (self.profile / "events").write_text(json.dumps(rows))
+            return runners.probe("codex", self.binary, self.profile, quota=True)
+
+        self.assertEqual(probe(events)["quota"][0]["used_percent"], 25)
+        for bad in (0, 1, 3, 4, "2", True, 2.0, None, []):
+            with self.subTest(bad=bad), self.assertRaisesRegex(runners.RunnerError, "RUNNER_PROTOCOL"):
+                probe(events[:-1] + [dict(account, id=bad)])
+        for rows in (events[:-1], events + [account], events + [{"result": {}}]):
+            with self.assertRaisesRegex(runners.RunnerError, "RUNNER_PROTOCOL"):
+                probe(rows)
+        for change, error in [
+            (dict(ordinaryUsageAllowed=False), "QUOTA_EXHAUSTED"),
+            (dict(ordinaryUsageAllowed=1), "QUOTA_UNAVAILABLE"),
+            (dict(accountId="different"), "QUOTA_ACCOUNT_MISMATCH"),
+            (dict(rateLimitsByLimitId={}), "QUOTA_UNAVAILABLE"),
+            (dict(rateLimits=dict(bucket, spendControlReached=True)), "QUOTA_EXHAUSTED"),
+            (dict(rateLimits=dict(bucket, individualLimit={"unknown": 1})), "QUOTA_UNAVAILABLE"),
+            (dict(rateLimitsByLimitId={"codex": dict(bucket, spendControlReached=1)}),
+             "QUOTA_UNAVAILABLE"),
+            (dict(rateLimitsByLimitId={"codex": dict(bucket, rateLimitReachedType="limit")}),
+             "QUOTA_EXHAUSTED"),
+        ]:
+            with self.subTest(change=change), self.assertRaisesRegex(runners.RunnerError, error):
+                probe([hello, account, {"id": 3, "result": dict(limits, **change)}])
+
+    def test_macos_keychain_home_does_not_select_the_ambient_profile(self):
+        import types
+        user = types.SimpleNamespace(pw_dir=str(self.root), pw_name="fixture")
+        with patch.object(sys, "platform", "darwin"), patch.object(runners.pwd, "getpwuid", return_value=user):
+            os.environ["HOME"] = "wrong"
+            os.environ["CLAUDE_CONFIG_DIR"] = "wrong"
+            cli = runners.adapter("claude")
+            env = runners._environment(cli, self.binary, self.profile)
+            self.assertEqual(env["HOME"], str(self.root))
+            self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(self.profile))
+            self.assertEqual(env["USER"], "fixture")
+            ordinary = self.root / ".claude"
+            ordinary.mkdir()
+            for target in (self.root, ordinary):
+                with self.assertRaisesRegex(runners.RunnerError, "SEPARATE_PROFILE_REQUIRED"):
+                    runners._environment(cli, self.binary, target)
+            # Simulate two path spellings resolving to one inode even on Linux.
+            for alias in (self.root, ordinary):
+                with patch.object(Path, "samefile", side_effect=lambda p: p == alias):
+                    with self.assertRaisesRegex(runners.RunnerError, "SEPARATE_PROFILE_REQUIRED"):
+                        runners._environment(cli, self.binary, self.profile)
+            for key in ("agy", "codex"):
+                env = runners._environment(runners.adapter(key), self.binary, self.profile)
+                self.assertEqual(env["HOME"], str(self.profile))
+
+    def test_preflight_cancellation_reaps_the_account_probe(self):
+        self.fixture("""
+            assert args == ["app-server", "--stdio"]
+            Path("probing").write_text(str(os.getpid()))
             time.sleep(30)
         """)
-        self.reject("RUNNER_TOOL_CALL", "agy")
+        pidfile = self.profile / "probing"
+        with self.assertRaisesRegex(runners.RunnerError, "RUNNER_CANCELLED"):
+            runners.probe("codex", self.binary, self.profile, quota=True, cancelled=pidfile.exists)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pidfile.read_text()), 0)
 
-    def test_agy_uses_only_the_confirmed_result(self):
+    def test_exiting_probe_group_permission_race_preserves_failure_and_reaps_child(self):
         self.fixture("""
-            assert 'private-prompt' in sys.stdin.read()
-            emit({'type':'system','subtype':'init','session_id':'private'})
-            emit({'type':'assistant','message':{'content':[{'type':'text','text':'intermediate'}]}})
-            emit({'type':'result','subtype':'success','result':'ok','usage':{
-                'input_tokens':15,'output_tokens':2,'private':'ignored'}})
+            Path("pid").write_text(str(os.getpid()))
+            emit({"id": 1, "error": {"message": "private"}})
         """)
-        self.assertEqual(self.run_case("agy"), {
-            "text":"ok", "usage":{"input_tokens":15,"output_tokens":2}})
+        with patch.object(os, "killpg", side_effect=PermissionError()) as signal_group:
+            with self.assertRaisesRegex(runners.RunnerError, "RUNNER_PROTOCOL") as failure:
+                runners.probe("codex", self.binary, self.profile)
+        signal_group.assert_called_once()
+        self.assertIsNotNone(failure.exception.exit_code)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.profile / "pid").read_text()), 0)
+
+    def test_claude_only_accepts_a_separate_verified_first_party_login(self):
+        self.fixture("""
+            import pwd
+            home = pwd.getpwuid(os.getuid()).pw_dir if sys.platform == "darwin" else os.environ["CLAUDE_CONFIG_DIR"]
+            assert home == os.environ["HOME"]
+            assert "ANTHROPIC_API_KEY" not in os.environ and "CLAUDECODE" not in os.environ
+            if args == ['--version']:
+                print('2.1.358 (Claude Code)')
+            else:
+                assert args == ['auth', 'status', '--json']
+                account = json.loads(Path("fixture").read_text())
+                emit(account)
+                sys.exit(0 if account["loggedIn"] else 1)
+        """)
+        os.environ.update(ANTHROPIC_API_KEY="private", CLAUDECODE="1")
+        def probe(**changes):
+            status = dict(loggedIn=True, apiProvider="firstParty", authMethod="claude.ai",
+                          orgId="private-org", email="private@example.invalid",
+                          configDirectory=str(self.profile))
+            status.update(changes)
+            (self.profile / "fixture").write_text(json.dumps(status))
+            return runners.probe("claude", self.binary, self.profile)
+
+        evidence = probe()
+        self.assertNotIn("private", json.dumps(evidence))
+        self.assertEqual(evidence["version"], "2.1.358")
+        self.assertNotEqual(evidence["principal"], probe(orgId="other")["principal"])
+        self.assertIsNone(probe(email="")["principal"])
+        self.assertFalse(probe(loggedIn=False, authMethod="none")["authenticated"])
+        with self.assertRaisesRegex(runners.RunnerError, "PROFILE_MISMATCH"):
+            probe(configDirectory="/other")
+        for method in ("api_key", "third_party", "api_key_helper", "oauth_token"):
+            with self.assertRaisesRegex(runners.RunnerError, "AUTH_UNSUPPORTED"):
+                probe(authMethod=method)
+
+    def test_claude_permissions_and_single_turn_result(self):
+        init = dict(type="system", subtype="init", session_id="private", permissionMode="dontAsk",
+                    tools=[], mcp_servers=[])
+        final = dict(type="result", subtype="success", session_id="private", num_turns=1,
+                     is_error=False, stop_reason="end_turn", result="ok",
+                     usage=dict(input_tokens=8, output_tokens=2, cache_read_input_tokens=5),
+                     total_cost_usd=0.1)
+
+        def stream(*rows, code=0):
+            self.fixture(f"""
+                assert "private-prompt" in sys.stdin.read()
+                assert args[args.index("--tools") + 1] == ""
+                assert args[args.index("--permission-mode") + 1] == "dontAsk"
+                assert args[args.index("--disallowedTools") + 1] == "mcp__*"
+                assert args[args.index("--max-turns") + 1] == "1"
+                assert {{"--restricted", "--safe-mode", "--strict-mcp-config", "--disable-slash-commands",
+                        "--no-session-persistence", "--print", "--verbose"}} <= set(args)
+                assert "--dangerously-skip-permissions" not in args and "--bare" not in args
+                for row in {rows!r}: emit(row)
+                sys.exit({code})
+            """)
+
+        stream(init, final)
+        self.assertEqual(self.run_case("claude"), {"text": "ok", "usage": final["usage"]})
+        stream(init, final, code=8)
+        with self.assertRaises(runners.RunnerError) as error:
+            self.run_case("claude")
+        self.assertEqual(error.exception.exit_code, 8)
+        self.assertEqual(error.exception.usage, final["usage"])
+        for change in (dict(tools=["Bash"]), dict(mcp_servers=["test"]), dict(permissionMode="auto")):
+            stream(dict(init, **change), final)
+            self.reject("RUNNER_PERMISSIONS", "claude")
+        for change in (dict(num_turns=2), dict(num_turns=True), dict(permission_denials=["tool"])):
+            stream(init, dict(final, **change))
+            self.reject("RUNNER_PERMISSIONS", "claude")
+        for change in (dict(is_error=True), dict(stop_reason="max_tokens")):
+            stream(init, dict(final, **change))
+            self.reject("RUNNER_FAILED", "claude")
+        stream(init, dict(type="assistant", session_id="private",
+                          message={"content": [{"type": "tool_use"}]}))
+        self.reject("RUNNER_TOOL_CALL", "claude")
+        stream(init, dict(final, session_id="another"))
+        self.reject("RUNNER_PROTOCOL", "claude")
+
+    def test_cancellation_closes_a_silent_runner_and_reaps_only_its_child(self):
+        self.fixture("""
+            sys.stdin.read()
+            Path("pid").write_text(str(os.getpid()))
+            time.sleep(30)
+        """)
+        pidfile = self.work / "pid"
+        with self.assertRaisesRegex(runners.RunnerError, "RUNNER_CANCELLED"):
+            runners.run("claude", self.binary, self.profile, self.work, "example", 5,
+                        cancelled=pidfile.exists)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pidfile.read_text()), 0)
+
+    def test_agy_cannot_start_a_turn_without_verified_identity_and_permissions(self):
+        with patch.object(runners, "_call") as call:
+            self.reject("IDENTITY_UNAVAILABLE", "agy")
+            call.assert_not_called()
+        args = runners.adapter("agy").arguments(5)
+        self.assertTrue({"--no-server", "--sandbox", "--disable-slash-commands"} <= set(args))
+        self.assertEqual(args[args.index("--mode") + 1], "plan")
+        self.assertNotIn("--dangerously-skip-permissions", args)
+
+    def test_agy_quota_response_is_not_identity_or_an_allowance(self):
+        self.fixture("""
+            if args == ["--version"]:
+                print("1.6.1")
+            elif args == ["login", "--status"]:
+                sys.exit(0)
+            else:
+                assert args == ["usage", "--json"]
+                emit({"private": 100})
+        """)
+        result = runners.probe("agy", self.binary, self.profile, quota=True)
+        self.assertEqual(result["quota_response"], "unverified")
+        self.assertNotIn("private", str(result))
+        self.assertIsNone(result["principal"])
+        self.assertNotIn("quota", result)
+
+    def test_agy_documented_stream_fixtures_reject_tools_and_multiple_turns(self):
+        receive = runners.adapter("agy").receive
+        init = dict(event="init", conversation_id="fixture",
+                    init={"tools": [], "permission_mode": "request-review"})
+        result = dict(started=False)
+        with self.assertRaisesRegex(runners.RunnerError, "RUNNER_PERMISSIONS"):
+            receive(dict(init, init={"tools": ["run_command"], "permission_mode": "request-review"}), result)
+        receive(init, result)
+        for kind in ("tool", "subagent"):
+            with self.assertRaisesRegex(runners.RunnerError, "RUNNER_TOOL_CALL"):
+                receive(dict(event="step_update", step_update={"conversation_id": "fixture",
+                                                               "step_type": kind}), result)
+        step = dict(conversation_id="fixture", status="SUCCESS", num_turns=1, response="ok",
+                    usage=dict(input_tokens=15, output_tokens=2, private="ignored"))
+        for fields in (dict(status="ERROR"), dict(num_turns=2)):
+            with self.assertRaisesRegex(runners.RunnerError, "RUNNER_FAILED"):
+                receive(dict(event="result", result=dict(step, **fields)), result)
+        receive(dict(event="result", result=step), result)
+        self.assertTrue(result["done"])
+        self.assertEqual(result["text"], "ok")
+        self.assertEqual(result["usage"], {"input_tokens": 15, "output_tokens": 2})
 
 
 if __name__ == "__main__":

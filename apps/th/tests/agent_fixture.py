@@ -142,7 +142,7 @@ def exit_lock_conflict(sender):
     rid = agent(sender, "tell", "contended", "Wait for the lock")["request_id"]
     wait(sender, rid, "question_attempt", "running")
     root = home / ".th/agents"
-    with (root / "locks" / ("destination-" + peer)).open("r+") as lock:
+    with (root / "locks" / ("destination-codex-" + peer)).open("r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = native(peer)
         state["turns"][-1].update(status="completed", completedAt=1)
@@ -390,6 +390,63 @@ def answer_before_observation(sender):
     agent(sender, "cancel", pending)
 
 
+def claude_caller(api, identity, rid):
+    # Both inherited thread IDs are valid and this request is still pending.
+    # A Claude hint must block even the first lookup, including readiness.
+    root = home / ".th/agents"
+
+    def snapshot():
+        return {p: p.read_bytes() for p in root.rglob("*.json")}
+
+    before = snapshot()
+    traps = home / "traps"
+    traps.mkdir()
+    for name in ("codex", "swift", "agy", "claude"):
+        trap = traps / name
+        trap.write_text('#!/bin/sh\necho called >> "$HOME/unexpected"\nexit 1\n')
+        trap.chmod(0o700)
+
+    def check(actor, *args, **markers):
+        run_env = dict(env, PATH=f"{traps}:{env['PATH']}", **markers)
+        if actor:
+            run_env["CODEX_THREAD_ID"] = actor
+        result = subprocess.run([CLI, "--json", *args], cwd=projects.get(actor, home),
+                                env=run_env, input="", text=True, capture_output=True, timeout=5)
+        assert not (home / "unexpected").exists(), args[:2]
+        for private in ("private-session", "private-gemini", api, identity, rid):
+            assert private not in result.stdout + result.stderr, args[:2]
+        data = json.loads(result.stdout)
+        if args[0] == "status":
+            assert result.returncode == 0 and not data["data"]["prerequisites_met"]
+            assert data["data"]["blockers"][0]["code"] == "AGENT_HOST_UNSUPPORTED"
+            assert "agent capabilities" in data["data"]["next_action"]
+        else:
+            assert result.returncode == 4 and data["code"] == "AGENT_HOST_UNSUPPORTED"
+            assert "agent capabilities" in data["message"]
+
+    for args in (("register", "api", "--doing", "Changed"), ("unregister", "api"),
+                 ("find",), ("ask", "identity", "-"), ("tell", "identity", "No"),
+                 ("inbox",), ("status", rid), ("cancel", rid), ("recover", rid), ("reply", rid, "No")):
+        actor = identity if args[0] == "reply" else api
+        check(actor, "agent", *args, CLAUDECODE="1")
+    check(None, "agent", "find", CLAUDE_CODE_SESSION_ID="private-session")
+    check(api, "status", "--for", "agent.ask", CLAUDE_CODE_SESSION_ID="private-session")
+    check(api, "agent", "status", rid, CLAUDE_CODE_ENTRYPOINT="cli")
+    mixed = dict(CLAUDECODE="1", ANTIGRAVITY_CONVERSATION_ID="private-gemini")
+    check(identity, "agent", "reply", rid, "No", **mixed)
+    check(api, "agent", "find", "--team", "demo", **mixed)
+    check(api, "status", "--for", "agent.register", **mixed)
+    # An unverified caller in a TTY cannot fall through to the owner's prompt.
+    for args in (("status", rid), ("unregister", "api")):
+        run_attended(*args, cwd=home, environment=dict(env, CLAUDECODE="1"), answers=[], expected=4)
+    assert snapshot() == before
+    # A shared configuration location is not a caller hint.
+    with_config = dict(env, CODEX_THREAD_ID=api, CLAUDE_CONFIG_DIR=str(home / ".claude"), CLAUDECODE="0")
+    result = subprocess.run([CLI, "--json", "agent", "status", rid], cwd=projects[api],
+                            env=with_config, capture_output=True, check=True, timeout=10)
+    assert json.loads(result.stdout)["data"]["request_id"] == rid
+
+
 def exercise():
     api, identity = thread("api"), thread("auth", "running")
     # No implicit workspace lookup, including from a broken checkout.
@@ -430,6 +487,7 @@ def exercise():
     question = "Which revision?\nInclude a check."
     saved = agent(api, "ask", "identity", "-", "--request-id", rid.upper(), stdin=question)
     assert not saved["listener_ready"] and saved["request_id"] == rid
+    claude_caller(api, identity, rid)
     assert agent(api, "ask", "identity", question, "--request-id", rid)["request_id"] == rid
     agent(api, "ask", "identity", "Changed", "--request-id", rid, reject=True)
     agent(api, "tell", "identity", "-", stdin="abc" * 2800, reject=True)

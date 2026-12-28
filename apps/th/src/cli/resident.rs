@@ -17,7 +17,7 @@ pub(super) fn agent() -> Command {
     let scope = |c: Command| {
         c.arg(opt(
             "team",
-            "Connection alias or ID for ChatGPT via Codex only",
+            "Team connection alias or ID for ChatGPT via Codex or Gemini Desktop",
         ))
     };
     let id = || arg("id", "Request UUID from the original receipt");
@@ -32,16 +32,27 @@ pub(super) fn agent() -> Command {
                 "Stable UUID for an idempotent submission",
             ))
     };
-    command("agent","Connect ChatGPT and Gemini Desktop conversations as local peers on macOS")
+    command("agent","Check desktop capabilities and connect supported conversations")
         // Preserve INVALID_TARGET for the inherited option without advertising
         // a way to change the identity of a running conversation.
         .arg(opt("workspace", "Unsupported for conversation commands").global(true).hide(true))
-        .before_help("Find a peer: th agent find identity\nAsk a question: th agent ask PEER_ID \"What changed?\"\nCheck progress: th agent status REQUEST_ID")
-        .after_help("Either desktop can lead. Registering permits automatic turns and may consume model usage. Peers retain their own permissions. A stopped daemon keeps durable work pending.\nChatGPT via Codex supports separate team registration. Gemini Desktop support is experimental and local only. See th agent register --help before use.")
+        .before_help("Check support: th agent capabilities\nFind a peer: th agent find identity\nAsk a question: th agent ask PEER_ID \"What changed?\"\nCheck progress: th agent status REQUEST_ID")
+        .after_help("ChatGPT Desktop, Gemini Desktop and Claude Desktop can each lead a review. Registering permits automatic turns and may consume model usage. Peers retain their own permissions. A stopped daemon keeps durable work pending.\nChatGPT via Codex and Gemini Desktop support separate team registration. Claude Desktop Code uses the local Inbox via project MCP. Approve each team and device explicitly. Chat and Cowork require an explicit handoff. See th agent register --help before use.")
         .subcommand_required(true)
         .subcommands([
+            command("peer-stdio","Serve local and team peer tools for a verified Claude Desktop Code session")
+                .after_help("Start through project MCP stdio only. Registration requires native approval, permits local automatic turns and can consume model usage. Register separately for each team alias. Terminal and background identities cannot enroll. See docs/agents.md."),
+            command("probe","Check Claude Chat, a Claude Code channel or a signed Zed installation")
+                .arg(arg("desktop","Desktop to inspect").value_parser(["claude","zed"]))
+                .arg(opt("bundle","Absolute Zed.app path for a read-only CLI capability check").required_if_eq("desktop","zed").conflicts_with_all(["conversation","channel-stdio"]))
+                .arg(opt("conversation","Expected Claude Chat UUID").required_unless_present_any(["channel-stdio","bundle"]))
+                .arg(super::flag("channel-stdio", "Serve a one-shot synthetic Claude Code channel check over MCP stdio").conflicts_with_all(["conversation","json","workspace"]))
+                .after_help("Use zed --bundle /absolute/path/to/Zed.app to check the signed command interface. Use claude --conversation for a read-only macOS address check. Use --channel-stdio only in a dedicated session. Calling th_channel_check can consume model usage. No probe verifies identity, registers a peer or enables message delivery."),
+            command("capabilities","Compare desktop conversation support and independent runners offline")
+                .arg(super::flag("mcp-stdio", "Serve only th_capabilities over local MCP stdio until EOF").conflicts_with_all(["json","workspace"]))
+                .after_help("Shows client support on this platform. Does not check a login, start an app, contact a service or grant access."),
             scope(command("register","Allow local wake-up of a ChatGPT or Gemini Desktop conversation. Automatic turns can consume model usage"))
-                .after_help("Run in the intended conversation. Use --team separately for ChatGPT via Codex.\nGemini Desktop is local only. Use the native terminal tool of a single-folder root conversation in one English macOS window with its sidebar entry visible and no extra tabs or drafts. Swift and Accessibility authorization are required. Account checks briefly open and close Settings. Recheck the binding after an app restart.")
+                .after_help("Run in the intended conversation. First register locally. Use --team separately for each ChatGPT via Codex or Gemini Desktop conversation and device.\nFor Gemini Desktop, use the native terminal tool of a single-folder root conversation in one English macOS window with its sidebar entry visible and no extra tabs or drafts. Swift and Accessibility authorization are required. Account checks briefly open and close Settings. Recheck the binding after an app restart.")
                 .arg(name()).arg(opt("charter","Responsibility, required on local enrollment and replacement").conflicts_with("team"))
                 .arg(opt("doing","Describe current activity locally").conflicts_with("team"))
                 .arg(opt("replace","Expected previous revision when changing conversations").conflicts_with("team").requires("charter")),

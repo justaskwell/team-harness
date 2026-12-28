@@ -48,6 +48,10 @@ fn desktop_help_and_schema_agree_on_local_and_team_routes() {
         if !id.starts_with("agent.") {
             continue;
         }
+        if id == "agent.peer-stdio" {
+            assert!(op["output"].as_str().unwrap().contains("discovery"));
+            assert!(op["summary"].as_str().unwrap().contains("local and team"));
+        }
         let scope = op["team_scope"].as_str().unwrap();
         assert!(scope.contains("ChatGPT") && scope.contains("Gemini Desktop"));
         if let Some(team) = op["arguments"]
@@ -216,7 +220,7 @@ fn gemini_identity_failure_does_not_use_an_inherited_codex_thread_or_team() {
         &["tell", "guest", "hello", "--team", "qa"],
         &["ask", "guest", "hello", "--team", "qa"],
     ] {
-        assert_eq!(run(args), "AGENT_LOCAL_ONLY");
+        assert_eq!(run(args), "AGENT_ACCESS_REQUIRED");
     }
     assert!(!home.path().join(".th/agents/registry.json").exists());
 }

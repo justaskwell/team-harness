@@ -459,6 +459,15 @@ def path_mappings(base, server):
     assert reference.read_text() == source.read_text()
     assert os.readlink(link) == "../.agents/skills"
     assert (link / "mapped/SKILL.md").read_text() == source.read_text()
+    # Claude and the workspace see two paths to one adopted package.
+    report = member.th("doctor")
+    entries = {Path(row["path"]): row["status"] for row in report["project_entries"]}
+    assert entries[member.root / "CLAUDE.md"] == entries[link] == "link"
+    mapped, = (row for row in report["skills"] if row["name"] == "mapped")
+    canonical = member.root / ".agents/skills/mapped"
+    assert mapped["workspace_source"] and not mapped["conflict"]
+    assert mapped["source"] == str(canonical)
+    assert {Path(row["path"]) for row in mapped["entries"]} == {canonical, link / "mapped"}
     assert (other / "keep").read_text() == "local"
     recorded = json.loads(cache.read_text())["links"]
     assert recorded[".claude/skills"] == "../.agents/skills" and ".other/skills" not in recorded

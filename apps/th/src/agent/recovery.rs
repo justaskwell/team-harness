@@ -1,7 +1,7 @@
 //! Attended decisions about interrupted work and unresolved worker shutdown.
 use super::{
     caller, mailbox, owner,
-    store::{self, Record, Registry, denied, lock, parse, stale},
+    store::{self, Binding, Record, Registry, denied, lock, parse, stale},
     text, view,
 };
 use crate::{Error, Result, daemon};
@@ -127,6 +127,11 @@ pub(super) fn retry_stopped(
         || previous.stage != "stopped"
         || previous.owner.is_some()
         || previous.turn_id.is_none()
+            && (previous.submitted
+                || previous.native_id.is_some()
+                || !original
+                    .endpoint(reply)
+                    .is_some_and(Binding::detects_stop_before_submit))
         || previous.error.as_deref() != Some("AGENT_HOST_STOPPED")
         || original.prior_attempts.len() >= 16
     {
@@ -209,7 +214,7 @@ pub(super) fn reconcile_shutdown(
         )?;
     }
     let _lease = a.lease()?;
-    let _destination = lock(&format!("destination-{}", parse(&target.thread)?))?;
+    let _destination = target.lock_destination()?;
     let _reg = lock("registry")?;
     let _guard = lock(original.id())?;
     let mut r = Record::get(original.id())?;

@@ -28,7 +28,7 @@ wait-timeout = "0.2"
 rustix = { version = "1", features = ["termios","process","fs","net","event"] }
 th-secrets = { path = "../../crates/th-secrets" }
 zeroize = { version = "1", features = ["std"] }
-nix = { version = "0.31.3", features = ["signal", "process", "feature"] }
+nix = { version = "0.31.3", features = ["signal", "process", "feature", "socket", "user"] }
 signal-hook = "0.3.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]

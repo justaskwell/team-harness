@@ -575,11 +575,58 @@ fn finished_task(data: &Value) -> String {
     out
 }
 
+fn capabilities(data: &Value) -> String {
+    let mut out = format!(
+        "Conversation delivery on {} (runtime access not checked)\n",
+        cell(&data["platform"])
+    );
+    for row in data["desktops"].as_array().into_iter().flatten() {
+        let _ = writeln!(
+            out,
+            "  {} / {}    local {}    team {}\n    {}",
+            cell(&row["desktop"]),
+            cell(&row["mode"]),
+            cell(&row["local"]),
+            cell(&row["team"]),
+            cell(&row["guidance"])
+        );
+    }
+    out.push_str("\nOptional independent-check runners\n");
+    for row in data["runners"].as_array().into_iter().flatten() {
+        let _ = writeln!(
+            out,
+            "  {}    {}",
+            cell(&row["provider"]),
+            cell(&row["independent_check"]).replace('_', " ")
+        );
+    }
+    let _ = writeln!(out, "\n{}", cell(&data["handoff"]));
+    out
+}
+
+fn agent_probe(data: &Value) -> String {
+    let (check, limits) = if data["desktop"] == "Zed" {
+        ("Zed / Agent Panel    signed CLI check", "")
+    } else {
+        (
+            "Claude Desktop / Chat    address check",
+            "Account, project, caller and current turn remain unverified. ",
+        )
+    };
+    format!(
+        "{check}: {}    delivery: blocked\n{}\n{limits}No permission was granted.\n",
+        cell(&data["observation"]),
+        cell(&data["guidance"])
+    )
+}
+
 pub fn list(op: &str, data: Value) -> String {
     if let Some(out) = secret_output(op, &data) {
         return out;
     }
     match op {
+        "agent.probe" => return agent_probe(&data),
+        "agent.capabilities" => return capabilities(&data),
         "login" if data["verified"] == true => return login(&data),
         "status" if data["requests"].is_array() => return team_status(&data),
         "sync" if data["changed"].is_boolean() && data["adopted"].is_string() => {
@@ -884,6 +931,28 @@ mod tests {
         assert!(conflict.contains("README.md"));
         assert_eq!(conflict.matches(" sync").count(), 1);
     }
+    #[test]
+    fn desktop_probes_never_announce_delivery_or_permission() {
+        for (desktop, mode, observation) in [
+            ("Claude Desktop", "Chat", "matched"),
+            ("Zed", "Agent Panel", "signed_cli"),
+        ] {
+            let view = list(
+                "agent.probe",
+                json!({"desktop":desktop, "observation":observation, "guidance":"Check scope"}),
+            );
+            assert!(view.starts_with(&format!("{desktop} / {mode}")));
+            assert!(view.contains(&format!(
+                "{observation}    delivery: blocked\nCheck scope\n"
+            )));
+            assert_eq!(
+                view.contains("remain unverified"),
+                desktop == "Claude Desktop"
+            );
+            assert!(view.ends_with("No permission was granted.\n"));
+        }
+    }
+
     #[test]
     fn list_views() {
         for (op, title, key) in [

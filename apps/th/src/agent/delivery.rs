@@ -1,9 +1,9 @@
 //! The daemon issues a durable attempt before spawning a worker. Only that
 //! attempt may submit. Queue and turn observations survive cancellation.
 use super::{
-    host::{self, Journal},
+    host::Journal,
     mailbox, polling,
-    store::{Attempt, Record, Registry, denied, group_live, lock, now, parse, stale},
+    store::{Attempt, Binding, Record, Registry, denied, group_live, lock, now, parse, stale},
 };
 use crate::{Error, Result, daemon};
 use nix::{
@@ -21,7 +21,7 @@ use std::{
 struct Job {
     id: String,
     attempt: String,
-    thread: String,
+    target: Binding,
     reply: bool,
 }
 impl Job {
@@ -57,7 +57,8 @@ impl Job {
     fn live(&self) -> Result<Record> {
         let r = Record::get(&self.id)?;
         let a = r.attempt(self.reply).ok_or_else(stale)?;
-        if a.id != self.attempt
+        if r.endpoint(self.reply) != Some(&self.target)
+            || a.id != self.attempt
             || a.owner != Some(std::process::id())
             || a.stopped()
             || r.work_direction() != Some(self.reply)
@@ -70,7 +71,7 @@ impl Job {
 }
 impl Journal for Job {
     fn lock(&self) -> Result<File> {
-        lock(&format!("destination-{}", parse(&self.thread)?))
+        self.target.lock_destination()
     }
     fn check(&self) -> Result<()> {
         daemon::worker_parent()?;
@@ -98,7 +99,7 @@ impl Journal for Job {
             let Some(reply) = r.direction() else {
                 return false;
             };
-            r.endpoint(reply).is_some_and(|b| b.thread == self.thread)
+            r.endpoint(reply) == Some(&self.target)
                 && r.attempt(reply)
                     .is_some_and(|a| a.id == attempt && a.submitted && !a.stopped() && !a.stalled())
                 && reg.authorized(&r)
@@ -149,6 +150,28 @@ impl Job {
         })
     }
 }
+// An interrupted host must never slide back into ordinary recovery. No
+// delivery occurred in this case, so there is no native turn to invent.
+fn record_pre_submit_stop(attempt: &mut Attempt) {
+    if !attempt.submitted && attempt.error.as_deref() == Some("AGENT_HOST_STOPPED") {
+        attempt.stage = "stopped".into();
+        attempt.retry = false;
+    }
+}
+#[test]
+fn stopped_before_submission_needs_explicit_recovery() {
+    let mut a = Attempt::new();
+    a.error = Some("AGENT_HOST_STOPPED".into());
+    a.retry = true;
+    record_pre_submit_stop(&mut a);
+    assert!(a.stopped() && !a.retry && !a.submitted && a.turn_id.is_none());
+    assert!(!Workers::desktop_due(&a, 0, u64::MAX));
+    let mut other = Attempt::new();
+    other.error = Some("AGENT_HOST_PAUSED".into());
+    record_pre_submit_stop(&mut other);
+    assert!(!other.stopped());
+}
+
 fn run_job(job: &Job) -> Result<()> {
     let mut r = job.live()?;
     let history_only = |r: &Record| {
@@ -162,25 +185,15 @@ fn run_job(job: &Job) -> Result<()> {
         r = job.live()?;
     }
     let target = r.endpoint(job.reply).ok_or_else(stale)?;
-    let delivery = host::Delivery {
-        thread: &target.thread,
-        cwd: &target.cwd,
-        account: &target.account,
-        attempt: &job.attempt,
-        body: &r.body(job.reply),
-        submitted: r.attempt(job.reply).is_some_and(|a| a.submitted),
-    };
-    if target.gemini.is_some() {
-        if r.route.is_some() {
-            return Err(denied());
-        }
-        return super::gemini::deliver(target, &delivery, job, history_only(&r));
+    if r.route.is_some() && !target.accepts_team() {
+        return Err(denied());
     }
-    if history_only(&r) {
-        host::check_receipt(&delivery, job)
-    } else {
-        host::deliver(delivery, job)
-    }
+    target.deliver(
+        &r.body(job.reply),
+        r.attempt(job.reply).ok_or_else(stale)?,
+        job,
+        history_only(&r),
+    )
 }
 pub fn worker(id: &str, attempt: &str) -> Result<()> {
     let id = parse(id)?;
@@ -192,11 +205,11 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
     let _lease = lock(&format!("attempt-{attempt}"))?;
     let r = Record::get(&id)?;
     let reply = r.work_direction().ok_or_else(stale)?;
-    let thread = r.endpoint(reply).ok_or_else(stale)?.thread.clone();
+    let target = r.endpoint(reply).ok_or_else(stale)?.clone();
     let job = Job {
         id,
         attempt,
-        thread,
+        target,
         reply,
     };
     job.with_claim(true, |a| {
@@ -218,6 +231,9 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
                     e.code.clone()
                 }
             });
+            if job.target.detects_stop_before_submit() {
+                record_pre_submit_stop(a);
+            }
             if !a.uncertain_shutdown() {
                 a.process_group = None;
             }
@@ -347,7 +363,10 @@ impl Workers {
     // Temporary UI contention never discards the original request. Age the
     // checks while a user is working. A submitted attempt remains inspect-only.
     fn desktop_due(a: &Attempt, issued: u64, time: u64) -> bool {
-        if a.stopped() || !matches!(a.error.as_deref(), Some("AGENT_HOST_PAUSED" | "BUSY")) {
+        if a.stopped()
+            || !a.observation_deferred()
+                && !matches!(a.error.as_deref(), Some("AGENT_HOST_PAUSED" | "BUSY"))
+        {
             return false;
         }
         let interval = match a.updated.saturating_sub(issued) {
@@ -359,15 +378,6 @@ impl Workers {
         time.saturating_sub(a.updated) >= interval
     }
 
-    fn worker_key(target: &super::store::Binding) -> &str {
-        // All Gemini conversations share the same application window.
-        if target.gemini.is_some() {
-            "gemini-window"
-        } else {
-            &target.thread
-        }
-    }
-
     pub fn admit(&mut self, r: &Record, rows: &[Record], network: &polling::Poller) -> Result<()> {
         if self.running.len() >= 4 {
             return Ok(());
@@ -376,7 +386,7 @@ impl Workers {
             return Ok(());
         };
         let target = r.endpoint(reply).ok_or_else(stale)?;
-        let worker_key = Self::worker_key(target);
+        let worker_key = target.worker_key();
         if self.running.contains_key(worker_key) {
             return Ok(());
         }
@@ -390,7 +400,7 @@ impl Workers {
                 let eligible = retry_preflight
                     || self.reconcile(a)
                     || network.reconnected(r, a)
-                    || target.gemini.is_some() && Self::desktop_due(a, r.issued, now());
+                    || target.requires_live_turn() && Self::desktop_due(a, r.issued, now());
                 if !eligible {
                     return Ok(());
                 }
@@ -400,7 +410,7 @@ impl Workers {
             [false, true].iter().any(|&side| {
                 other
                     .endpoint(side)
-                    .is_some_and(|p| p.thread == target.thread)
+                    .is_some_and(|p| p.same_conversation(target))
                     && other
                         .attempt(side)
                         .is_some_and(|a| a.uncertain_shutdown() || a.in_use())
@@ -435,7 +445,7 @@ impl Workers {
         let job = Job {
             id: r.id().into(),
             attempt: id.clone(),
-            thread: target.thread.clone(),
+            target: target.clone(),
             reply,
         };
         let spawned = std::env::current_exe().and_then(|exe| {
@@ -508,6 +518,15 @@ fn desktop_deferral_respects_age_and_never_resets_submission_or_stop() {
     a.stage = "submitting".into();
     assert!(Workers::desktop_due(&a, 100, a.updated + 60));
     assert!(a.submitted);
+    a.error = Some("AGENT_HOST_TIMEOUT".into());
+    // Interruptions after the durable press marker may only inspect the
+    // existing attempt, including after a second transient read failure.
+    assert!(Workers::desktop_due(&a, 100, u64::MAX));
+    a.error = Some("AGENT_OBSERVATION_BUSY".into());
+    assert!(Workers::desktop_due(&a, 100, u64::MAX));
+    a.stage = "running".into();
+    assert!(Workers::desktop_due(&a, 100, u64::MAX));
+    a.error = Some("AGENT_HOST_PAUSED".into());
     for stage in ["pending_approval", "stopped", "completed"] {
         a.stage = stage.into();
         assert!(!Workers::desktop_due(&a, 100, u64::MAX));

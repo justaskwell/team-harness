@@ -334,7 +334,9 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
         && let Err(e) = agent::readiness(id)
     {
         let next = match e.code.as_str() {
-            "AGENT_HOST_PERMISSION_REQUIRED" | "AGENT_HOST_STATE_UNAVAILABLE" => &e.message,
+            "AGENT_HOST_PERMISSION_REQUIRED"
+            | "AGENT_HOST_STATE_UNAVAILABLE"
+            | "AGENT_HOST_UNSUPPORTED" => &e.message,
             _ => "agent.find",
         };
         report.add(&e.code, true, Some(next), true);
@@ -402,16 +404,24 @@ fn main() -> ExitCode {
     let mut operation = String::new();
     let result = match cli::cli().try_get_matches_from(&args) {
         Ok(m) => {
-            operation = cli::leaf(&m).0;
-            if !inspect && !secret_commands::handles(&operation) {
-                update::schedule(&operation);
-            }
-            execute(&m).map(|mut data| {
-                if dry {
-                    data["mode"] = json!("dry_run");
+            let (id, command) = cli::leaf(&m);
+            operation = id;
+            match agent::agent_stdio(&operation, command) {
+                Some(Ok(())) => return ExitCode::SUCCESS,
+                Some(Err(e)) if e.code == "ARGUMENT_CONFLICT" => Err(e),
+                Some(Err(_)) => return ExitCode::FAILURE,
+                None => {
+                    if !inspect && !secret_commands::handles(&operation) {
+                        update::schedule(&operation);
+                    }
+                    execute(&m).map(|mut data| {
+                        if dry {
+                            data["mode"] = json!("dry_run");
+                        }
+                        data
+                    })
                 }
-                data
-            })
+            }
         }
         Err(e)
             if e.exit_code() != 0
