@@ -229,6 +229,13 @@ fn inspect(manager: &Manager, refresh: bool) -> Value {
         {
             report["next_action"] =
                 json!("Let scheduled work finish and check th daemon status again.");
+        } else if report["blockers"]
+            .as_array()
+            .is_some_and(|b| b.iter().any(|v| v == "AGENT_UPGRADE_BLOCKED"))
+        {
+            report["next_action"] = json!(
+                "Preserve the private agents directory and backups. Check its format, permissions and writers. Run th daemon restart when idle after resolving the blocker."
+            );
         } else if report["daemon_ready"] != true {
             report["blockers"]
                 .as_array_mut()

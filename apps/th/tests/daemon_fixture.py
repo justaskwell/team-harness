@@ -115,6 +115,46 @@ def socket_boundary(home, daemon, call, limit):
         assert daemon(action)["service_state"] == "stopped"
 
 
+def migrate(home, daemon, schedule, revision):
+    import fcntl
+    import resource
+    import uuid
+
+    # Exercise a store with more historical leases than available descriptors.
+    _, ceiling = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE,
+                       (128 if ceiling == resource.RLIM_INFINITY else min(128, ceiling), ceiling))
+    base = home / ".th/agents"
+    base.mkdir(mode=0o700)
+    locks = base / "locks"
+    locks.mkdir(mode=0o700)
+    for _ in range(150):
+        (locks / str(uuid.uuid4())).touch(mode=0o600)
+    lock = locks / "registry"
+    lock.touch(mode=0o600)
+    path = base / "registry.json"
+    first = dict(format=1, peers=[], retired=[str(uuid.uuid4())], removals=[], device=str(uuid.uuid4()))
+    original = json.dumps(first).encode()
+    path.touch(mode=0o600)
+    path.write_bytes(original)
+    with lock.open("rb") as writer:
+        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        daemon("start", code=6)
+        blocked = daemon()
+        assert not blocked["listener_ready"] and blocked["scheduler_ready"]
+        assert {"AGENT_UPGRADE_BLOCKED", "BUSY"} <= set(blocked["blockers"]), blocked
+        assert "Preserve" in blocked["next_action"] and not blocked["routes"]
+        assert schedule("status")["loaded_revision"] == revision
+        assert path.read_bytes() == original and not list(base.parent.glob("agents-before-v2-*"))
+    assert daemon("restart")["daemon_ready"]
+    backups = list(base.parent.glob("agents-before-v2-*"))
+    assert len(backups) == 1 and (backups[0] / path.name).read_bytes() == original
+    assert json.loads(path.read_bytes()) == dict(first, format=2)
+    assert daemon("restart")["daemon_ready"]
+    assert list(base.parent.glob("agents-before-v2-*")) == backups
+    assert schedule("status")["loaded_revision"] == revision
+
+
 def exercise(home, backend, limit=None):
     root = home / "project"
     env = dict(HOME=str(home), TMPDIR=str(home), LANG="C", PATH="/usr/bin:/bin:/usr/sbin:/sbin",
@@ -163,6 +203,8 @@ def exercise(home, backend, limit=None):
     failure = home / "fail-start"
     unavailable = home / "manager-unavailable"
     try:
+        if sys.argv[2] == "migration":
+            return migrate(home, daemon, schedule, revision)
         # A group-friendly shell must not create an unsafe manager directory.
         started = daemon("start", umask=0o002)
         assert started["daemon_ready"] and not started["autostart_enabled"]

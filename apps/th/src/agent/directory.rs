@@ -481,7 +481,7 @@ mod tests {
 
     fn registry() -> Registry {
         serde_json::from_value(json!({
-            "format":1, "device":uuid(), "peers":[], "retired":[], "removals":[]
+            "format":crate::agent::store::FORMAT, "device":uuid(), "peers":[], "retired":[], "removals":[]
         }))
         .unwrap()
     }

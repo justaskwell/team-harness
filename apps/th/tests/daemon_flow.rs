@@ -20,6 +20,11 @@ fn control_socket_path_boundary() {
 }
 
 #[test]
+fn agent_upgrade_blocks_only_messaging_and_resumes_after_an_idle_restart() {
+    lifecycle("migration");
+}
+
+#[test]
 fn user_service_lifecycle() {
     lifecycle("lifecycle");
 }

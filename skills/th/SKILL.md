@@ -1,7 +1,7 @@
 ---
 name: th
 metadata:
-  cli-version: "0.6.12"
+  cli-version: "0.6.13"
 description: Set up Team Harness, use a personal or team workspace, find code, install or uninstall workspace Skills, use team Secrets, manage local schedules and storage, respond to a [th] message, find a project collaborator, check Claude Desktop handoffs, register a ChatGPT (Codex) or Gemini Desktop conversation, inspect changes, sync a team version, improve local resources, share selected changes, or resume interrupted work.
 ---
 

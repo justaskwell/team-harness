@@ -6,9 +6,21 @@ Start with `th agent --help`. If listed, run `th agent capabilities` or `th agen
 
 Automatic conversation delivery requires macOS. Check `th agent register --help` and `th daemon status` before using a supported route. The Linux user service supports [schedules](schedules.md).
 
+## Upgrade an existing message store
+
+Run `th update` and compare `th --version` with the running version in `th daemon status --json`. Let active work drain. If you stopped the service, choose an idle time to run `th daemon start`. Starting it can resume approved schedules and pending messages. Keep other agent commands idle during the change.
+
+At the first start with an older registry, the service checks for writers, converts a private copy of the local registry and receipts, and verifies it before a single directory exchange. The new store records a host for each conversation. Requests keep their original addresses, outcomes, stops, withdrawals and expiry. Team grants stay scoped to their existing devices. The mailbox protocol and schedule approvals are unchanged.
+
+Check `scheduler_ready`, `listener_ready` and `blockers`. On macOS also check [Accessibility for this executable](#check-gemini-accessibility-on-macos). Keep the previous executable and the original private directory under `~/.th/agents-before-v2-*`. A successful exchange leaves a format 1 registry there and a format 2 registry in `~/.th/agents`. These directories contain private messages. Keep both private.
+
+If `AGENT_UPGRADE_BLOCKED` appears, scheduling can continue while messaging is paused. Check for a writer, invalid records, permissions, disk space or a filesystem without atomic directory exchange. Preserve both directories, resolve the reported problem and use `th daemon restart` when idle. If the service stopped during conversion, check the registry formats and the original inventory before choosing a recovery copy. An unfinished copy can have the same filename prefix.
+
+For rollback, stop the service when idle and preserve the current store separately. Review any activity since the change, including pending effects and revoked access. Restore a verified matching executable and store together only after reconciling that activity. Older clients cannot read the new addresses. Reverting just the executable or replaying old requests can interrupt delivery or repeat an action.
+
 ## Check the desktop
 
-This table describes the development build. Released clients may offer fewer routes. **Experimental** means the adapter is present. Testing on real devices is still incomplete for this build. Check each direction separately, including the automatic return to the initiating conversation after its first turn ends. A saved message or successful tool call alone cannot establish delivery.
+This table describes version 0.6.13. Earlier releases may offer fewer routes. **Experimental** means the adapter is present. Testing on real devices is still incomplete for this build. Check each direction separately, including the automatic return to the initiating conversation after its first turn ends. A saved message or successful tool call alone cannot establish delivery.
 
 | Desktop | Local conversation | Team conversations |
 | --- | --- | --- |

@@ -199,7 +199,7 @@ impl Binding {
         self.adapter() != Adapter::NativeQueue
     }
 
-    fn valid_address(&self) -> bool {
+    pub(super) fn valid_address(&self) -> bool {
         th_mailbox::valid_id(&self.thread)
             && !self.account.is_empty()
             && self.project.is_absolute()

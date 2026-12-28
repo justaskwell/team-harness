@@ -1,4 +1,7 @@
 //! Files are the source of truth. No daemon, checkout or login is needed for local storage.
+mod upgrade;
+pub(super) use upgrade::prepare;
+
 use crate::{Error, Result, daemon, identity, workspace};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -11,6 +14,9 @@ use std::{
 };
 use th_mailbox::{Exchange, Profile, Reply, valid_id};
 use uuid::Uuid;
+
+// Private storage only. The mailbox wire version is independent.
+pub(super) const FORMAT: u8 = 2;
 
 fn since_epoch() -> Duration {
     SystemTime::now()
@@ -46,7 +52,7 @@ fn invalid() -> Error {
     Error::new(
         4,
         "AGENT_RECORD_INVALID",
-        "Check the private record format and permissions. Preserve the original files.",
+        "Preserve the private records. Check format and permissions. After an upgrade, start the current daemon and inspect th daemon status.",
     )
 }
 
@@ -249,43 +255,49 @@ pub(super) struct Grant {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Peer {
+pub(super) struct Peer<B = Binding> {
     pub profile: Profile,
-    pub binding: Binding,
+    pub binding: B,
     pub doing: Option<String>,
     pub updated: u64,
     pub teams: Vec<Grant>,
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Registry {
+pub(super) struct Registry<B = Binding> {
     format: u8,
     pub device: String,
-    pub peers: Vec<Peer>,
+    pub peers: Vec<Peer<B>>,
     pub retired: BTreeSet<String>,
     pub removals: Vec<Grant>,
 }
 impl Registry {
     pub fn load() -> Result<Self> {
-        let Some(record) = read::<Self>(&root(false)?.join("registry.json"))? else {
+        let dir = root(false)?;
+        let Some(record) = read::<Self>(&dir.join("registry.json"))? else {
+            upgrade::empty_store(&dir)?;
             return Ok(Self {
-                format: 1,
+                format: FORMAT,
                 device: uuid(),
                 peers: Vec::new(),
                 retired: BTreeSet::new(),
                 removals: Vec::new(),
             });
         };
-        if record.format != 1
-            || !valid_id(&record.device)
-            || record.peers.iter().any(|p| {
+        record.validate()?;
+        Ok(record)
+    }
+    fn validate(&self) -> Result<()> {
+        if self.format != FORMAT
+            || !valid_id(&self.device)
+            || self.peers.iter().any(|p| {
                 !p.profile.valid()
-                    || p.profile.device_id != record.device
+                    || p.profile.device_id != self.device
                     || !p.teams.is_empty() && !p.binding.accepts_team()
                     || p.teams.iter().any(|t| {
                         !t.profile.valid()
-                            || t.route.device != record.device
-                            || t.profile.device_id != record.device
+                            || t.route.device != self.device
+                            || t.profile.device_id != self.device
                             || t.profile.account_id != t.route.account
                             || t.published && t.verified.as_deref().is_none_or(|v| !valid_id(v))
                     })
@@ -293,7 +305,7 @@ impl Registry {
         {
             return Err(invalid());
         }
-        Ok(record)
+        Ok(())
     }
     pub fn save(&self) -> Result<()> {
         write(&root(true)?.join("registry.json"), self)
@@ -461,7 +473,7 @@ pub(super) struct Previous {
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Record {
+pub(super) struct Record<B = Binding> {
     pub format: u8,
     pub issued: u64,
     // The wire ID belongs to its original route. A collision with another
@@ -469,8 +481,8 @@ pub(super) struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_id: Option<String>,
     pub exchange: Exchange,
-    pub sender: Option<Binding>,
-    pub recipient: Option<Binding>,
+    pub sender: Option<B>,
+    pub recipient: Option<B>,
     pub target: String,
     pub route: Option<Route>,
     pub answer: Option<Reply>,
@@ -502,18 +514,23 @@ impl Record {
     pub fn load(id: &str) -> Result<Option<Self>> {
         let path = child("requests", false)?.join(format!("{}.json", parse(id)?));
         let item = read::<Self>(&path)?;
-        if let Some(r) = &item
-            && (r.id() != id
-                || r.format != 1
-                || (r.local_id.is_some()
-                    && Self::alias(r.route.as_ref().ok_or_else(invalid)?, &r.exchange)? != id)
-                || !r.exchange.valid()
-                || r.answer.as_ref().is_some_and(|a| !a.valid())
-                || r.sender.is_none() && r.recipient.is_none())
+        if let Some(r) = &item {
+            r.validate(id)?;
+        }
+        Ok(item)
+    }
+    fn validate(&self, id: &str) -> Result<()> {
+        if self.id() != id
+            || self.format != FORMAT
+            || (self.local_id.is_some()
+                && Self::alias(self.route.as_ref().ok_or_else(invalid)?, &self.exchange)? != id)
+            || !self.exchange.valid()
+            || self.answer.as_ref().is_some_and(|a| !a.valid())
+            || self.sender.is_none() && self.recipient.is_none()
         {
             return Err(invalid());
         }
-        Ok(item)
+        Ok(())
     }
     pub fn get(id: &str) -> Result<Self> {
         Self::load(id)?

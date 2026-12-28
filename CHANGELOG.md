@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.13
+
+- [Claude Desktop Code](docs/agents.md#connect-claude-desktop-code-locally) joins ChatGPT via Codex and Gemini Desktop as an experimental macOS peer. Use its native inbox and project MCP server. Team access needs separate approval on each device. Claude Chat and Cowork use explicit handoffs.
+- `th agent capabilities` lists supported routes offline. Conversation checks now distinguish host identity, original project, live input and authorization. The optional independent check can use a separately approved Claude Code CLI.
+- Run `th update`, then check `th --version` and `th daemon status`. At startup the daemon [converts older message records once](docs/agents.md#upgrade-an-existing-message-store) and keeps the original private directory. Preserve the previous executable as well. Check Gemini Accessibility for the new binary. Existing schedule approvals and the team service stay in place.
+
 ## 0.6.12
 
 - Teams can [map shared files and directories](docs/getting-started.md#map-shared-files-and-directories-to-local-paths) to local relative links in `path-mappings.yaml`. The client detects the source type. Team initialization and sync create missing links without running team scripts.

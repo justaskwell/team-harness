@@ -3,7 +3,7 @@
 use super::*;
 use serde_json::{Value, json};
 
-fn hosts() -> [Value; 3] {
+pub(super) fn hosts() -> [Value; 3] {
     [
         json!("codex"),
         json!({"gemini":{"project":uuid(),"pid":11,"helper":12,"trajectory":vec![1u8;32]}}),
@@ -32,7 +32,7 @@ fn registration(host: &Value, name: &str, route: &Route) -> Registry {
         })
     };
     let data = json!({
-        "format":1,"device":route.device,"retired":[],"removals":[],
+        "format":FORMAT,"device":route.device,"retired":[],"removals":[],
         "peers":[{
             "profile":profile("local"),"doing":null,"updated":now(),
             "binding":{"host":host,"thread":uuid(),"account":"native-account",
@@ -46,7 +46,7 @@ fn registration(host: &Value, name: &str, route: &Route) -> Registry {
     reg
 }
 
-fn pair(from: &Value, to: &Value, same_account: bool) -> [(Registry, Record); 2] {
+pub(super) fn pair(from: &Value, to: &Value, same_account: bool) -> [(Registry, Record); 2] {
     let a = route();
     let b = Route {
         connection: uuid(),
@@ -76,7 +76,7 @@ fn pair(from: &Value, to: &Value, same_account: bool) -> [(Registry, Record); 2]
     };
     assert!(exchange.valid());
     let outgoing = Record {
-        format: 1,
+        format: FORMAT,
         issued: now(),
         local_id: None,
         sender: Some(sender.peers[0].binding.clone()),
@@ -386,4 +386,61 @@ fn current_input_checks_the_actual_observer_lease_before_comparing_snapshots() {
     assert!(same(&observing, &r));
     assert_eq!(observing.shutdown(), Some(false));
     assert_eq!(r.shutdown(), None);
+}
+
+#[test]
+fn local_storage_routes_six_directed_pairs_back_to_the_initiating_identity() {
+    let mut directions = 0;
+    for from in hosts() {
+        for to in hosts() {
+            let [(mut reg, mut r), (mut dest, _)] = pair(&from, &to, false);
+            let source = reg.peers[0].binding.clone();
+            let mut target = dest.peers.remove(0);
+            if source.same_host(&target.binding) {
+                continue;
+            }
+            directions += 1;
+            reg.peers[0].teams.clear();
+            target.teams.clear();
+            target.profile.device_id.clone_from(&reg.device);
+            r.exchange = r.exchange.original();
+            r.exchange.sender = reg.peers[0].profile.clone();
+            r.exchange.recipient = target.profile.clone();
+            r.recipient = Some(target.binding.clone());
+            r.target.clone_from(&target.profile.peer_id);
+            r.route = None;
+            reg.peers.push(target.clone());
+            reg.validate().unwrap();
+            let round_trip = |record: &Record| {
+                let bytes = serde_json::to_vec(record).unwrap();
+                let saved: Record = serde_json::from_slice(&bytes).unwrap();
+                saved.validate(record.id()).unwrap();
+                assert!(saved == *record && reg.authorized(&saved));
+                saved
+            };
+            r = round_trip(&r);
+            assert_eq!(r.work_direction(), Some(false));
+            assert_eq!(r.endpoint(false), Some(&target.binding));
+            for reply in [false, true] {
+                *r.slot(reply) = Some(Attempt::new());
+                let notice = r.body(reply);
+                assert!(notice.contains(r.id()) && notice.contains(&r.attempt(reply).unwrap().id));
+                assert!(!notice.contains("marker-"));
+                let expected = if reply { &source } else { &target.binding };
+                assert_eq!(notice.contains("th_peer_status"), expected.project_mcp());
+                if !reply {
+                    r.answer = Some(Reply {
+                        text: "marker-answer".into(),
+                        outcome: "answered".into(),
+                    });
+                    r = round_trip(&r);
+                    assert_eq!(r.work_direction(), Some(true));
+                    assert_eq!(r.endpoint(true), Some(&source));
+                }
+            }
+            reg.peers.pop();
+            assert!(!reg.authorized(&r));
+        }
+    }
+    assert_eq!(directions, 6);
 }

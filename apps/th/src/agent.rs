@@ -211,7 +211,7 @@ impl Send {
             retired: false,
         };
         let r = Record {
-            format: 1,
+            format: store::FORMAT,
             issued,
             local_id: None,
             exchange: entry,

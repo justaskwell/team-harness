@@ -94,7 +94,7 @@ pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
         }
         fresh = true;
         Record {
-            format: 1,
+            format: super::store::FORMAT,
             local_id: aliased.then_some(alias),
             issued: entry.expires_at.saturating_sub(TTL_SECS),
             sender: sender.map(|p| p.binding.clone()),

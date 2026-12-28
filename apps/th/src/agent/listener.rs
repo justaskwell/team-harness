@@ -122,6 +122,23 @@ fn listen(
     report: &Mutex<Value>,
     admission: &Mutex<()>,
 ) {
+    // Only this daemon owns the service lease. Finish the local change
+    // before opening routes, spawning a worker or acknowledging readiness.
+    let startup = admission
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let result = store::prepare();
+    drop(startup);
+    if let Err(error) = result {
+        *report
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = json!({"listener_ready":false,"active_workers":0,"routes":[],
+                "blockers":["AGENT_UPGRADE_BLOCKED",error.code]});
+        while !stop.load(Ordering::Acquire) {
+            let _ = wake.recv_timeout(Duration::from_millis(250));
+        }
+        return;
+    }
     let mut workers = Workers::default();
     let mut network = Poller::default();
     let mut next_scan = Instant::now();
