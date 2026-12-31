@@ -8,7 +8,7 @@ pub(super) use invite::{
 };
 
 use super::{
-    endpoint::Host,
+    endpoint::{AutopilotOrigin, Host},
     host::{Delivery, Journal},
     store::{Binding, lock},
 };
@@ -96,7 +96,7 @@ fn problem(step: &str) -> Error {
     Error::new(4, code, message).data(json!({"step":step}))
 }
 
-fn response(value: &[u8], expected: &str) -> Result<(String, String)> {
+fn account_frame<'a>(value: &'a [u8], expected: &str) -> Result<(&'a str, &'a str)> {
     if value.len() > 256 {
         return Err(problem("adapter"));
     }
@@ -112,18 +112,25 @@ fn response(value: &[u8], expected: &str) -> Result<(String, String)> {
     if hash.len() != 64
         || !hash.bytes().all(|c| c.is_ascii_hexdigit())
         || (!expected.is_empty() && expected != hash)
-        || !matches!(
-            state,
-            "verified"
-                | "busy"
-                | "running"
-                | "completed"
-                | "unknown"
-                | "absent"
-                | "approval"
-                | "stopped"
-        )
     {
+        return Err(denied());
+    }
+    Ok((hash, state))
+}
+
+fn response(value: &[u8], expected: &str) -> Result<(String, String)> {
+    let (hash, state) = account_frame(value, expected)?;
+    if !matches!(
+        state,
+        "verified"
+            | "busy"
+            | "running"
+            | "completed"
+            | "unknown"
+            | "absent"
+            | "approval"
+            | "stopped"
+    ) {
         return Err(denied());
     }
     Ok((hash.to_owned(), state.to_owned()))
@@ -131,7 +138,7 @@ fn response(value: &[u8], expected: &str) -> Result<(String, String)> {
 
 fn valid_input(mode: &str, notice: &str) -> bool {
     match mode {
-        "caller" | "verify" => notice.is_empty(),
+        "caller" | "verify" | "origin" => notice.is_empty(),
         "invite" | "admit" => invite::valid_notice(notice),
         "attended" => invite::valid_attended(notice),
         "current" | "inspect" | "observe" | "send" => {
@@ -288,6 +295,37 @@ pub(super) fn verify(b: &Binding) -> Result<()> {
 pub(super) fn current(b: &Binding, body: &str) -> Result<bool> {
     let _guard = read_window()?;
     Ok(desktop(b, "current", body)?.1 == "running")
+}
+
+// Keep the raw user input in the signed window. The reference digest binds
+// the full notice, including the exact attempt, without a second UI lookup.
+pub(super) fn autopilot_input(b: &Binding) -> Result<AutopilotOrigin> {
+    let _guard = read_window()?;
+    let mut cmd = adapter(b, "origin", "")?;
+    let out = runtime::output(&mut cmd, 16, 257).map_err(|e| read_error(&e))?;
+    let (_, state) = account_frame(&out.stdout, &b.account)?;
+    if !out.status.success() {
+        return Err(problem("adapter"));
+    }
+    origin(state)
+}
+
+fn origin(state: &str) -> Result<AutopilotOrigin> {
+    let (kind, digest) = state.rsplit_once(':').ok_or_else(denied)?;
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(denied());
+    }
+    if kind == "ordinary" {
+        return Ok(AutopilotOrigin::Direct(digest.into()));
+    }
+    let id = kind
+        .strip_prefix("peer:")
+        .filter(|s| valid_id(s))
+        .ok_or_else(denied)?;
+    Ok(AutopilotOrigin::Gemini {
+        request: id.into(),
+        digest: digest.into(),
+    })
 }
 
 pub(super) fn deliver(
@@ -764,11 +802,40 @@ mod tests {
             }
             assert!(!valid_input(mode, &format!("[th] {}", "x".repeat(1024))));
         }
-        for mode in ["verify", "caller"] {
+        for mode in ["verify", "caller", "origin"] {
             assert!(valid_input(mode, ""));
             assert!(!valid_input(mode, "[th] local Question"));
         }
         assert!(!valid_input("unknown", ""));
+    }
+
+    #[test]
+    fn origin_reports_only_a_regular_turn_or_an_exact_local_reference() {
+        let id = super::super::store::uuid();
+        let hash = "a".repeat(64);
+        assert!(
+            origin(&format!("ordinary:{hash}")).unwrap() == AutopilotOrigin::Direct(hash.clone())
+        );
+        assert!(
+            origin(&format!("peer:{id}:{hash}")).unwrap()
+                == AutopilotOrigin::Gemini {
+                    request: id.clone(),
+                    digest: hash.clone()
+                }
+        );
+        for frame in [
+            "ordinary",
+            "verified",
+            "running",
+            "busy",
+            "peer:",
+            "ordinary extra",
+            &format!("peer:unknown:{hash}"),
+            &format!("peer:{id}:{hash}x"),
+        ] {
+            assert!(origin(frame).is_err());
+        }
+        assert!(response(format!("{hash} ordinary").as_bytes(), &hash).is_err());
     }
 
     #[test]

@@ -34,7 +34,7 @@ fn discovery_is_offline_and_covers_the_parser() {
     let home = dir.path();
     let doc = check(home, &["schema"], 0);
     let entries = doc["data"]["operations"].as_array().unwrap();
-    assert_eq!(entries.len(), 72);
+    assert_eq!(entries.len(), 73);
     let report = entries
         .iter()
         .find(|row| row["id"] == "agent.capabilities")

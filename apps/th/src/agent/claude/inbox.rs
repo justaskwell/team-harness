@@ -75,16 +75,24 @@ fn peer_body(row: &Value) -> Option<&str> {
         .starts_with("This came from another Claude session")
         .then_some(body)
 }
-fn peer_question(r: &Value) -> Option<String> {
-    peer_body(r)
-        .and_then(|v| {
-            v.strip_prefix("[th] local Question ")
-                .or_else(|| v.strip_prefix("[th] team Question "))
-        })
-        .and_then(|rest| rest.split_once(' '))
-        .map(|(id, _)| id)
-        .filter(|id| th_mailbox::valid_id(id))
-        .map(str::to_owned)
+struct PeerInput {
+    id: String,
+    local: bool,
+    reply: bool,
+}
+
+fn peer_input(r: &Value) -> Option<PeerInput> {
+    let (scope, rest) = peer_body(r)?.strip_prefix("[th] ")?.split_once(' ')?;
+    let (kind, rest) = rest.split_once(' ')?;
+    let (id, _) = rest.split_once(' ')?;
+    (matches!(scope, "local" | "team")
+        && matches!(kind, "Question" | "Reply")
+        && th_mailbox::valid_id(id))
+    .then(|| PeerInput {
+        id: id.to_owned(),
+        local: scope == "local",
+        reply: kind == "Reply",
+    })
 }
 
 #[derive(Default, PartialEq, Eq, Debug)]
@@ -103,7 +111,7 @@ struct Turn {
     failed: bool,
     cancelled: bool,
     pending: Vec<Value>,
-    peer_request: Option<String>,
+    peer: Option<PeerInput>,
 }
 const LIMIT: u64 = 16 * 1024 * 1024;
 // Only a delivery worker with an already recorded native turn may look
@@ -199,7 +207,7 @@ fn parse_trace(
                     hook = false;
                     continue;
                 }
-                t.peer_request = peer_question(&r);
+                t.peer = peer_input(&r);
                 t.origin = if historical {
                     if peer_body(&r) != Some(body) {
                         return Err(uncertain());
@@ -292,6 +300,26 @@ impl Turn {
         self.origin == Origin::Human && self.active()
     }
 
+    // A peer can continue its own local run on a question or the return
+    // turn. Starting one or choosing a new roster needs a human turn.
+    fn follow_up(&self, verb: &str, args: &Value) -> Result<&PeerInput> {
+        let peer = self.peer.as_ref().ok_or_else(denied)?;
+        let allowed = match verb {
+            "ask" | "find" => !peer.reply,
+            "autopilot" => {
+                peer.local
+                    && matches!(
+                        args["input"]["action"].as_str(),
+                        Some("status" | "send" | "decide" | "stop" | "narrow" | "assess")
+                    )
+            }
+            _ => false,
+        };
+        (self.active() && allowed)
+            .then_some(peer)
+            .ok_or_else(denied)
+    }
+
     // One assistant turn may emit several tool calls, either in one
     // content block or successive rows. Results close only their own IDs.
     fn tools(
@@ -360,12 +388,20 @@ fn matches_scope(saved: Option<&crate::agent::store::Route>, alias: Option<&str>
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(in crate::agent) struct ToolCall {
+    prompt: String,
+    tool: String,
+    pub peer_request: Option<String>,
+    reply: bool,
+}
+
 pub(in crate::agent) fn check_tool(
     b: &Binding,
     verb: &str,
     args: &Value,
-    expected: Option<&(String, String)>,
-) -> Result<(String, String)> {
+    expected: Option<&ToolCall>,
+) -> Result<ToolCall> {
     let live = metadata::verify(b)?;
     if live.interrupted {
         return Err(stopped());
@@ -377,9 +413,12 @@ pub(in crate::agent) fn check_tool(
     loop {
         let t = trace(&live.transcript, b, "", None)?;
         if let Some(tool_id) = t.unique_call(verb, args)? {
-            if expected.is_some_and(|(prompt, tool)| prompt != &t.id || tool != &tool_id) {
-                return Err(denied());
-            }
+            let mut call = ToolCall {
+                prompt: t.id.clone(),
+                tool: tool_id,
+                peer_request: None,
+                reply: false,
+            };
             if !t.allows_registration_change() {
                 match verb {
                     "register" | "unregister" | "invite" | "recover" | "cancel" => {
@@ -392,14 +431,13 @@ pub(in crate::agent) fn check_tool(
                     {
                         return Err(denied());
                     }
-                    "ask" | "find" => {
-                        // A follow-up from an autonomous peer is allowed only while
-                        // the exact, authorized original question is still current.
-                        let id = t.peer_request.as_deref().ok_or_else(denied)?;
-                        let saved = crate::agent::store::Record::get(id)?;
-                        if saved.answer.is_some()
-                            || saved.recipient.as_ref() != Some(b)
+                    "ask" | "find" | "autopilot" => {
+                        let peer = t.follow_up(verb, args)?;
+                        let saved = crate::agent::store::Record::get(&peer.id)?;
+                        if saved.answer.is_some() != peer.reply
+                            || saved.endpoint(peer.reply) != Some(b)
                             || saved.exchange.kind != "ask"
+                            || peer.local != saved.route.is_none()
                             || !matches_scope(
                                 saved.route.as_ref(),
                                 args.get("team").and_then(Value::as_str),
@@ -407,8 +445,8 @@ pub(in crate::agent) fn check_tool(
                         {
                             return Err(denied());
                         }
-                        let a = saved.question.as_ref().ok_or_else(denied)?;
-                        let matched = trace(&live.transcript, b, &saved.body(false), None)?;
+                        let a = saved.attempt(peer.reply).ok_or_else(denied)?;
+                        let matched = trace(&live.transcript, b, &saved.body(peer.reply), None)?;
                         if saved.shutdown().is_some()
                             || !a.submitted
                             || !b.accepts_turn(a)
@@ -417,16 +455,21 @@ pub(in crate::agent) fn check_tool(
                             || a.turn_id.as_ref() != Some(&t.id)
                             || matched.id != t.id
                             || matched.origin != Origin::Matched
-                            || matched.unique_call(verb, args)?.as_ref() != Some(&tool_id)
+                            || matched.unique_call(verb, args)?.as_ref() != Some(&call.tool)
                             || !crate::agent::store::Registry::load()?.authorized(&saved)
                         {
                             return Err(denied());
                         }
+                        call.peer_request = Some(peer.id.clone());
+                        call.reply = peer.reply;
                     }
                     _ => (),
                 }
             }
-            return Ok((t.id, tool_id));
+            if expected.is_some_and(|first| first != &call) {
+                return Err(denied());
+            }
+            return Ok(call);
         }
         // Never wait for a different call while holding a write lock.
         if expected.is_some() || Instant::now() >= until {
@@ -626,12 +669,30 @@ mod tests {
                     "Another Claude session sent a message:\n{}\n\nThis came from another Claude session.",
                     notice(scope, kind, ROOT, TURN)
                 ));
-                assert_eq!(
-                    peer_question(&row).as_deref(),
-                    (kind == "Question").then_some(ROOT)
-                );
+                let turn = read(std::slice::from_ref(&row)).unwrap();
+                for verb in ["ask", "find"] {
+                    assert_eq!(
+                        turn.follow_up(verb, &json!({})).ok().map(|p| p.id.as_str()),
+                        (kind == "Question").then_some(ROOT)
+                    );
+                }
+                for action in [
+                    "plan", "start", "send", "status", "assess", "decide", "stop", "narrow",
+                    "other",
+                ] {
+                    let args = json!({"input":{"action":action}});
+                    let peer = turn.follow_up("autopilot", &args).ok();
+                    let allowed = scope == "local"
+                        && kind != "Notice"
+                        && !matches!(action, "plan" | "start" | "other");
+                    assert_eq!(peer.is_some(), allowed, "{scope} {kind} {action}");
+                    if let Some(p) = peer {
+                        assert_eq!(p.id, ROOT);
+                        assert_eq!(p.reply, kind == "Reply");
+                    }
+                }
                 row["turnOrigin"] = json!("human");
-                assert!(peer_question(&row).is_none());
+                assert!(peer_input(&row).is_none());
             }
         }
         assert!(matches_scope(None, None).unwrap());
@@ -832,9 +893,33 @@ mod tests {
         let mut t = read(&[r]).unwrap();
         assert!(t.allows_registration_change());
         assert_ne!(t.origin, Origin::Matched);
-        assert!(t.peer_request.is_none());
+        assert!(t.peer.is_none());
         t.done = true;
         assert!(!t.allows_registration_change());
+    }
+
+    #[test]
+    fn autopilot_needs_the_exact_live_project_tool_and_human_origin_to_start() {
+        let args = json!({"input":{"action":"start","run":ROOT,"proof":"approved"}});
+        let tool = json!({"type":"assistant","sessionId":ROOT,"cwd":"/qa","isSidechain":false,
+            "message":{"content":[{"type":"tool_use","name":"mcp__th-peer__th_peer_autopilot",
+            "id":"launch","input":args}]}});
+        let peer = read(&[input(), tool.clone()]).unwrap();
+        assert!(peer.matches_call("autopilot", &args));
+        assert!(!peer.allows_registration_change());
+        assert!(peer.follow_up("autopilot", &args).is_err());
+        let mut person = input();
+        person["isMeta"] = json!(false);
+        person["origin"] = json!({"kind":"human"});
+        person["turnOrigin"] = json!("human");
+        let mut live = read(&[person, tool]).unwrap();
+        assert!(live.allows_registration_change() && live.matches_call("autopilot", &args));
+        let mut changed = args.clone();
+        changed["input"]["proof"] = json!("substituted");
+        assert!(!live.matches_call("autopilot", &changed));
+        assert!(!live.matches_call("autopilot", &args["input"]));
+        live.cancelled = true;
+        assert!(!live.matches_call("autopilot", &args));
     }
 
     #[test]

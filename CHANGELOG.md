@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.15
+
+- [Local Autopilot](docs/agents.md#coordinate-one-autopilot-task) is experimental and opt-in. Work alone or name registered conversations, bound desktop hosts and peer IDs in one plan. Only one lead decides and at most one writer implements.
+- Review a sample, challenge its scope and record acceptance against the current version. Narrow the task to discussion or stop future managed actions. A task stop cannot undo work already submitted.
+- Update the client, daemon and project MCP processes together before use. Load the optional Autopilot Skill separately. Existing schedules, approvals and hosted services need no changes.
+
 ## 0.6.14
 
 - Use [local search](docs/agents.md#find-a-local-peer) from a terminal before registering. Local `find` JSON now identifies peers by `peer_id`, omits account and device IDs and calls the profile timestamp `registration_updated_at`.

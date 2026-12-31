@@ -565,7 +565,7 @@ mod tests {
         assert_eq!(frames.len(), 7);
         assert_eq!(frames[0]["result"]["capabilities"], json!({"tools":{}}));
         let tools = frames[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         for (tool, verb) in tools.iter().zip([
             "register",
             "find",
@@ -576,6 +576,7 @@ mod tests {
             "invite",
             "recover",
             "cancel",
+            "autopilot",
         ]) {
             assert_eq!(tool["name"], format!("th_peer_{verb}"));
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -591,6 +592,7 @@ mod tests {
                 "register" => json!({"invitation":id}),
                 "ask" => json!({"desktop":"chatgpt","request_id":id,"text":"check"}),
                 "invite" => json!({"desktop":"gemini","request_id":id}),
+                "autopilot" => json!({"input":{"action":"status","run":id}}),
                 "recover" | "cancel" | "status" => json!({"id":id}),
                 "reply" => json!({"id":id,"text":"result"}),
                 "unregister" => json!({"name":"peer","revision":id}),

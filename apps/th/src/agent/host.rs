@@ -1,6 +1,7 @@
 //! Deliver to a pinned Codex conversation. A native receipt is not evidence of
 //! a turn, and a turn is not evidence that the recipient performed a write.
 mod desktop;
+mod origin;
 mod rpc;
 #[cfg(test)]
 mod tests;

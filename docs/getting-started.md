@@ -176,7 +176,7 @@ Here `scripts/export.py` travels inside the Skill when selected. The workspace h
 
 Use `th schedule list` inside a registered workspace. To test a recurring check, [create a personal task or inspect a shared recipe](schedules.md). Test one run, review its result, then decide whether to approve recurring execution. Use [the user service](schedules.md#manage-the-user-service) to start automatic dispatch.
 
-On macOS the same service handles [desktop messages](agents.md). Run `th agent capabilities` to check your build. Version 0.6.14 lists experimental local and team routes for ChatGPT via Codex, Gemini Desktop and Claude Desktop Code. Check the actual host, account and project before relying on delivery. Approving a schedule grants no permission to wake a conversation.
+On macOS the same service handles [desktop messages](agents.md). Run `th agent capabilities` to check your build. Version 0.6.15 lists experimental local and team routes for ChatGPT via Codex, Gemini Desktop and Claude Desktop Code. Check the actual host, account and project before relying on delivery. Approving a schedule grants no permission to wake a conversation.
 
 With the person's approval, register from the original conversation. Use `th agent register NAME --charter "Responsibility"` in Codex or Gemini's native terminal, or [the project MCP server](agents.md#connect-claude-desktop-code-locally) in Claude Desktop Code. For [another computer](agents.md#contact-another-computer), sign in to the intended team and approve an additional team registration on each device. A [background check](independent-check.md) uses its own CLI identity and a separate one-use approval.
 

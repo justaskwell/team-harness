@@ -29,6 +29,9 @@ struct Job {
     // A completed return can restore the old work direction. A worker
     // with a pre-answer queue snapshot still must not resume that queue.
     answered: bool,
+    // Fixed before the worker starts. A live worker cannot turn a permission
+    // failure into a queue mutation by falling back to this mode.
+    receipt_only: bool,
 }
 impl Job {
     fn can_defer(&self, a: &Attempt) -> bool {
@@ -40,7 +43,13 @@ impl Job {
     }
 
     fn check_direction(&self, r: &Record) -> Result<()> {
-        if !Registry::load()?.authorized(r) || r.endpoint(self.reply) != Some(&self.target) {
+        let reg = Registry::load()?;
+        let allowed = if self.receipt_only {
+            super::autopilot::inspect_closed(&reg, r, self.reply)
+        } else {
+            reg.authorized(r)
+        };
+        if !allowed || r.endpoint(self.reply) != Some(&self.target) {
             return Err(denied());
         }
         if r.work_direction() == Some(self.reply) && r.answer.is_some() == self.answered {
@@ -148,6 +157,9 @@ impl Job {
         turn: Option<&str>,
         snapshot: Option<[u8; 32]>,
     ) -> Result<()> {
+        if self.receipt_only && !matches!(stage, "running" | "completed" | "stopped") {
+            return Err(denied());
+        }
         self.with_claim(stage == "submitting", |a| {
             if a.owner != Some(std::process::id()) {
                 return Err(stale());
@@ -202,7 +214,9 @@ fn stopped_before_submission_needs_explicit_recovery() {
 fn run_job(job: &Job) -> Result<()> {
     let mut r = job.live()?;
     let history_only = |r: &Record| {
-        !job.reply && r.answer.is_some() || r.attempt(job.reply).is_some_and(Attempt::timed_out)
+        job.receipt_only
+            || !job.reply && r.answer.is_some()
+            || r.attempt(job.reply).is_some_and(Attempt::timed_out)
     };
     if !history_only(&r)
         && let Some(route) = &r.route
@@ -248,6 +262,8 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
         target,
         reply,
         answered: r.answer.is_some(),
+        receipt_only: r.autopilot.is_some()
+            && super::autopilot::inspect_closed(&Registry::load()?, &r, reply),
     };
     let parent = u32::try_from(parent).map_err(|_| denied())?;
     let claim = job.with_claim(true, |a| {
@@ -435,6 +451,19 @@ impl Workers {
         time.saturating_sub(a.updated) >= interval
     }
 
+    fn destination_busy(rows: &[Record], target: &Binding) -> bool {
+        rows.iter().any(|other| {
+            [false, true].iter().any(|&side| {
+                other
+                    .endpoint(side)
+                    .is_some_and(|p| p.same_conversation(target))
+                    && other
+                        .attempt(side)
+                        .is_some_and(|a| a.uncertain_shutdown() || a.in_use())
+            })
+        })
+    }
+
     pub fn admit(&mut self, r: &Record, rows: &[Record], network: &polling::Poller) -> Result<()> {
         if self.running.len() >= 4 {
             return Ok(());
@@ -463,16 +492,7 @@ impl Workers {
                 }
             }
         }
-        if rows.iter().any(|other| {
-            [false, true].iter().any(|&side| {
-                other
-                    .endpoint(side)
-                    .is_some_and(|p| p.same_conversation(target))
-                    && other
-                        .attempt(side)
-                        .is_some_and(|a| a.uncertain_shutdown() || a.in_use())
-            })
-        }) {
+        if Self::destination_busy(rows, target) {
             return Ok(());
         }
         let owner = std::process::id();
@@ -480,7 +500,11 @@ impl Workers {
             let _reg = lock("registry")?;
             let _req = lock(r.id())?;
             let mut fresh = Record::get(r.id())?;
-            if &fresh != r || !Registry::load()?.authorized(&fresh) {
+            let reg = Registry::load()?;
+            if &fresh != r
+                || !(reg.authorized(&fresh)
+                    || super::autopilot::inspect_closed(&reg, &fresh, reply))
+            {
                 return Ok(());
             }
             let a = fresh.slot(reply).get_or_insert_with(Attempt::new);
@@ -505,6 +529,7 @@ impl Workers {
             target: target.clone(),
             reply,
             answered: r.answer.is_some(),
+            receipt_only: false,
         };
         let spawned = std::env::current_exe().and_then(|exe| {
             Command::new(exe)
@@ -622,6 +647,7 @@ fn deferral_requires_an_observable_question_on_its_original_host() {
         },
         reply: false,
         answered: false,
+        receipt_only: false,
     };
     a.stage = "running".into();
     assert!(!job.can_defer(&a));

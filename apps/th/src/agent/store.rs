@@ -113,13 +113,12 @@ pub(super) fn try_lock(key: &str) -> Result<File> {
     workspace::lock(&lock_path(key)?)
 }
 
-// Only the lock pair can be retried. No write or host action is attempted
-// under a stale proof. Both guards are dropped before checking the UI again.
-fn after_window_proof(
-    mut acquire: impl FnMut() -> Result<(File, File)>,
-    wait: impl FnOnce() -> Result<(File, File)>,
+// Retry only the locks. Drop all guards before checking the host again.
+fn after_window_proof<T>(
+    mut acquire: impl FnMut() -> Result<T>,
+    wait: impl FnOnce() -> Result<T>,
     refresh: impl FnOnce() -> Result<()>,
-) -> Result<(File, File)> {
+) -> Result<T> {
     match acquire() {
         Err(e) if e.code == "BUSY" => {
             drop(wait()?);
@@ -128,6 +127,10 @@ fn after_window_proof(
         }
         result => result,
     }
+}
+
+pub(super) fn registry_after_proof(refresh: impl FnOnce() -> Result<()>) -> Result<File> {
+    after_window_proof(|| try_lock("registry"), || lock("registry"), refresh)
 }
 
 pub(super) fn reply_guards(id: &str, refresh: impl FnOnce() -> Result<()>) -> Result<(File, File)> {
@@ -354,6 +357,9 @@ impl Registry {
     pub fn authorized(&self, r: &Record) -> bool {
         let e = &r.exchange;
         if r.inactive()
+            || r.autopilot
+                .as_ref()
+                .is_some_and(|id| !super::autopilot::allows(self, id, r))
             || r.invitation
                 .as_ref()
                 .is_some_and(|id| !super::invite::allows(id, r))
@@ -506,6 +512,8 @@ pub(super) struct Record<B = Binding> {
     pub committed_receipt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invitation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub autopilot: Option<String>,
     pub transfer_error: Option<String>,
     pub sending: bool,
 }

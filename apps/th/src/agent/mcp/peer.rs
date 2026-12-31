@@ -1,5 +1,6 @@
 //! Claude Code conversation tools. The parent verifies the caller and scope on each operation.
 use super::{Frame, Tool};
+use crate::cli::pilot;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -7,6 +8,7 @@ const REGISTER: &str = "th_peer_register";
 const INVITE: &str = "th_peer_invite";
 const RECOVER: &str = "th_peer_recover";
 const CANCEL: &str = "th_peer_cancel";
+const AUTOPILOT: &str = "th_peer_autopilot";
 const FIND: &str = "th_peer_find";
 const STATUS: &str = "th_peer_status";
 const ASK: &str = "th_peer_ask";
@@ -77,13 +79,17 @@ pub(super) fn tools() -> Value {
             "inputSchema":withdrawal},
         {"name":INVITE,"description":"From a human request, invite a local project desktop. Optionally choose an exact peer UUID or ask one task. Preserve the request UUID. Registration and wake-up may consume model usage.","inputSchema":invite},
         {"name":RECOVER,"description":"Resume one of your own local invitations from its original conversation.","inputSchema":schema(json!({"id":id}))},
-        {"name":CANCEL,"description":"Withdraw one of your own local invitations and its outstanding questions. Earlier work may remain.","inputSchema":schema(json!({"id":id}))}
+        {"name":CANCEL,"description":"Withdraw one of your own local invitations and its outstanding questions. Earlier work may remain.","inputSchema":schema(json!({"id":id}))},
+        {"name":AUTOPILOT,"description":"Coordinate a local run. Plan and start only from a human request. Review the plan and use its exact start input after approval. A peer may continue only its own verified exchange. Sending can consume model usage. Check status before retrying.","inputSchema":schema(json!({"input":pilot::input_schema()}))}
     ])
 }
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Arguments {
+    Autopilot {
+        input: Value,
+    },
     Join {
         invitation: String,
     },
@@ -283,10 +289,17 @@ pub(super) fn call(
     let tool = serde_json::from_slice::<Frame<Tool<Option<Arguments>>>>(raw)
         .ok()?
         .params;
-    let message = serde_json::from_slice::<Value>(raw).ok()?;
+    let message = if tool.name == AUTOPILOT {
+        pilot::strict_json(raw)?
+    } else {
+        serde_json::from_slice::<Value>(raw).ok()?
+    };
     let run = |verb: &str, args: &[&str]| dispatch(verb, args, &message["params"]["arguments"]);
     // Only fixed switches enter clap. Preserve even option-like text as one literal argument.
     match (tool.name.as_str(), tool.arguments?) {
+        (AUTOPILOT, Arguments::Autopilot { input }) if pilot::supported(&input) => {
+            Some(run("autopilot", &[]))
+        }
         (
             REGISTER,
             Arguments::Register {
@@ -378,6 +391,42 @@ mod tests {
 
     fn reject(raw: &str) {
         assert!(call(raw.as_bytes(), |_, _, _| panic!("unexpected command")).is_none());
+    }
+
+    #[test]
+    fn autopilot_preserves_one_native_object_without_using_shell_arguments_or_stdin() {
+        let args = json!({"input":{"action":"plan","goal":"--team other","criteria":["-"],
+            "members":[{"kind":"self","role":"Review","lead":true}]}});
+        let wire = frame(AUTOPILOT, &args);
+        call(wire.as_bytes(), |verb, argv, native| {
+            assert_eq!(verb, "autopilot");
+            assert_eq!(argv, [] as [&str; 0]);
+            assert_eq!(native, &args);
+            Ok(Value::Null)
+        })
+        .unwrap()
+        .unwrap();
+        reject(&frame(ASK, &args));
+        for invalid in [
+            json!({}),
+            json!({"action":"plan"}),
+            json!({"input":{}}),
+            json!({"input":false}),
+            json!({"input":"-"}),
+            json!({"input":[]}),
+            json!({"input":{"action":"--team"}}),
+            json!({"input":args["input"],"team":"other"}),
+            json!({"input":args["input"],"approved":true}),
+        ] {
+            reject(&frame(AUTOPILOT, &invalid));
+        }
+        for (original, duplicate) in [
+            (r#""action":"plan""#, r#""action":"start","action":"plan""#),
+            (r#""lead":true"#, r#""lead":false,"lead":true"#),
+            (r#""input":"#, r#""input":{},"input":"#),
+        ] {
+            reject(&wire.replace(original, duplicate));
+        }
     }
 
     #[test]

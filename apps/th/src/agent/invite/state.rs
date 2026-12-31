@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, PartialEq, Clone)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Pin {
+pub(in crate::agent) struct Pin {
     pub id: String,
     pub revision: String,
     pub binding: Binding,
@@ -60,7 +60,7 @@ impl Pin {
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Slot {
+pub(in crate::agent) struct Slot {
     pub chosen: Option<Pin>,
     pub pending: Option<String>,
 }

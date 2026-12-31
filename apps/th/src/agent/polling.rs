@@ -21,6 +21,13 @@ use std::{
 use th_mailbox::Exchange;
 use uuid::Uuid;
 
+fn withdrawn_here(entry: &Exchange, prior: Option<&Record>, route: &Route) -> bool {
+    entry.cancelled
+        && prior.is_some_and(|r| {
+            r.withdrawn && r.sender.is_some() && entry.sender.device_id == route.device
+        })
+}
+
 pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
     let _guard = lock("registry")?;
     // The registry lock serializes local IDs with new sends and invitations.
@@ -50,10 +57,7 @@ pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
     let sender = reg.team_peer(route, &entry.sender);
     let recipient = reg.team_peer(route, &entry.recipient);
     let prior = Record::load(id)?;
-    let own_withdrawal = entry.cancelled
-        && prior.as_ref().is_some_and(|r| {
-            r.withdrawn && r.sender.is_some() && entry.sender.device_id == route.device
-        });
+    let own_withdrawal = withdrawn_here(&entry, prior.as_ref(), route);
     let retiring = entry.retired && prior.is_some();
     if !own_withdrawal
         && !retiring
@@ -111,6 +115,7 @@ pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
             response: None,
             prior_attempts: Vec::new(),
             invitation: None,
+            autopilot: None,
             committed_receipt: None,
             transfer_error: None,
             sending: false,

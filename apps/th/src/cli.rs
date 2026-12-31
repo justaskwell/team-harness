@@ -1,7 +1,9 @@
 mod contracts;
+pub(crate) mod pilot;
 mod resident;
 use crate::{Error, Result};
 use clap::{Arg, ArgAction, ArgMatches, Command};
+pub(crate) use pilot::autopilot_input;
 use serde_json::{Value, json};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -447,6 +449,7 @@ fn effect(op: &str) -> &'static str {
         "agent.invite" => {
             "plan or save local invitations and optionally dispatch one question per verified peer"
         }
+        "agent.autopilot" => "inspect or update a local run and send approved peer questions",
         "agent.register" => "authorize discovery and automatic turns locally or for one team",
         "agent.unregister" => "withdraw local or team participation",
         "agent.ask" | "agent.tell" | "agent.reply" => {
@@ -490,9 +493,10 @@ fn effect(op: &str) -> &'static str {
     }
 }
 // Never echo an unexpected value, NAME=value or program argument in parser
-// diagnostics. Only inspect global options up to the top-level command.
+// diagnostics. Only inspect global options and command names.
 pub fn private_input_error(args: &[std::ffi::OsString]) -> Option<Error> {
     let mut words = args.iter().skip(1);
+    let mut agent = false;
     while let Some(word) = words.next() {
         let message = match word.to_str()? {
             "--workspace" => {
@@ -501,6 +505,14 @@ pub fn private_input_error(args: &[std::ffi::OsString]) -> Option<Error> {
             }
             "--non-interactive" | "--json" => continue,
             opt if opt.starts_with("--workspace=") => continue,
+            "agent" if !agent => {
+                agent = true;
+                continue;
+            }
+            "autopilot" if agent => {
+                "Use th agent autopilot with one JSON object on stdin. Check th agent autopilot --help."
+            }
+            _ if agent => return None,
             "secret" => "Use th secret --help. Enter values privately or use --stdin --apply.",
             "run" => "Use th run [--dry-run] -- PROGRAM [ARGS...]. Place th options before --.",
             _ => return None,
@@ -551,6 +563,14 @@ fn resident_scope(id: &str, v: &mut Value) {
     if id.starts_with("agent.") || id.starts_with("daemon.") {
         v["workspace_required"] = json!(false);
         v["scope"] = json!("os_user");
+        if id == "agent.autopilot" {
+            v["team_scope"] = json!(
+                "Local registered conversations only. ChatGPT via Codex and Gemini Desktop use the CLI. Claude Desktop Code uses approved project MCP."
+            );
+            v["stdin"] = json!({"required":true,"max_bytes":pilot::MAX_INPUT,"schema":pilot::input_schema()});
+            v["unattended_forms"] = json!([{"required":["stdin"],"effect":effect(id)}]);
+            return;
+        }
         if id.starts_with("agent.") {
             v["team_scope"] = json!(
                 "ChatGPT via Codex and Gemini Desktop support explicit --team on registration, find or send. Claude Desktop Code uses a team alias through approved project MCP. Local list and invite never enroll a team. Existing exchanges retain their original route."
@@ -662,6 +682,7 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     "agent.status"|"agent.cancel"|"agent.recover"|"agent.unregister"=>"verified participant or one attended owner decision",
     "agent.list"|"agent.find"=>"local profile inspection. Bound and team scope require a verified desktop conversation",
     "agent.invite"=>"verified registered local conversation. Target activation or native approval may be required",
+    "agent.autopilot"=>"verified local conversation and action-specific authority. Starting requires an approved plan",
     "agent.register"|"agent.ask"|"agent.tell"|"agent.reply"|"agent.inbox"|"agent.peer-stdio"=>"verified desktop conversation",
     "login"=>"browser authorization may be required",
     "skill.install"=>"optional terminal selection, explicit names or --all for automation",
@@ -708,7 +729,9 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
             "agent.status" | "agent.cancel" | "agent.recover" =>
                 "Exchange receipt or a local invitation summary. Invitations require the original initiating conversation.",
             "agent.peer-stdio" =>
-                "MCP stdio. Offers registration, discovery, local invitations, ask, status, reply and retirement for a verified local Claude Desktop Code root. Each team requires separate enrollment.",
+                "MCP stdio. Offers registration, discovery, local invitations, autopilot, ask, status, reply and retirement for a verified local Claude Desktop Code root. Each team requires separate enrollment.",
+            "agent.autopilot" =>
+                "Run, state, version, goal, criteria, members, remaining sends, effects, events, requests and reviews. A plan also returns the start input to submit unchanged only after approval.",
             "agent.list" | "agent.find" =>
                 "items, total_items and next_cursor. Local profiles disclose the desktop, project, responsibility, declared activity and registration time. Host status can be unknown.",
             "agent.invite" =>
@@ -821,6 +844,8 @@ fn recovery_guidance(id: &str) -> Value {
             "Local inspection needs no registration. Check the original registration for bound and team access.",
         "agent.invite" =>
             "Check th agent status ID before resuming with th agent recover ID. Never create or send again on an uncertain outcome.",
+        "agent.autopilot" =>
+            "For AUTOPILOT_DIRECT_INPUT_REQUIRED, use a direct request in the registered conversation or have the authorized run owner send a coordinate request to the assigned lead. Check status and prior effects before retrying. Do not replace a stopped run.",
         "agent.probe" =>
             "Check the selected conversation. A visible address cannot authorize delivery.",
         "agent.capabilities" =>

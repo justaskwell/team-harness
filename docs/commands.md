@@ -1,6 +1,6 @@
 # Command reference
 
-Generated from this checkout's `th 0.6.14` build with `scripts/command_reference.py`. Installed releases may differ.
+Generated from this checkout's `th 0.6.15` build with `scripts/command_reference.py`. Installed releases may differ.
 Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
 
 Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget`, `operator`, `daemon`, `agent` and user-wide readiness checks. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
@@ -173,6 +173,10 @@ Stop now and turn off automatic startup, keeping all approvals.
 ### th agent peer-stdio
 
 Serve local and team peer tools for a verified Claude Desktop Code session.
+
+### th agent autopilot
+
+Coordinate a local run from one JSON object on stdin.
 
 ### th agent probe
 

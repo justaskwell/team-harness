@@ -229,6 +229,34 @@ fn channel_probe_is_separate_single_use_and_never_authorizes_a_peer() {
     assert!(temp.path().read_dir().unwrap().next().is_none());
 }
 
+fn check_peer_schema(list: &[Value], home: &std::path::Path) {
+    assert_eq!(list.len(), 10);
+    let schema = Command::new(env!("CARGO_BIN_EXE_th"))
+        .env_clear()
+        .env("HOME", home)
+        .current_dir(home)
+        .args(["schema", "agent.autopilot", "--json"])
+        .output()
+        .unwrap();
+    let op = &serde_json::from_slice::<Value>(&schema.stdout).unwrap()["data"]["operations"][0];
+    let autopilot = list
+        .iter()
+        .find(|v| v["name"] == "th_peer_autopilot")
+        .unwrap();
+    assert_eq!(autopilot["inputSchema"]["required"], json!(["input"]));
+    assert_eq!(
+        autopilot["inputSchema"]["properties"]["input"],
+        op["stdin"]["schema"]
+    );
+    for tool in ["th_peer_register", "th_peer_unregister"] {
+        assert!(
+            list.iter()
+                .any(|v| v["name"] == tool
+                    && v["_meta"]["anthropic/requiresUserInteraction"] == true)
+        );
+    }
+}
+
 #[test]
 fn peer_transport_requires_a_native_root_even_with_session_hints() {
     use wait_timeout::ChildExt as _;
@@ -277,6 +305,10 @@ fn peer_transport_requires_a_native_root_even_with_session_hints() {
         json!({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"th_peer_find","arguments":{"team":["private-team","other"]}}}),
         json!({"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"th_peer_register","arguments":{"invitation":id,"team":"private-team"}}}),
         json!({"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"th_peer_ask","arguments":{"desktop":"chatgpt","request_id":id,"text":"private-text","target":"private-marker","team":"private-team"}}}),
+        json!({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"th_peer_autopilot","arguments":{"input":{"action":"status","run":id},"team":"private-team"}}}),
+        json!({"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"th_peer_autopilot","arguments":{"input":null}}}),
+        json!({"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"th_peer_autopilot","arguments":{"input":{"action":"status","run":id}}}}),
+        json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"th_peer_autopilot","arguments":{"input":{"action":"start","goal":"private-goal","criteria":["private-test"],"run":id,"proof":"private-input"}}}}),
     ] {
         writeln!(input, "{frame}").unwrap();
     }
@@ -284,14 +316,7 @@ fn peer_transport_requires_a_native_root_even_with_session_hints() {
     assert_eq!(read()["result"]["capabilities"], json!({"tools":{}}));
     let tools = read();
     let list = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(list.len(), 9);
-    for tool in ["th_peer_register", "th_peer_unregister"] {
-        assert!(
-            list.iter()
-                .any(|v| v["name"] == tool
-                    && v["_meta"]["anthropic/requiresUserInteraction"] == true)
-        );
-    }
+    check_peer_schema(list, temp.path());
     for id in 3..=12 {
         let denied = read();
         assert_eq!(denied["id"], id);
@@ -301,10 +326,19 @@ fn peer_transport_requires_a_native_root_even_with_session_hints() {
             r#"{"code":"AGENT_ACCESS_REQUIRED"}"#
         );
     }
-    for id in 13..=16 {
+    for id in 13..=18 {
         let invalid = read();
         assert_eq!(invalid["id"], id);
         assert_eq!(invalid["error"]["code"], -32602);
+    }
+    for id in 19..=20 {
+        let denied = read();
+        assert_eq!(denied["id"], id);
+        assert_eq!(denied["result"]["isError"], true);
+        assert_eq!(
+            denied["result"]["content"][0]["text"],
+            r#"{"code":"AGENT_ACCESS_REQUIRED"}"#
+        );
     }
     assert!(child.wait_timeout(timeout).unwrap().unwrap().success());
     for flags in [&["--json"][..], &["--workspace", "."], &["--team", "x"]] {

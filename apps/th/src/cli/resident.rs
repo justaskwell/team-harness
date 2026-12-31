@@ -59,7 +59,9 @@ pub(super) fn agent() -> Command {
         .subcommand_required(true)
         .subcommands([
             command("peer-stdio","Serve local and team peer tools for a verified Claude Desktop Code session")
-                .after_help("Start through project MCP stdio only. Registration requires native approval, permits local automatic turns and can consume model usage. Register separately for each team alias. Terminal and background identities cannot enroll. See docs/agents.md."),
+                .after_help("Start through project MCP stdio only. Registration requires native approval, permits local automatic turns and can consume model usage. Register separately for each team alias. Terminal and background identities cannot enroll. Use th_peer_autopilot only for a local run. See docs/agents.md."),
+            command("autopilot","Coordinate a local run from one JSON object on stdin")
+                .after_help(super::pilot::help()),
             command("probe","Check Claude Chat, a Claude Code channel or a signed Zed installation")
                 .arg(arg("desktop","Desktop to inspect").value_parser(["claude","zed"]))
                 .arg(opt("bundle","Absolute Zed.app path for a read-only CLI capability check").required_if_eq("desktop","zed").conflicts_with_all(["conversation","channel-stdio"]))

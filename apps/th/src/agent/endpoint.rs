@@ -53,6 +53,102 @@ impl Adapter {
 pub(super) fn caller() -> Result<Binding> {
     caller_with_reader().map(|(binding, _)| binding)
 }
+
+// A direct input is pinned for this invocation, not evidence of approval.
+// Claude Code verifies its root tool and native turn through MCP instead.
+#[derive(PartialEq, Eq)]
+pub(super) enum AutopilotOrigin {
+    Direct(String),
+    Codex {
+        request: String,
+        attempt: String,
+        turn: String,
+        body: String,
+    },
+    Gemini {
+        request: String,
+        digest: String,
+    },
+}
+
+impl AutopilotOrigin {
+    pub fn read() -> Result<(Binding, Self)> {
+        let (b, mut reader) = caller_with_reader()?;
+        let origin = match &mut reader {
+            Reader::Chat(r) => r.autopilot_input(&b.thread)?,
+            Reader::Gemini(_) => gemini::autopilot_input(&b)?,
+            Reader::Claude(_) => return Err(denied()),
+        };
+        Ok((b, origin))
+    }
+
+    // Only run host IO outside the registry and request locks.
+    pub fn refresh(&self, b: &Binding) -> Result<()> {
+        let (current, input) = Self::read()?;
+        if &current != b || &input != self {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    pub fn request(&self) -> Option<&str> {
+        match self {
+            Self::Direct(_) => None,
+            Self::Gemini { request, .. } | Self::Codex { request, .. } => Some(request),
+        }
+    }
+
+    // Re-read the saved direction, attempt, binding and grant under the
+    // registry lock. A heartbeat alone must not invalidate a live input.
+    pub fn check(&self, b: &Binding) -> Result<()> {
+        let Some(id) = self.request() else {
+            return Ok(());
+        };
+        let saved = super::store::Record::get(id).map_err(|_| denied())?;
+        let reply = saved.answer.is_some();
+        let attempt = saved.attempt(reply).ok_or_else(denied)?;
+        if saved.route.is_some()
+            || saved.autopilot.is_none()
+            || saved.exchange.kind != "ask"
+            || saved.endpoint(reply) != Some(b)
+            || saved.shutdown().is_some()
+            || !attempt.submitted
+            || !matches!(attempt.stage.as_str(), "queued" | "running")
+            || !b.accepts_turn(attempt)
+            || attempt.stalled()
+            || attempt.error.is_some() && !(b.uses_window() && attempt.observation_deferred())
+            || !self.matches(attempt, &saved.body(reply))
+            || !super::store::Registry::load()?.authorized(&saved)
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    fn matches(&self, a: &Attempt, notice: &str) -> bool {
+        match self {
+            Self::Codex {
+                body,
+                attempt,
+                turn,
+                ..
+            } => {
+                body == notice
+                    && attempt == &a.id
+                    && a.turn_id.as_ref().map_or_else(
+                        || a.stage == "queued" && a.native_id.is_some(),
+                        |actual| actual == turn,
+                    )
+            }
+            Self::Gemini { digest, .. } => {
+                use sha2::{Digest, Sha256};
+                &format!("{:x}", Sha256::digest(notice.as_bytes())) == digest
+            }
+            Self::Direct(_) => false,
+        }
+    }
+}
+
 pub(super) enum Reader {
     Chat(Box<host::Reader>),
     Gemini(Binding),

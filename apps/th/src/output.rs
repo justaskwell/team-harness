@@ -620,12 +620,41 @@ fn agent_probe(data: &Value) -> String {
     )
 }
 
+fn autopilot(mut data: Value) -> String {
+    let fields = data.as_object_mut().unwrap();
+    let mut out = String::new();
+    for key in [
+        "run",
+        "state",
+        "version",
+        "goal",
+        "criteria",
+        "mode",
+        "members",
+        "remaining",
+        "effects",
+    ] {
+        if let Some(v) = fields.remove(key) {
+            render(&mut out, 0, key, &v);
+        }
+    }
+    // The start payload duplicates the plan and includes a private proof.
+    if fields.remove("start").is_some() {
+        out.push_str(
+            "Review this plan before starting. Use --json to obtain the exact start input.\n",
+        );
+    }
+    render(&mut out, 0, "", &data);
+    out
+}
+
 pub fn list(op: &str, data: Value) -> String {
     if let Some(out) = secret_output(op, &data) {
         return out;
     }
     match op {
         "agent.probe" => return agent_probe(&data),
+        "agent.autopilot" => return autopilot(data),
         "agent.capabilities" => return capabilities(&data),
         "login" if data["verified"] == true => return login(&data),
         "status" if data["requests"].is_array() => return team_status(&data),
@@ -902,6 +931,19 @@ pub fn publication(details: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn autopilot_displays_scope_and_progress_without_the_start_proof() {
+        let view = list(
+            "agent.autopilot",
+            json!({
+                "run":"original","state":"planned","goal":"Review","members":[{"role":"lead"}],
+                "remaining":2,"effects":"none","events":[],"start":{"proof":"private-proof"}
+            }),
+        );
+        assert!(view.starts_with("run  original\nstate  planned\n"));
+        assert!(view.contains("role  lead") && view.contains("remaining  2"));
+        assert!(view.contains("--json") && !view.contains("private-proof"));
+    }
     #[test]
     fn terminal_width() {
         let output = list(

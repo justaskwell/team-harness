@@ -114,8 +114,38 @@ func requireIdle(_ state: String) throws {
     }
 }
 
+// Never return the text of an ordinary input. A pasted or stale reference
+// cannot become an ordinary instruction, even if it has an invalid ID.
+func autopilotOrigin(_ headings: [String], failedButton: (Int) -> Bool,
+                     input: (Int) -> String?) throws -> String {
+    guard let i = headings.lastIndex(of: "You said"), i + 1 < headings.count,
+        let text = input(i + 1), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { throw Block.identity }
+    switch activity(headings[(i + 2)...], failedButton: failedButton) {
+    case "stopped": throw Block.stopped
+    case "approval": throw Block.approval
+    case "running": break
+    default: throw Block.identity
+    }
+    guard text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[th]") else {
+        // Pin the visible turn and its input across a slow preflight without
+        // returning ordinary text or depending on assistant progress.
+        let turns = headings[...i].filter { $0 == "You said" }.count
+        let data = Data((String(turns) + ":" + text).utf8)
+        return "ordinary:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+    let fields = text.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: false)
+    guard fields.count == 5, fields[0] == "[th]", fields[1] == "local",
+        fields[2] == "Question" || fields[2] == "Reply",
+        UUID(uuidString: String(fields[3])) != nil,
+        try receipt(headings: headings, failedButton: failedButton, matches: { input($0) == text }) == "running"
+    else { throw Block.identity }
+    let digest = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    return "peer:" + String(fields[3]) + ":" + digest
+}
+
 enum InputRule {
-    case reference, invitation, attended
+    case reference, invitation, attended, origin
 }
 
 struct Desktop {
@@ -265,13 +295,19 @@ struct Desktop {
         {
             headings.append("Approval required")
         }
-        return try receipt(headings: headings, failedButton: { i in
-            nativeFailureButton(role(rows[i]), string(rows[i], "AXTitle"))
-        }, firstOnly: rule != .reference) { index in
-            if notice.isEmpty { return false }
+        func failedButton(_ i: Int) -> Bool {
+            i < rows.count && nativeFailureButton(role(rows[i]), string(rows[i], "AXTitle"))
+        }
+        func input(_ index: Int) -> String? {
+            guard index < rows.count else { return nil }
             let parts = find(rows[index]) { _, kind in kind == "AXStaticText" }
-            guard parts.count == 1 else { return false }
-            let text = string(parts[0], "AXValue")
+            return parts.count == 1 ? string(parts[0], "AXValue") : nil
+        }
+        if rule == .origin {
+            return try autopilotOrigin(headings, failedButton: failedButton, input: input)
+        }
+        return try receipt(headings: headings, failedButton: failedButton, firstOnly: rule != .reference) { index in
+            guard !notice.isEmpty, let text = input(index) else { return false }
             return rule == .attended ? attendedInput(text, notice) : text == notice
         }
     }
@@ -315,6 +351,9 @@ struct Desktop {
                 guard try state(target, "") == "busy" else { throw Block.identity }
                 status = "verified"
             case "verify": status = "verified"
+            case "origin":
+                status = try state(target, "", rule: .origin)
+                _ = try composer(target)
             case "admit", "attended":
                 status = try state(target, notice, rule: mode == "attended" ? .attended : .invitation)
                 _ = try composer(target)

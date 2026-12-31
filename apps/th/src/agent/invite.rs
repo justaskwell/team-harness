@@ -8,7 +8,8 @@ use super::{
 use crate::{Error, Result, daemon};
 use clap::ArgMatches;
 use serde_json::{Value, json};
-use state::{Batch, Options, Pin, Selection, Target};
+use state::{Batch, Options, Selection, Target};
+pub(super) use state::{Pin, Slot};
 use std::collections::BTreeSet;
 use store::Peer;
 

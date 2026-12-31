@@ -102,3 +102,27 @@ for changed in [Address(thread: "other", project: "p"), Address(thread: "origina
         try checkInput(target, current: changed, expected: "notice", value: "notice", front: 2, active: 2)
     }
 }
+
+func checkOrigin(_ rows: [String], _ text: String?) throws -> String {
+    try autopilotOrigin(rows, failedButton: { _ in false }, input: { _ in text })
+}
+let ordinary = try checkOrigin(live, "Private project instruction")
+let unchanged = try checkOrigin(live + [""], "Private project instruction")
+let changed = try checkOrigin(live, "Different request")
+let later = try checkOrigin(done + live, "Private project instruction")
+precondition(ordinary.hasPrefix("ordinary:") && ordinary.count == 73)
+precondition(ordinary == unchanged && changed != ordinary && later != ordinary)
+for kind in ["Question", "Reply"] {
+    let body = "[th] local " + kind + " " + threadID + " (attempt " + projectID + ")"
+    let origin = try checkOrigin(live, body)
+    let fingerprint = SHA256.hash(data: Data(body.utf8)).map { String(format:"%02x", $0) }.joined()
+    precondition(origin == "peer:" + threadID + ":" + fingerprint)
+    expectBlock(.identity) { _ = try checkOrigin(done + live, body) }
+}
+for text: String? in [nil, "", " ", "[th]", " [th] malformed", "[th] local Reply bad x",
+    "[th] team Question " + threadID + " text", "[th] local Notice " + threadID + " text"] {
+    expectBlock(.identity) { _ = try checkOrigin(live, text) }
+}
+expectBlock(.identity) { _ = try checkOrigin(done, "private") }
+expectBlock(.approval) { _ = try checkOrigin(approval, "private") }
+expectBlock(.stopped) { _ = try checkOrigin(stop, "private") }

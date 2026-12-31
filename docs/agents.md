@@ -36,7 +36,7 @@ For rollback, stop the service when idle and preserve the current store separate
 
 ## Check the desktop
 
-This table describes version 0.6.14. Earlier releases may offer fewer routes. **Experimental** means the adapter is present. Testing on real devices is still incomplete for this build. Check each direction separately, including the automatic return to the initiating conversation after its first turn ends. A saved message or successful tool call alone cannot establish delivery.
+This table describes version 0.6.15. Earlier releases may offer fewer routes. **Experimental** means the adapter is present. Testing on real devices is still incomplete for this build. Check each direction separately, including the automatic return to the initiating conversation after its first turn ends. A saved message or successful tool call alone cannot establish delivery.
 
 | Desktop | Local conversation | Team conversations |
 | --- | --- | --- |
@@ -76,6 +76,7 @@ Check which tools the project's `th-peer` advertises. The table shows the argume
 | Continue the same search | `th_peer_find` | `{"team":"atlas","text":"login","cursor":"NEXT_CURSOR"}`. Each page holds up to eight items. Use the returned `next_cursor` until it is null. |
 | Invite one local desktop | `th_peer_invite` | `{"desktop":"gemini","request_id":"NEW_UUID","task":"Check the expiry test","peer":"PEER_UUID"}` |
 | Accept in a new Code conversation | `th_peer_register` | `{"invitation":"TARGET_TICKET"}` |
+| Read a local Autopilot task you participate in | `th_peer_autopilot` | `{"input":{"action":"status","run":"RUN_UUID"}}` |
 | Inspect an invitation in its initiating conversation | `th_peer_status` | `{"id":"INVITE_ID"}` |
 | Resume or cancel an invitation | `th_peer_recover` or `th_peer_cancel` | `{"id":"INVITE_ID"}` |
 | Ask the bound local peer | `th_peer_ask` | `{"desktop":"gemini","text":"Which case is missing?","request_id":"NEW_UUID"}` |
@@ -300,3 +301,36 @@ A known denial suspends the affected route across daemon restarts. The local sta
 ## Work beyond one message
 
 Use the optional [peer review](peer-review.md) method to compare implementations across project copies. Any desktop can request and inspect a [separately authorized background check](independent-check.md). Registration grants neither a runner login nor a job approval.
+
+## Coordinate one Autopilot task
+
+This experiment uses the [optional Autopilot Skill](../skills/autopilot/SKILL.md) and a matching local CLI and daemon. Verify that `th agent autopilot --help` is available on each participant. The optional Skill is available at `skills/autopilot` in the source checkout. Load it separately with your host’s Skill installer. The normal CLI archive includes the `th` Skill. Check the selected source with `th doctor --skill autopilot --json` in a workspace that has adopted it. No change to the hosted team, installed services or default team size is required. Keep the original conversation, host and project available.
+
+For example, ask “You lead. Have the registered price-checker challenge our assumptions and the bound Gemini verify that zero is displayed. Discuss only.” The host interprets the request. The client validates an explicit plan. For the example below, the person must already have allowed both participants to see the goal, criteria, roster and shared task record. Run in the registered initiator's checkout.
+
+```sh
+th agent autopilot --json <<'JSON'
+{"action":"plan","goal":"Check the zero-price display","criteria":["Show an actual zero"],"members":[{"kind":"self","role":"Coordinate","lead":true},{"kind":"name","target":"price-checker","role":"Challenge scope","review":true},{"kind":"host","target":"gemini","role":"Verify the sample","qa":true}],"max_sends":2}
+JSON
+```
+
+A preview creates no task and sends no messages. Review the selected participants and use the returned `data.start` object as the next input only for an authorized task. Keep the returned run ID. For one person working alone, omit the roster in discussion mode. For development, identify the one writer explicitly. Only a participant other than the writer can provide independent review or QA. In discussion mode the lead authors the sample and the same separation applies. Name, host and ID are distinct selectors. A host selects this conversation's bound peer in this checkout. For two peers on one host, use distinct registrations. Registration and invitations have their own confirmation rules. An offline member, changed revision or uncertain submission never authorizes substitution.
+
+Each call accepts one JSON object on standard input. See `th schema agent.autopilot --json` for the action fields. Claude Desktop Code Local uses `th_peer_autopilot` with that object in `input`. The lead uses `send` for bounded local questions. A responder verifies the ordinary question and the shared task before assessing the sample or replying. Only the designated lead decides the next stage. For a single `coordinate` handoff, the lead can record the result in the final decision. The initiator reads it using `status`. Closing prevents new deliveries, including ordinary replies. If the initiator needs a separate reply, send it while active and verify its delivery before the lead closes from another authorized input. A result from another version cannot approve a new sample. A reviewer's hypothesis is not a decision by the user.
+
+Use `status` with the run ID to inspect the shared record. The initiator or lead can use `narrow` to end dispatch and continue discussion in the original window or `stop` to end the task. These operations block further managed sends once recorded. Inspect the earlier delivery stages and actual changes. An input accepted by another host might still run. No task action can approve commands, cancel arbitrary processes or reset a workspace. A task receipt is not proof of a test, personal approval or an external write. The host checks evidence and reports what remains uncertain. Start a fresh authorized plan after a change to the goal or an ended task.
+
+### Checking a task in progress
+
+| Action | Actor and scope |
+| --- | --- |
+| `plan`, `start` | The registered local initiator resolves the roster, then returns the exact approved start input. An incoming peer message cannot launch another plan. A Codex app tool delegation without a direct input cannot start one either. |
+| `send` | Pass the run, version, recipient peer ID as `to`, purpose, authorized text and a new request UUID. The initiator may ask the lead to coordinate once. The lead may ask other members to consult, develop, review or perform QA according to their duties. Reusing the exact request ID and input reconciles the same reservation. A send limit covers questions through this task, excluding unrelated messages, model usage and native costs. |
+| `decide` | The lead records a basis and selects `sample`, `advance`, `ask_user`, `end` or `finish` on the current version. Decisions advance the version. A delegated implementation needs an answer from the current writer. Advance before sending more development work after a sample. Asking the person, ending without acceptance and finishing are distinct outcomes. |
+| `assess` | A reviewer records `concern` or `clear`. A designated examiner records `pass`, `fail` or `unknown`. Include evidence in `basis`. Both duties on one seat require two current assessments. Finish needs a sample, all assigned reviews and all assigned QA passes for that sample. |
+| `status` | The initiator or a pinned member inspects the shared run. A normal task turn can examine a closed run. A live peer input can act only on its active task. A verified incoming answer that led to a new sample can dispatch the next check in that same native turn. |
+| `narrow`, `stop` | The initiator or lead restricts future managed actions. Do not depend on native Stop being visible everywhere. After successful closure only previously submitted, answered messages with verifiable receipts are eligible for history checks. |
+
+Finish active tasks and preserve the local agent directory before changing versions. Use matching clients, daemon and project MCP processes. A downgrade cannot deliver Autopilot requests.
+
+Keep records concise. The local client accepts 64 KiB CLI input objects and limits stored runs and previews to 48 KiB to leave response space. Use evidence references rather than logs. Membership and a valid receipt do not enforce read-only operation inside another application. Constrain the execution environment separately. After a new sample, check each assigned duty again. After a changed goal, reconcile any effects before starting a new plan.

@@ -1,5 +1,6 @@
 //! One local directory, explicit team enrollments and immutable routes.
 mod ancestry;
+mod autopilot;
 mod capabilities;
 mod claude;
 mod delivery;
@@ -114,7 +115,7 @@ struct Send {
     binding: Binding,
 }
 impl Send {
-    fn retry(&self) -> Result<Option<Record>> {
+    fn retry(&self, run: Option<&str>) -> Result<Option<Record>> {
         let Some(r) = Record::load(&self.id)? else {
             if Record::compacted(&self.id)? {
                 return Err(Error::new(
@@ -131,6 +132,7 @@ impl Send {
             _ => false,
         };
         if same
+            && r.autopilot.as_deref() == run
             && r.sender.as_ref() == Some(&self.binding)
             && r.exchange.text == self.text
             && r.exchange.kind == self.kind
@@ -152,9 +154,17 @@ impl Send {
         self.save_with(|_| Ok(()))
     }
     fn save_with(self, recheck: impl FnOnce(&Binding) -> Result<()>) -> Result<Record> {
+        self.save_scoped(None, recheck, || Ok(()))
+    }
+    fn save_scoped(
+        self,
+        run: Option<String>,
+        recheck: impl FnOnce(&Binding) -> Result<()>,
+        refresh: impl Fn() -> Result<()>,
+    ) -> Result<Record> {
         let before = Registry::load()?;
         let peer = before.caller(&self.binding)?;
-        if let Some(r) = self.retry()? {
+        if let Some(r) = self.retry(run.as_deref())? {
             return Ok(r);
         }
         let route = self.team.as_ref().map(|c| Route::new(c, &before.device));
@@ -194,9 +204,15 @@ impl Send {
         if let Some(target) = &binding {
             target.preflight(&self.binding, route.is_some())?;
         }
-        let _reg = lock("registry")?;
-        let _guard = lock(&self.id)?;
-        if let Some(r) = self.retry()? {
+        let (_reg, _guard) = if run.is_some() && !self.binding.project_mcp() {
+            // The destination preflight may outlive the source turn. Refresh
+            // without either lock, then recheck the source record at commit.
+            refresh()?;
+            store::reply_guards(&self.id, refresh)?
+        } else {
+            (lock("registry")?, lock(&self.id)?)
+        };
+        if let Some(r) = self.retry(run.as_deref())? {
             return Ok(r);
         }
         if invite::reserved(&self.id)? {
@@ -222,6 +238,7 @@ impl Send {
             retired: false,
         };
         let r = Record {
+            autopilot: run,
             invitation: self.invitation,
             format: store::FORMAT,
             issued,
@@ -779,6 +796,13 @@ fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
         Ok(())
     };
     match verb {
+        "autopilot" => autopilot::run(
+            &b,
+            arguments["input"].clone(),
+            call.peer_request.as_deref(),
+            || recheck(&b),
+            || Ok(()),
+        ),
         "register" if value(m, "invitation").is_some() => {
             invite::join(&value(m, "invitation").ok_or_else(denied)?, &b, || {
                 recheck(&b)
@@ -878,6 +902,17 @@ pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
     }
     let interactive = ancestry::source()?.allow_prompt(op, interactive);
     match op {
+        "agent.autopilot" => {
+            let input = crate::cli::autopilot_input()?;
+            let (b, origin) = endpoint::AutopilotOrigin::read()?;
+            autopilot::run(
+                &b,
+                input,
+                origin.request(),
+                || origin.check(&b),
+                || origin.refresh(&b),
+            )
+        }
         "agent.invite" => invite::run(m, &caller()?, || Ok(())),
         "agent.register" if value(m, "invitation").is_some() => invite::join(
             &value(m, "invitation").ok_or_else(denied)?,
@@ -933,7 +968,8 @@ pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
 fn peer_args(verb: &str, args: &[&str]) -> Result<ArgMatches> {
     if !matches!(
         verb,
-        "register"
+        "autopilot"
+            | "register"
             | "unregister"
             | "find"
             | "ask"
