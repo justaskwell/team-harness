@@ -17,6 +17,7 @@ use std::{
     fs::{self, File, OpenOptions},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -28,6 +29,29 @@ pub fn home() -> Result<PathBuf> {
         .filter(|p| p.is_absolute())
         .ok_or_else(|| Error::new(1, "HOME_REQUIRED", "Set HOME to an absolute path"))
 }
+// Only retry admission. Never repeat the operation or wait on a task lease.
+// A sibling may still hold the checkout across a network fetch. Keep the
+// budget below one cron minute and give short launches a quick handoff.
+fn wait_for_checkout(budget: Duration, mut acquire: impl FnMut() -> Result<File>) -> Result<File> {
+    let until = Instant::now() + budget;
+    let mut delay = Duration::from_millis(25);
+    loop {
+        let busy = match acquire() {
+            Err(e) if e.code == "BUSY" => e,
+            result => return result,
+        };
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(busy);
+        }
+        std::thread::sleep(delay.min(remaining));
+        if Instant::now() >= until {
+            return Err(busy);
+        }
+        delay = (delay * 2).min(Duration::from_millis(250));
+    }
+}
+
 pub fn lock(file: &Path) -> Result<File> {
     let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
     let f = OpenOptions::new()
@@ -182,6 +206,14 @@ impl Workspace {
     }
     pub fn locked(&self) -> Result<File> {
         self.guard(true)
+    }
+    // These environment values are a wait hint only. They confer no rights.
+    pub fn task_context(&self) -> bool {
+        env::var_os("TH_WORKSPACE_ROOT").as_deref() == Some(self.root.as_os_str())
+            && env::var("TH_RUN_ID").is_ok_and(|id| Uuid::try_parse(&id).is_ok())
+    }
+    pub fn scheduled_lock(&self, create: bool) -> Result<File> {
+        wait_for_checkout(Duration::from_secs(15), || self.guard(create))
     }
     fn guard(&self, create: bool) -> Result<File> {
         if read_binding(&self.root)? != self.binding {
@@ -464,4 +496,35 @@ pub fn init(m: &ArgMatches, interactive: bool) -> Result<Value> {
         let _ = crate::daemon::query("reload");
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    #[test]
+    fn a_contended_checkout_expires_without_disturbing_the_holder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("operation.lock");
+        let held = lock(&path).unwrap();
+        let error = wait_for_checkout(Duration::from_millis(60), || lock(&path)).unwrap_err();
+        assert_eq!(error.code, "BUSY");
+        assert_eq!(lock(&path).unwrap_err().code, "BUSY");
+        drop(held);
+        assert!(lock(&path).is_ok());
+    }
+
+    #[test]
+    fn contention_never_retries_binding_errors_or_task_leases() {
+        for code in ["WORKSPACE_CONFLICT", "SCHEDULE_BUSY", "UNSAFE_LOCK"] {
+            let mut attempts = 0;
+            let error = wait_for_checkout(Duration::from_secs(1), || {
+                attempts += 1;
+                assert_eq!(attempts, 1);
+                Err(Error::new(4, code, "fixture"))
+            })
+            .unwrap_err();
+            assert_eq!(error.code, code);
+        }
+    }
 }
