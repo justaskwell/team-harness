@@ -129,8 +129,43 @@ fn after_window_proof<T>(
     }
 }
 
-pub(super) fn registry_after_proof(refresh: impl FnOnce() -> Result<()>) -> Result<File> {
-    after_window_proof(|| try_lock("registry"), || lock("registry"), refresh)
+// The observer may update receipts again during a native recheck. Wait
+// for an available lock set, release it, then refresh outside every lock.
+// Only a fresh, immediate acquisition can return guards to the caller.
+// Retry contention only, never the task operation or a failed proof.
+fn after_autopilot_proof<T>(
+    mut acquire: impl FnMut() -> Result<T>,
+    mut refresh: impl FnMut() -> Result<()>,
+    budget: Duration,
+) -> Result<T> {
+    let start = std::time::Instant::now();
+    let mut waited = false;
+    loop {
+        match acquire() {
+            Err(e) if e.code == "BUSY" && start.elapsed() < budget => {
+                waited = true;
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Ok(guards) if waited => {
+                drop(guards);
+                refresh()?;
+                waited = false;
+            }
+            result => return result,
+        }
+    }
+}
+
+pub(super) fn registry_after_proof(refresh: impl Fn() -> Result<()>) -> Result<File> {
+    after_autopilot_proof(|| try_lock("registry"), refresh, Duration::from_secs(2))
+}
+
+pub(super) fn send_after_proof(id: &str, refresh: impl Fn() -> Result<()>) -> Result<(File, File)> {
+    after_autopilot_proof(
+        || Ok((try_lock("registry")?, try_lock(id)?)),
+        refresh,
+        Duration::from_secs(2),
+    )
 }
 
 pub(super) fn reply_guards(id: &str, refresh: impl FnOnce() -> Result<()>) -> Result<(File, File)> {
@@ -829,6 +864,58 @@ mod team_tests;
 #[cfg(test)]
 mod window_reply_tests {
     use super::*;
+
+    #[test]
+    fn a_second_observer_cannot_starve_an_autopilot_status_or_preserve_authority() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = tmp.path().join("registry");
+        for revoke in [false, true] {
+            let mut attempts = 0;
+            let mut checks = 0;
+            let result = after_autopilot_proof(
+                || {
+                    attempts += 1;
+                    // Occupy the first acquisition and again immediately
+                    // after the first successful original-turn check.
+                    let competing =
+                        matches!(attempts, 1 | 3).then(|| daemon::guard(&registry).unwrap());
+                    let acquired = workspace::lock(&registry);
+                    if let Some(file) = competing {
+                        file.unlock().unwrap();
+                    }
+                    acquired
+                },
+                || {
+                    daemon::guard(&registry)?.unlock()?;
+                    checks += 1;
+                    if revoke && checks == 2 {
+                        return Err(denied());
+                    }
+                    Ok(())
+                },
+                Duration::from_secs(2),
+            );
+            if revoke {
+                assert_eq!(result.unwrap_err().code, "AGENT_ACCESS_REQUIRED");
+            } else {
+                result.unwrap().unlock().unwrap();
+            }
+            assert_eq!(checks, 2);
+        }
+    }
+
+    #[test]
+    fn autopilot_abandons_contended_admission_at_its_deadline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = tmp.path().join("registry");
+        let _writer = daemon::guard(&registry).unwrap();
+        let result = after_autopilot_proof(
+            || workspace::lock(&registry),
+            || panic!("never refresh while the registry is held"),
+            Duration::ZERO,
+        );
+        assert_eq!(result.unwrap_err().code, "BUSY");
+    }
 
     #[test]
     fn an_observer_writing_either_file_requires_a_fresh_unlocked_proof() {

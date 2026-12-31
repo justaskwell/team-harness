@@ -208,7 +208,7 @@ impl Send {
             // The destination preflight may outlive the source turn. Refresh
             // without either lock, then recheck the source record at commit.
             refresh()?;
-            store::reply_guards(&self.id, refresh)?
+            store::send_after_proof(&self.id, refresh)?
         } else {
             (lock("registry")?, lock(&self.id)?)
         };
