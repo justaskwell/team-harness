@@ -6,7 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot import call, f, ready, register
+from autopilot import call, f, ready, register, verified_reply
 from agent_orders import held_response
 
 
@@ -48,8 +48,7 @@ def exercise():
     assert f.wait(guest, request, "question_attempt", "running")["current_input"]
     f.agent(guest, "reply", request, "Reviewed")
     ready(guest, "cold")
-    answer = f.wait(owner, request, "reply_attempt", "running")
-    assert answer["current_input"] and answer["authorized"]
+    verified_reply(owner, request)
     assert call(owner, "status", run=first)["state"] == "active"
     assert call(owner, "status", run=other, reject=True) == "AGENT_ACCESS_REQUIRED"
     assert call(owner, **pending, reject=True) == "AGENT_ACCESS_REQUIRED"
@@ -157,7 +156,7 @@ def writer_handoff():
     f.wait(writer, question, "question_attempt", "running")
     f.agent(writer, "reply", question, "display 0")
     ready(writer,"cold")
-    f.wait(owner, question, "reply_attempt", "running")
+    verified_reply(owner, question)
     call(owner, 'decide', run=run, version=1, decision='sample', basis='Display 0')
     call(owner, 'send', run=run, version=2, request_id=str(uuid.uuid4()),
          purpose='qa', to=examiner["peer_id"], text='Check display')

@@ -9,6 +9,23 @@ import agent_fixture as f
 def call(who, action, reject=False, **kwargs):
     return f.agent(who, 'autopilot', stdin=json.dumps(dict(action=action, **kwargs)), reject=reject)
 
+def verified_reply(actor, request):
+    # The first status read can span two different snapshots. For example,
+    # the question finishes while the first reply turn becomes visible.
+    # Receiving "running" alone does not prove it is the current input.
+    row = f.wait(actor, request, "reply_attempt", "running")
+    attempt = row["reply_attempt"]
+    assert row["authorized"] and not row["cancelled"]
+    if not row["current_input"]:
+        assert not row["blocker"] and attempt["turn_id"]
+        row = f.agent(actor, "status", request)
+        again = row["reply_attempt"]
+        assert again["stage"] == "running"
+        assert (again["id"], again["turn_id"]) == (attempt["id"], attempt["turn_id"])
+    assert row["authorized"] and row["current_input"] and not row["cancelled"]
+    return row
+
+
 def active(who):
     profile=f.native(who)
     profile['turns']=[dict(id=str(uuid.uuid4()), itemsView='full', status='inProgress', completedAt=None,
@@ -281,7 +298,7 @@ def terminal_history():
     call(peer, 'assess', run=r, version=2, verdict='pass', basis='0 displayed')
     f.agent(peer,'reply',token,'0 displayed')
     ready(peer,'cold')
-    assert f.wait(lead,token,'reply_attempt','running')['current_input']
+    verified_reply(lead, token)
     result=call(lead,'decide',run=r,version=2,decision='finish',basis='confirmed')
     assert result['state']=='finished'
     assert not f.agent(lead,'status',token)['authorized']
