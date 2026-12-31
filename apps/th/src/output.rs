@@ -740,8 +740,11 @@ fn columns(op: &str) -> Option<&'static [(&'static str, &'static str)]> {
             ("Role", "role"),
             ("Account", "account_id"),
         ],
-        "agent.find" => &[
+        "agent.list" | "agent.find" => &[
             ("Peer", "name"),
+            ("Desktop", "desktop"),
+            ("Activity", "doing"),
+            ("Host", "host_status"),
             ("Responsibility", "charter"),
             ("Project", "project"),
             ("ID", "peer_id"),

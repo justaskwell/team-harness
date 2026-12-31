@@ -258,6 +258,7 @@ fn peer_transport_requires_a_native_root_even_with_session_hints() {
     let frames = channel_frames(child.stdout.take().unwrap());
     let timeout = std::time::Duration::from_secs(6);
     let read = || frames.recv_timeout(timeout).expect("peer frame");
+    let id = "34ba7254-efe5-41b7-8aa9-d5ce286a27a9";
     for frame in [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"claude-code","version":"2.1.358"},"capabilities":{}}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
@@ -267,8 +268,15 @@ fn peer_transport_requires_a_native_root_even_with_session_hints() {
         json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"th_peer_find","arguments":{"team":"private-team"}}}),
         json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"th_peer_ask","arguments":{"target":"private-marker","text":"private-text","team":"private-team","request_id":"34ba7254-efe5-41b7-8aa9-d5ce286a27a9"}}}),
         json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"th_peer_unregister","arguments":{"name":"private-marker","revision":"34ba7254-efe5-41b7-8aa9-d5ce286a27a9","team":"private-team"}}}),
-        json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"th_peer_register","arguments":{"name":"private-marker","team":"private-team","approved":true,"account":"private-user"}}}),
-        json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"th_peer_find","arguments":{"team":["private-team","other"]}}}),
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"th_peer_register","arguments":{"invitation":id}}}),
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"th_peer_invite","arguments":{"desktop":"gemini","request_id":id,"task":"private-task"}}}),
+        json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"th_peer_ask","arguments":{"desktop":"chatgpt","request_id":id,"text":"private-question"}}}),
+        json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"th_peer_recover","arguments":{"id":id}}}),
+        json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"th_peer_cancel","arguments":{"id":id}}}),
+        json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"th_peer_register","arguments":{"name":"private-marker","team":"private-team","approved":true,"account":"private-user"}}}),
+        json!({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"th_peer_find","arguments":{"team":["private-team","other"]}}}),
+        json!({"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"th_peer_register","arguments":{"invitation":id,"team":"private-team"}}}),
+        json!({"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"th_peer_ask","arguments":{"desktop":"chatgpt","request_id":id,"text":"private-text","target":"private-marker","team":"private-team"}}}),
     ] {
         writeln!(input, "{frame}").unwrap();
     }
@@ -276,7 +284,7 @@ fn peer_transport_requires_a_native_root_even_with_session_hints() {
     assert_eq!(read()["result"]["capabilities"], json!({"tools":{}}));
     let tools = read();
     let list = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(list.len(), 6);
+    assert_eq!(list.len(), 9);
     for tool in ["th_peer_register", "th_peer_unregister"] {
         assert!(
             list.iter()
@@ -284,7 +292,7 @@ fn peer_transport_requires_a_native_root_even_with_session_hints() {
                     && v["_meta"]["anthropic/requiresUserInteraction"] == true)
         );
     }
-    for id in 3..=7 {
+    for id in 3..=12 {
         let denied = read();
         assert_eq!(denied["id"], id);
         assert_eq!(denied["result"]["isError"], true);
@@ -293,7 +301,7 @@ fn peer_transport_requires_a_native_root_even_with_session_hints() {
             r#"{"code":"AGENT_ACCESS_REQUIRED"}"#
         );
     }
-    for id in 8..=9 {
+    for id in 13..=16 {
         let invalid = read();
         assert_eq!(invalid["id"], id);
         assert_eq!(invalid["error"]["code"], -32602);

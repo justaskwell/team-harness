@@ -444,13 +444,20 @@ fn effect(op: &str) -> &'static str {
             "start or restart the user service with the current startup policy"
         }
         "daemon.stop" => "stop scheduled dispatch and agent delivery for this session",
+        "agent.invite" => {
+            "plan or save local invitations and optionally dispatch one question per verified peer"
+        }
         "agent.register" => "authorize discovery and automatic turns locally or for one team",
         "agent.unregister" => "withdraw local or team participation",
         "agent.ask" | "agent.tell" | "agent.reply" => {
             "save an exchange and notify the daemon for delivery"
         }
-        "agent.cancel" => "withdraw the exchange and retain evidence",
-        "agent.recover" => "reconcile the original exchange through the daemon",
+        "agent.cancel" => {
+            "withdraw an exchange or a local invitation and its outstanding questions"
+        }
+        "agent.recover" => {
+            "resume the missing invitation step or reconcile an original exchange through the daemon"
+        }
         "operator.seed" => "write the workspace template locally",
         "workspace.fill" => "add missing template files locally",
         "operator.bootstrap" => "verify or create a Workspace and print deployment instructions",
@@ -546,7 +553,7 @@ fn resident_scope(id: &str, v: &mut Value) {
         v["scope"] = json!("os_user");
         if id.starts_with("agent.") {
             v["team_scope"] = json!(
-                "ChatGPT via Codex and Gemini Desktop support explicit --team on registration, discovery or send. Claude Desktop Code uses a team alias through approved project MCP. Existing exchanges retain their original route."
+                "ChatGPT via Codex and Gemini Desktop support explicit --team on registration, find or send. Claude Desktop Code uses a team alias through approved project MCP. Local list and invite never enroll a team. Existing exchanges retain their original route."
             );
             if !matches!(id, "agent.capabilities" | "agent.probe") {
                 v["max_text_bytes"] = json!(th_mailbox::MAX_TEXT);
@@ -653,7 +660,9 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
     let mut v = json!({"action_kind":if reviewed {"reviewed"}else{"direct"},"id":id,"group":if id.starts_with("operator.") {"operator"} else {"member"},"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
     "interaction":match id {
     "agent.status"|"agent.cancel"|"agent.recover"|"agent.unregister"=>"verified participant or one attended owner decision",
-    "agent.register"|"agent.find"|"agent.ask"|"agent.tell"|"agent.reply"|"agent.inbox"|"agent.peer-stdio"=>"verified desktop conversation",
+    "agent.list"|"agent.find"=>"local profile inspection. Bound and team scope require a verified desktop conversation",
+    "agent.invite"=>"verified registered local conversation. Target activation or native approval may be required",
+    "agent.register"|"agent.ask"|"agent.tell"|"agent.reply"|"agent.inbox"|"agent.peer-stdio"=>"verified desktop conversation",
     "login"=>"browser authorization may be required",
     "skill.install"=>"optional terminal selection, explicit names or --all for automation",
     "init"=>"may prompt to replace a stale registration in a terminal",
@@ -696,8 +705,14 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 "workspace, project_entries, instructions, official_skill, skill_summary, skills, warnings and local tool status. Observed entries do not prove host loading. Each skills[].guide locates SKILL.md. Each skills[].readiness includes static references, tools and an unexecuted check. With --skill, inspect matching sources, schedules and declared team Secrets.",
             "publish" =>
                 "selected changes and skill_impact for the proposed tree, a saved review, an unchanged result or a publication receipt. Check th status after interruption.",
+            "agent.status" | "agent.cancel" | "agent.recover" =>
+                "Exchange receipt or a local invitation summary. Invitations require the original initiating conversation.",
             "agent.peer-stdio" =>
-                "MCP stdio. Offers registration, discovery, ask, status, reply and retirement for a verified local Claude Desktop Code root. Each team requires separate enrollment.",
+                "MCP stdio. Offers registration, discovery, local invitations, ask, status, reply and retirement for a verified local Claude Desktop Code root. Each team requires separate enrollment.",
+            "agent.list" | "agent.find" =>
+                "items, total_items and next_cursor. Local profiles disclose the desktop, project, responsibility, declared activity and registration time. Host status can be unknown.",
+            "agent.invite" =>
+                "request_id, stage and separate targets with registration, blocker, request and next action. A saved invitation does not imply delivery.",
             "agent.probe" =>
                 "With --conversation, report the visible address match and missing evidence. With --channel-stdio, serve an isolated transport check over MCP. With --bundle, inspect a signed Zed installation. No probe verifies identity or authorizes delivery.",
             "agent.capabilities" =>
@@ -802,6 +817,10 @@ fn recovery_guidance(id: &str) -> Value {
         "run" | "secret.get" | "secret.list" =>
             "Check the registered team and th sync. If a program already started, verify its effects before retrying.",
         id if id.starts_with("daemon.") => "Check th daemon status before changing startup policy.",
+        "agent.list" | "agent.find" =>
+            "Local inspection needs no registration. Check the original registration for bound and team access.",
+        "agent.invite" =>
+            "Check th agent status ID before resuming with th agent recover ID. Never create or send again on an uncertain outcome.",
         "agent.probe" =>
             "Check the selected conversation. A visible address cannot authorize delivery.",
         "agent.capabilities" =>

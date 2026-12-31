@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.14
+
+- Use [local search](docs/agents.md#find-a-local-peer) from a terminal before registering. Local `find` JSON now identifies peers by `peer_id`, omits account and device IDs and calls the profile timestamp `registration_updated_at`.
+- From a registered conversation, [invite one or more desktops](docs/agents.md#invite-a-desktop-in-this-project) in the same project. Preview the choice, reuse a verified conversation and resume an unfinished invitation without repeating a completed question.
+- Early answers no longer cause a false access error when workers inspect an original receipt. A reply can finish while the daemon records the same verified native turn. Replaced attempts and mismatched turns stay blocked.
+- Run `th update` and check `th daemon status` after active work finishes. Before using invitations, update project MCP processes as well. Verify macOS Accessibility for Gemini. Schedule grants and hosted services need no changes.
+
 ## 0.6.13
 
 - [Claude Desktop Code](docs/agents.md#connect-claude-desktop-code-locally) joins ChatGPT via Codex and Gemini Desktop as an experimental macOS peer. Use its native inbox and project MCP server. Team access needs separate approval on each device. Claude Chat and Cowork use explicit handoffs.

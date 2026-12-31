@@ -58,19 +58,53 @@ pub(super) enum Reader {
     Gemini(Binding),
     Claude(Binding),
 }
-impl Reader {
-    pub fn verify_input(&mut self, attempt: &str, body: &str, turn: Option<&str>) -> Result<bool> {
+// The proof is valid for one read of this exact attempt. Only the
+// native queue can supply an independently observed first turn ID.
+pub(super) enum InputProof {
+    Missing,
+    Matched,
+    NativeTurn(String),
+}
+impl InputProof {
+    fn native(turn: Option<String>) -> Self {
+        turn.map_or(Self::Missing, Self::NativeTurn)
+    }
+    pub fn matched(&self) -> bool {
+        !matches!(self, Self::Missing)
+    }
+    pub fn turn(&self) -> Option<&str> {
         match self {
-            Self::Chat(r) => r.current(attempt, body, turn),
-            Self::Gemini(b) => super::gemini::current(b, body),
-            Self::Claude(b) => super::claude::inbox::current(b, body, turn),
+            Self::NativeTurn(id) => Some(id),
+            _ => None,
         }
     }
-    pub fn can_reply(&mut self, d: &host::Delivery<'_>, turn: Option<&str>) -> Result<bool> {
+}
+impl Reader {
+    pub fn verify_input(
+        &mut self,
+        attempt: &str,
+        body: &str,
+        turn: Option<&str>,
+    ) -> Result<InputProof> {
+        let matched = match self {
+            Self::Chat(r) => return r.current(attempt, body, turn).map(InputProof::native),
+            Self::Gemini(b) => super::gemini::current(b, body)?,
+            Self::Claude(b) => super::claude::inbox::current(b, body, turn)?,
+        };
+        Ok(if matched {
+            InputProof::Matched
+        } else {
+            InputProof::Missing
+        })
+    }
+    pub fn reply_proof(
+        &mut self,
+        d: &host::Delivery<'_>,
+        turn: Option<&str>,
+    ) -> Result<InputProof> {
         match self {
-            Self::Chat(r) => r.can_reply(d, turn),
-            Self::Gemini(b) => super::gemini::current(b, d.body),
-            Self::Claude(b) => super::claude::inbox::current(b, d.body, turn),
+            Self::Chat(r) => r.can_reply(d, turn).map(InputProof::native),
+            _ => self.verify_input(d.attempt, d.body, turn),
         }
     }
 }
@@ -250,7 +284,7 @@ impl Binding {
         self.verify()
     }
 
-    fn verify(&self) -> Result<()> {
+    pub(super) fn verify(&self) -> Result<()> {
         match self.host {
             Host::Codex => {
                 let actual = host::verify(&self.thread)?;

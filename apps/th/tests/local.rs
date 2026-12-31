@@ -34,7 +34,7 @@ fn discovery_is_offline_and_covers_the_parser() {
     let home = dir.path();
     let doc = check(home, &["schema"], 0);
     let entries = doc["data"]["operations"].as_array().unwrap();
-    assert_eq!(entries.len(), 70);
+    assert_eq!(entries.len(), 72);
     let report = entries
         .iter()
         .find(|row| row["id"] == "agent.capabilities")
@@ -324,5 +324,27 @@ fn old_and_new_unattended_forms_match_the_parser() {
     ] {
         check(home, args, 2);
     }
+    assert!(home.read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn discovery_separates_public_profiles_from_private_invitations() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let doc = check(home, &["schema"], 0);
+    let entries = doc["data"]["operations"].as_array().unwrap();
+    for id in ["agent.list", "agent.find", "agent.invite"] {
+        let op = entries.iter().find(|v| v["id"] == id).unwrap();
+        assert_eq!(op["workspace_required"], false);
+        assert_eq!(op["authority"], "local");
+        assert_eq!(op["effect"] == "inspect", id != "agent.invite");
+        if id != "agent.invite" {
+            assert_eq!(
+                check(home, &["status", "--for", id], 0)["data"]["prerequisites_met"],
+                true
+            );
+        }
+    }
+    assert!(!entries.iter().any(|v| v["id"] == "agent.bindings"));
     assert!(home.read_dir().unwrap().next().is_none());
 }

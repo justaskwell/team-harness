@@ -18,13 +18,47 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Internal control flow only. Never clear an actual authorization failure.
+const DEFER_RECEIPT: &str = "AGENT_RECEIPT_DEFERRED";
+
 struct Job {
     id: String,
     attempt: String,
     target: Binding,
     reply: bool,
+    // A completed return can restore the old work direction. A worker
+    // with a pre-answer queue snapshot still must not resume that queue.
+    answered: bool,
 }
 impl Job {
+    fn can_defer(&self, a: &Attempt) -> bool {
+        !self.reply
+            && a.id == self.attempt
+            && a.observable_question(&self.target)
+            && !a.stalled()
+            && !a.uncertain_shutdown()
+    }
+
+    fn check_direction(&self, r: &Record) -> Result<()> {
+        if !Registry::load()?.authorized(r) || r.endpoint(self.reply) != Some(&self.target) {
+            return Err(denied());
+        }
+        if r.work_direction() == Some(self.reply) && r.answer.is_some() == self.answered {
+            return Ok(());
+        }
+        // A reply can win while the worker is starting or checking the
+        // original queue. Yield before any host action. Once the reply has
+        // priority, the question can only be reconciled from history.
+        if r.answer.is_some() && r.question.as_ref().is_some_and(|a| self.can_defer(a)) {
+            return Err(Error::new(
+                4,
+                DEFER_RECEIPT,
+                "The reply took priority over receipt inspection.",
+            ));
+        }
+        Err(denied())
+    }
+
     fn with_claim<T>(
         &self,
         require_live: bool,
@@ -33,10 +67,8 @@ impl Job {
         let _directory = lock("registry")?;
         let _request = lock(&self.id)?;
         let mut r = Record::get(&self.id)?;
-        if require_live
-            && (r.work_direction() != Some(self.reply) || !Registry::load()?.authorized(&r))
-        {
-            return Err(denied());
+        if require_live {
+            self.check_direction(&r)?;
         }
         let attempt = r
             .slot(self.reply)
@@ -57,15 +89,10 @@ impl Job {
     fn live(&self) -> Result<Record> {
         let r = Record::get(&self.id)?;
         let a = r.attempt(self.reply).ok_or_else(stale)?;
-        if r.endpoint(self.reply) != Some(&self.target)
-            || a.id != self.attempt
-            || a.owner != Some(std::process::id())
-            || a.stopped()
-            || r.work_direction() != Some(self.reply)
-            || !Registry::load()?.authorized(&r)
-        {
+        if a.id != self.attempt || a.owner != Some(std::process::id()) || a.stopped() {
             return Err(denied());
         }
+        self.check_direction(&r)?;
         Ok(r)
     }
 }
@@ -204,23 +231,53 @@ pub fn worker(id: &str, attempt: &str) -> Result<()> {
     }
     let _lease = lock(&format!("attempt-{attempt}"))?;
     let r = Record::get(&id)?;
-    let reply = r.work_direction().ok_or_else(stale)?;
+    // Claim exactly the attempt the daemon issued, even if an answer
+    // arrived between spawn and the worker taking the lease.
+    let reply = match (
+        r.question.as_ref().is_some_and(|a| a.id == attempt),
+        r.response.as_ref().is_some_and(|a| a.id == attempt),
+    ) {
+        (true, false) => false,
+        (false, true) => true,
+        _ => return Err(stale()),
+    };
     let target = r.endpoint(reply).ok_or_else(stale)?.clone();
     let job = Job {
         id,
         attempt,
         target,
         reply,
+        answered: r.answer.is_some(),
     };
-    job.with_claim(true, |a| {
-        if a.owner != u32::try_from(parent).ok() {
+    let parent = u32::try_from(parent).map_err(|_| denied())?;
+    let claim = job.with_claim(true, |a| {
+        if a.owner != Some(parent) {
             return Err(stale());
         }
         a.owner = Some(std::process::id());
         a.process_group = a.owner;
         Ok(())
-    })?;
-    let result = run_job(&job);
+    });
+    let (owner, result) = match claim {
+        Ok(()) => (std::process::id(), run_job(&job)),
+        Err(e) if e.code == DEFER_RECEIPT => (parent, Err(e)),
+        Err(e) => return Err(e),
+    };
+    if result
+        .as_ref()
+        .is_err_and(|e| e.code == DEFER_RECEIPT && e.data["shutdown_uncertain"] != true)
+    {
+        return job.with_claim(false, |a| {
+            if a.owner != Some(owner) || !job.can_defer(a) {
+                return Err(stale());
+            }
+            a.owner = None;
+            a.process_group = None;
+            // The immutable answer forces history_only in run_job.
+            a.retry = true;
+            Ok(())
+        });
+    }
     job.with_claim(false, |a| {
         if a.owner == Some(std::process::id()) {
             a.owner = None;
@@ -447,6 +504,7 @@ impl Workers {
             attempt: id.clone(),
             target: target.clone(),
             reply,
+            answered: r.answer.is_some(),
         };
         let spawned = std::env::current_exe().and_then(|exe| {
             Command::new(exe)
@@ -542,4 +600,57 @@ fn desktop_deferral_respects_age_and_never_resets_submission_or_stop() {
         a.error = Some(code.into());
         assert!(!Workers::desktop_due(&a, 100, u64::MAX));
     }
+}
+
+#[test]
+fn deferral_requires_an_observable_question_on_its_original_host() {
+    use super::{endpoint::Host, store::uuid};
+
+    let mut a = Attempt::new();
+    let mut job = Job {
+        id: uuid(),
+        attempt: a.id.clone(),
+        target: Binding {
+            host: serde_json::from_value(serde_json::json!({
+                "gemini": {"project":uuid(), "pid":10, "helper":11, "trajectory":vec![1u8;32]}
+            }))
+            .unwrap(),
+            thread: uuid(),
+            cwd: "/fixture".into(),
+            project: "/fixture".into(),
+            account: "local".into(),
+        },
+        reply: false,
+        answered: false,
+    };
+    a.stage = "running".into();
+    assert!(!job.can_defer(&a));
+    a.submitted = true;
+    assert!(job.can_defer(&a)); // A live window has no native queue or turn ID.
+    for stage in [
+        "submitting",
+        "queued",
+        "stopped",
+        "pending_approval",
+        "completed",
+    ] {
+        a.stage = stage.into();
+        assert!(!job.can_defer(&a));
+    }
+    a.stage = "running".into();
+    job.target.host = Host::Codex;
+    assert!(!job.can_defer(&a));
+    a.native_id = Some(uuid());
+    assert!(job.can_defer(&a));
+    a.error = Some("AGENT_SHUTDOWN_UNCERTAIN".into());
+    assert!(!job.can_defer(&a));
+    a.error = None;
+    a.observation = Some(([0; 32], 0));
+    assert!(!job.can_defer(&a));
+    a.observation = None;
+    job.reply = true;
+    assert!(!job.can_defer(&a));
+    job.reply = false;
+    job.attempt = uuid();
+    assert!(!job.can_defer(&a));
 }

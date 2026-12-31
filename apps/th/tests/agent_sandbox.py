@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
                     child.wait(timeout=3)
 
     hello = dict(id=1, method="initialize",
-                 params=dict(clientInfo=dict(name="th", version="0.6.13"),
+                 params=dict(clientInfo=dict(name="th", version="0.6.14"),
                              capabilities=dict(experimentalApi=True)))
     host = [codex, "app-server", "--stdio"]
     assert '"userAgent"' in initialize(host).stdout
@@ -54,11 +54,15 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
 
     request_id = str(uuid.uuid4())
     cases = [("register", "test", "--charter", "Check permissions"),
-             ("find",), ("status", request_id), ("reply", request_id, "Test answer"),
+             ("find", "--bound"), ("status", request_id), ("reply", request_id, "Test answer"),
              ("recover", request_id), ("cancel", request_id)]
     for name in (":workspace", ":read-only"):
         denied = initialize(profile(name) + host)
         assert denied.returncode and not denied.stdout and "Operation not permitted" in denied.stderr
+        for verb in ("list", "find"):
+            result = run(profile(name) + [cli, "--json", "agent", verb])
+            assert result.returncode == 0 and json.loads(result.stdout)["data"]["items"] == []
+            assert not marker.exists() and not (project / ".th/agents").exists()
         for op in cases:
             result = run(profile(name) + [cli, "--json", "agent", *op])
             report = json.loads(result.stdout)
@@ -75,19 +79,19 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
     limited = ["/usr/bin/sandbox-exec", "-p", policy]
     denied = initialize(limited + host)
     assert denied.returncode and "Operation not permitted" in denied.stderr
-    result = run(limited + [cli, "--json", "agent", "find"])
+    result = run(limited + [cli, "--json", "agent", "find", "--bound"])
     assert json.loads(result.stdout)["code"] == "AGENT_HOST_PERMISSION_REQUIRED"
     assert not marker.exists()
     # No special case for a sandbox when its own state really is writable.
     env["CODEX_HOME"] = str(project / "profile")
     Path(env["CODEX_HOME"]).mkdir(mode=0o700)
-    allowed = run(profile(":workspace") + [cli, "--json", "agent", "find"])
+    allowed = run(profile(":workspace") + [cli, "--json", "agent", "find", "--bound"])
     assert marker.exists() and json.loads(allowed.stdout)["code"] == "AGENT_HOST_NOT_FOUND"
     marker.unlink()
     env["CODEX_HOME"] = str(state)
     # The same executable in a context allowed to start the host must still
     # verify visibility. The synthetic thread has never existed.
-    report = json.loads(run([cli, "--json", "agent", "find"]).stdout)
+    report = json.loads(run([cli, "--json", "agent", "find", "--bound"]).stdout)
     assert marker.exists() and report["code"] == "AGENT_HOST_NOT_FOUND"
 
     # Desktop terminals can omit the user's bin. Exercise the real host with
@@ -98,8 +102,8 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
     installed.symlink_to(log)
     env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
     assert shutil.which("codex", path=env["PATH"]) is None
-    denied = run(limited + [cli, "--json", "agent", "find"])
+    denied = run(limited + [cli, "--json", "agent", "find", "--bound"])
     assert json.loads(denied.stdout)["code"] == "AGENT_HOST_PERMISSION_REQUIRED"
     assert not marker.exists()
-    report = json.loads(run([cli, "--json", "agent", "find"]).stdout)
+    report = json.loads(run([cli, "--json", "agent", "find", "--bound"]).stdout)
     assert marker.exists() and report["code"] == "AGENT_HOST_NOT_FOUND"

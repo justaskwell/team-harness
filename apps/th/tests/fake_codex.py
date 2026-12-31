@@ -159,6 +159,15 @@ class Host:
                     receipt["withdrawn"] = True
                 elif change == "different_turn":
                     receipt["question"]["turn_id"] = str(uuid.uuid4())
+                elif change in ("pin_turn", "pin_other", "pin_stopped", "pin_replaced"):
+                    question = receipt["question"]
+                    question.update(stage="running", turn_id=turns[-1]["id"])
+                    if change == "pin_other":
+                        question["turn_id"] = str(uuid.uuid4())
+                    elif change == "pin_stopped":
+                        question["stage"] = "stopped"
+                    elif change == "pin_replaced":
+                        question["id"] = str(uuid.uuid4())
                 with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
                     json.dump(receipt, f)
                 os.replace(f.name, path)
@@ -265,10 +274,17 @@ if sys.argv[1:] == ["--version"]:
     print("codex-cli " + VERSION)
     sys.exit(0)
 assert sys.argv[1:] == ["app-server", "--stdio"]
+if os.environ.get("TH_TEST_DESKTOP_LOOKUP") == "1":
+    # A cross-desktop account check preserves the explicit Codex profile
+    # without exporting the source desktop's private tool environment.
+    assert Path(os.environ["CODEX_HOME"]) == ROOT / "codex-profile"
+    assert not {"CLAUDECODE", "CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL",
+                "ANTIGRAVITY_PROJECT_ID", "AGY_TEST_MARKER"}.intersection(os.environ)
 if (ROOT / "host-blocked").exists():
     print("Error: Operation not permitted (os error 1)", file=sys.stderr)
     sys.exit(1)
 host = Host()
+queue_reads = 0
 for line in sys.stdin:
     request = json.loads(line)
     if request.get("method") == "initialized":
@@ -278,6 +294,10 @@ for line in sys.stdin:
         response = host.process(request["method"], request.get("params") or {})
     if host.thread:
         pause_once(host.thread, request["method"])
+        if request["method"] == "thread/queue/list":
+            queue_reads += 1
+            if queue_reads == 2:
+                pause_once(host.thread, "before-resume")
     emit(dict(response, id=request["id"]))
 if host.owned:
     pause_once(host.owned, "close")

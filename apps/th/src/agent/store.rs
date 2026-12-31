@@ -71,7 +71,7 @@ pub(super) fn parse(s: &str) -> Result<String> {
 fn root(create: bool) -> Result<PathBuf> {
     daemon::private_dir("agents", create)
 }
-fn child(name: &str, create: bool) -> Result<PathBuf> {
+pub(super) fn child(name: &str, create: bool) -> Result<PathBuf> {
     let path = root(create)?.join(name);
     workspace::directory(&path, create)?;
     if path.try_exists()? && path.symlink_metadata()?.mode() & 0o077 != 0 {
@@ -79,7 +79,7 @@ fn child(name: &str, create: bool) -> Result<PathBuf> {
     }
     Ok(path)
 }
-fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub(super) fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     if !daemon::private_file(path)? {
         return Ok(None);
     }
@@ -91,7 +91,7 @@ fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
         serde_json::from_slice(&fs::read(path)?).map_err(|_| invalid())?,
     ))
 }
-fn write<T: Serialize>(path: &Path, data: &T) -> Result<()> {
+pub(super) fn write<T: Serialize>(path: &Path, data: &T) -> Result<()> {
     daemon::private_file(path)?;
     let bytes = serde_json::to_vec(data)?;
     if bytes.len() > 8 * 1024 * 1024 {
@@ -353,7 +353,11 @@ impl Registry {
     }
     pub fn authorized(&self, r: &Record) -> bool {
         let e = &r.exchange;
-        if r.inactive() {
+        if r.inactive()
+            || r.invitation
+                .as_ref()
+                .is_some_and(|id| !super::invite::allows(id, r))
+        {
             return false;
         }
         if let Some(route) = &r.route {
@@ -446,6 +450,12 @@ impl Attempt {
             && (self.native_id.is_some() || self.turn_id.is_some())
             && matches!(self.stage.as_str(), "queued" | "running")
     }
+    // Window-backed conversations may only expose a live running input.
+    // A submission marker alone is never evidence of such a turn.
+    pub fn observable_question(&self, target: &Binding) -> bool {
+        self.has_receipt()
+            || target.requires_live_turn() && self.submitted && self.stage == "running"
+    }
     pub fn observation_deferred(&self) -> bool {
         self.submitted
             && matches!(self.stage.as_str(), "submitting" | "running")
@@ -494,6 +504,8 @@ pub(super) struct Record<B = Binding> {
     // Local evidence for returning a result after a stop. Never part of the exchange.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub committed_receipt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invitation: Option<String>,
     pub transfer_error: Option<String>,
     pub sending: bool,
 }
@@ -649,21 +661,16 @@ impl Record {
     // only read history, never make it an eligible input again.
     pub fn work_direction(&self) -> Option<bool> {
         if self.answer.is_some()
-            && self.recipient.is_some()
             && (self.sender.is_none()
                 || self
                     .response
                     .as_ref()
                     .is_some_and(|a| a.stage == "completed"))
-            && self.question.as_ref().is_some_and(|a| {
-                a.has_receipt()
-                    || self
-                        .recipient
-                        .as_ref()
-                        .is_some_and(Binding::requires_live_turn)
-                        && a.submitted
-                        && a.stage == "running"
-            })
+            && self
+                .question
+                .as_ref()
+                .zip(self.recipient.as_ref())
+                .is_some_and(|(a, target)| a.observable_question(target))
             && !self.inactive()
         {
             return Some(false);

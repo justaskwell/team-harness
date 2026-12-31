@@ -232,6 +232,40 @@ def reused_group(sender):
             other.wait(timeout=3)
 
 
+def queued_turn_observed_during_verification(sender):
+    peer = thread("queued-turn", "writer")
+    agent(peer, "register", "queued-turn", "--charter", "Verify answer identity")
+    rid = agent(sender, "ask", "queued-turn", "Check this turn")["request_id"]
+    wait(sender, rid, "question_attempt", "queued")
+    path, record = settled_question(rid)
+    assert not record["question"]["turn_id"]
+    profile = native(peer)
+    item = profile["queue"].pop()
+    message = dict(type="userMessage", clientId=item["clientUserMessageId"], content=item["input"])
+    turn = dict(id=str(uuid.uuid4()), status="inProgress", completedAt=None,
+                itemsView="full", items=[message])
+    profile["turns"] = [turn]
+    # A native observer can fill in the missing turn ID after th starts
+    # reading the original input. The observer alone cannot confer authority.
+    for change in ("pin_other", "pin_stopped", "pin_replaced", "pin_turn"):
+        replace_receipt(path, record)
+        save(peer, dict(profile, during_read=[rid, change]))
+        view = agent(peer, "status", rid)
+        assert view["current_input"] == (change == "pin_turn"), change
+        replace_receipt(path, record)
+        save(peer, dict(profile, during_read=[rid, change]))
+        if change != "pin_turn":
+            assert agent(peer, "reply", rid, "Stale", reject=True) in ("AGENT_CHANGED", "AGENT_ACCESS_REQUIRED")
+            assert not json.loads(path.read_text())["answer"]
+        else:
+            agent(peer, "reply", rid, "Checked")
+    final = wait(sender, rid, "reply_attempt", "completed")
+    assert final["question_attempt"]["turn_id"] == turn["id"]
+    assert final["reply"]["text"] == "Checked" and len(submissions(peer)) == 1
+    turn.update(status="completed", completedAt=1)
+    save(peer, profile)
+
+
 def live_receipt_changes(sender):
     peer = thread("heartbeat", "dequeue")
     agent(peer, "register", "heartbeat", "--charter", "Check an active question")
@@ -392,7 +426,7 @@ def answer_before_observation(sender):
 
 def claude_caller(api, identity, rid):
     # Both inherited thread IDs are valid and this request is still pending.
-    # A Claude hint must block even the first lookup, including readiness.
+    # A Claude hint must block privileged lookups, including readiness.
     root = home / ".th/agents"
 
     def snapshot():
@@ -425,11 +459,11 @@ def claude_caller(api, identity, rid):
             assert "agent capabilities" in data["message"]
 
     for args in (("register", "api", "--doing", "Changed"), ("unregister", "api"),
-                 ("find",), ("ask", "identity", "-"), ("tell", "identity", "No"),
+                 ("find", "--bound"), ("ask", "identity", "-"), ("tell", "identity", "No"),
                  ("inbox",), ("status", rid), ("cancel", rid), ("recover", rid), ("reply", rid, "No")):
         actor = identity if args[0] == "reply" else api
         check(actor, "agent", *args, CLAUDECODE="1")
-    check(None, "agent", "find", CLAUDE_CODE_SESSION_ID="private-session")
+    check(None, "agent", "find", "--bound", CLAUDE_CODE_SESSION_ID="private-session")
     check(api, "status", "--for", "agent.ask", CLAUDE_CODE_SESSION_ID="private-session")
     check(api, "agent", "status", rid, CLAUDE_CODE_ENTRYPOINT="cli")
     mixed = dict(CLAUDECODE="1", ANTIGRAVITY_CONVERSATION_ID="private-gemini")
@@ -453,7 +487,8 @@ def exercise():
     broken = projects[api] / ".git/th"
     broken.mkdir()
     (broken / "workspace.json").write_text("invalid")
-    th("status", "--for", "agent.find", actor=api)
+    for operation in ("agent.find", "agent.list"):
+        assert th("status", "--for", operation, actor=api)["prerequisites_met"]
     assert th("--workspace", str(home), "agent", "find", reject=True) == "INVALID_TARGET"
     assert not (home / ".th/agents").exists()
     agent(api, "register", "api", "--charter", "Diagnose requests")
@@ -464,23 +499,27 @@ def exercise():
     sub.mkdir()
     found = agent(api, "find", "callbacks testing", cwd=sub)["items"]
     assert len(found) == 1 and found[0]["peer_id"] == peer["peer_id"]
+    assert agent(api, "list", "--bound")["items"] == []
     assert th("status", "--for", "agent.ask", actor=api)["prerequisites_met"]
     denied_host = home / "host-blocked"
     denied_host.touch()
     before = (home / ".th/agents/registry.json").read_bytes()
     try:
         for args in (("register", "api", "--doing", "Should not change"),
-                     ("find",), ("ask", "identity", "Do not submit"),
+                     ("find", "--bound"), ("ask", "identity", "Do not submit"),
                      ("status", str(uuid.uuid4())), ("reply", str(uuid.uuid4()), "No"),
                      ("unregister", "identity")):
             assert agent(api, *args, reject=True) == "AGENT_HOST_PERMISSION_REQUIRED", args[0]
+        assert agent(api, "find", "callbacks")["items"] == found
+        assert agent(None, "list")["total_items"] == 2
         assert before == (home / ".th/agents/registry.json").read_bytes()
         assert not list((home / ".th/agents/requests").glob("*.json"))
     finally:
         denied_host.unlink()
     assert agent(api, "find", "callbacks")["total_items"] == 1
     (sub / ".git").mkdir()
-    agent(api, "find", cwd=sub, reject=True)
+    assert agent(api, "find", cwd=sub)["total_items"] == 2
+    agent(api, "find", "--bound", cwd=sub, reject=True)
 
     # Stopped service. An independent cancellation cannot erase the first question.
     rid = str(uuid.uuid4())
@@ -567,6 +606,7 @@ def exercise():
     assert len(submissions(api)) == 1
     agent(replacement, "unregister", "identity", "--revision", peer["revision"], reject=True)
     agent(replacement, "unregister", "identity", "--revision", fresh["revision"])
+    assert agent(None, "find", "identity")["items"] == []
     rejoined = agent(replacement, "register", "identity", "--charter", "Check callbacks")["peer"]
     assert rejoined["peer_id"] != fresh["peer_id"]
     for old in ["identity", fresh["peer_id"]]:
@@ -576,6 +616,7 @@ def exercise():
     exit_lock_conflict(api)
     reused_group(api)
     live_receipt_changes(api)
+    queued_turn_observed_during_verification(api)
     interrupted_snapshot(api)
     host_descendants(api)
 

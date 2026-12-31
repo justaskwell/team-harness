@@ -1,7 +1,11 @@
 //! Tool provenance and the visible Gemini desktop must agree on one root
 //! conversation. Only the fixed notification reaches the native composer.
+mod invite;
 mod metadata;
 mod worker;
+pub(super) use invite::{
+    attended_notice, client_identity, same_project, start_invite, verify_attended, verify_invite,
+};
 
 use super::{
     endpoint::Host,
@@ -25,6 +29,8 @@ const SWIFT: &str = concat!(
     include_str!("ax/input.swift"),
     "\n",
     include_str!("gemini/desktop.swift"),
+    "\n",
+    include_str!("gemini/invite.swift"),
 );
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +68,10 @@ fn problem(step: &str) -> Error {
             "AGENT_HOST_PERMISSION_REQUIRED",
             "Check Accessibility access for the Gemini Desktop adapter.",
         ),
+        "project_link" => (
+            "AGENT_HOST_UNSUPPORTED",
+            "Gemini has no unique new-conversation link for this project. Open a new root in this project and use attended registration.",
+        ),
         "approval" => (
             "AGENT_HOST_APPROVAL",
             "Resolve the pending request in the original Gemini Desktop conversation.",
@@ -94,7 +104,7 @@ fn response(value: &[u8], expected: &str) -> Result<(String, String)> {
     let Some((hash, state)) = value.split_once(' ') else {
         let step = match value {
             "permission" | "identity" | "account" | "target" | "busy" | "focus" | "draft"
-            | "window" | "locked" | "approval" | "stopped" | "uncertain" => value,
+            | "window" | "locked" | "approval" | "stopped" | "uncertain" | "project_link" => value,
             _ => "adapter",
         };
         return Err(problem(step));
@@ -122,6 +132,8 @@ fn response(value: &[u8], expected: &str) -> Result<(String, String)> {
 fn valid_input(mode: &str, notice: &str) -> bool {
     match mode {
         "caller" | "verify" => notice.is_empty(),
+        "invite" | "admit" => invite::valid_notice(notice),
+        "attended" => invite::valid_attended(notice),
         "current" | "inspect" | "observe" | "send" => {
             notice.starts_with("[th] ")
                 && notice.len() <= 1024

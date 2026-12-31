@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 import sys
 import time
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_fixture as f
@@ -52,7 +53,8 @@ def handoff():
     c, d = thread("caller"), thread("owner")
     th("daemon", "start")
     for actor in (c, d):
-        agent(actor, "find", reject=True)
+        assert agent(actor, "find")["total_items"] == 2
+        assert agent(actor, "find", "--bound", reject=True) == "AGENT_ACCESS_REQUIRED"
         agent(actor, "ask", "owner", "Unauthorized", reject=True)
     rid = agent(a, "ask", dest["peer_id"].upper(), "Check the decision")["request_id"]
     repeated = agent(a, "ask", dest["peer_id"], "Check the decision", "--request-id", rid.upper())
@@ -190,6 +192,93 @@ def late_worker():
     print("Late workers", rid, blocked, answered)
 
 
+def withdraw_after_early_answer():
+    answer_overtakes_question_check(withdraw=True)
+
+
+def answer_before_claim():
+    answer_overtakes_question_check(before_claim=True)
+
+
+def answer_before_resume():
+    answer_overtakes_question_check(before_resume=True)
+
+
+def answer_overtakes_question_check(*, withdraw=False, before_claim=False, before_resume=False):
+    # Reproduce the interval between a submitted question worker verifying
+    # the target account and its final check before reading the native queue.
+    a, _ = register("lead")
+    b, _ = register("worker", "writer")
+    th("daemon", "start")
+    rid = agent(a, "ask", "worker", "Inspect this item")["request_id"]
+    wait(a, rid, "question_attempt", "queued")
+    path, saved = settled_question(rid)
+    original = saved["question"]
+    host = native(b)
+    item, = host["queue"]
+    assert item["clientUserMessageId"] == original["id"]
+    turn = dict(id=str(uuid.uuid4()), status="completed", completedAt=1, itemsView="full",
+                items=[dict(type="userMessage", clientId=original["id"], content=item["input"])])
+    consumed = dict(host, queue=[], turns=[turn])
+    if before_resume:
+        # The queue snapshot already includes the question. By the time
+        # it reaches th, another writer has consumed it and the whole reply
+        # has completed. The stale snapshot must never authorize resume.
+        with held_response(b, "before-resume") as observed:
+            agent(a, "recover", rid)
+            observed()
+            save(b, consumed)
+            agent(b, "reply", rid, "A verified result")
+            wait(a, rid, "reply_attempt", "completed")
+        settled_question(rid)
+        assert sum(e["method"] == "thread/resume" for e in events(b)) == 1
+    else:
+        save(b, consumed)
+        # Keep the return leg active until the question worker releases
+        # its claim, both before and after the child takes ownership.
+        with held_response(a, "thread/queue/add") as returning:
+            if before_claim:
+                lease = path.parent.parent / "locks" / ("attempt-" + original["id"])
+                with lease.open("r+") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    agent(a, "recover", rid)
+                    until(lambda: json.loads(path.read_text())["question"]["owner"])
+                    assert not json.loads(path.read_text())["question"].get("process_group")
+                    agent(b, "reply", rid, "A verified result")
+                returning()
+            else:
+                with held_response(b, "thread/list") as checking:
+                    agent(a, "recover", rid)
+                    checking()
+                    agent(b, "reply", rid, "A verified result")
+                    returning()
+                    if withdraw:
+                        assert agent(a, "cancel", rid)["cancelled"]
+            _, after = settled_question(rid)
+            assert after["question"]["id"] == original["id"] and not after["prior_attempts"]
+            if withdraw:
+                assert after["question"]["error"] == "AGENT_ACCESS_REQUIRED"
+                assert not after["question"]["retry"] and after["withdrawn"]
+                assert not agent(b, "status", rid)["authorized"]
+            else:
+                assert after["question"]["error"] is None, after["question"]["error"]
+                assert after["question"]["retry"]
+        if withdraw:
+            until(lambda: not json.loads(path.read_text())["response"]["owner"])
+            assert len(submissions(a)) == len(submissions(b)) == 1
+            assert not native(a).get("turns") and not any(e["method"] == "thread/resume" for e in events(a))
+            return
+        wait(a, rid, "reply_attempt", "completed")
+    final = wait(a, rid, "question_attempt", "completed")
+    assert final["question_attempt"]["turn_id"] == turn["id"]
+    assert final["question_attempt"]["id"] == original["id"]
+    assert final["question_attempt"]["blocker"] is None
+    assert final["reply"]["text"] == "A verified result"
+    assert len(submissions(a)) == len(submissions(b)) == 1
+    assert not json.loads(path.read_text())["prior_attempts"]
+    assert sum(e["method"] == "thread/resume" for e in events(b)) == 1
+
+
 def commit_order():
     a, _ = register("policy")
     b, _ = register("tool", "dequeue")
@@ -323,6 +412,8 @@ def failed_spawn():
 
 
 if __name__ == "__main__":
-    for case in (handoff, busy_caller, late_worker, commit_order, committed_result, failed_spawn):
+    for case in (handoff, busy_caller, late_worker, answer_overtakes_question_check,
+                 withdraw_after_early_answer, answer_before_claim, answer_before_resume,
+                 commit_order, committed_result, failed_spawn):
         with f.session():
             case()

@@ -8,6 +8,7 @@ typealias Element = AXUIElement
 enum Block: String, Error {
     case permission, window, focus, draft, identity, account, target, busy, uncertain
     case locked, stopped, approval
+    case projectLink = "project_link"
 }
 
 func attribute(_ e: Element, _ key: String) -> CFTypeRef? {
@@ -38,16 +39,17 @@ func locked(_ session: [String: Any]?) -> Bool {
     return flag as? Bool != false
 }
 
-func checkSession(parent: pid_t, currentParent: pid_t, workerGroup: pid_t?,
+func checkSession(parent: pid_t, currentParent: pid_t, workerGroup: pid_t?, groupOwner: pid_t? = nil,
                   session: [String: Any]?, trusted: Bool) throws {
-    guard parent > 1, currentParent == parent, workerGroup == nil || workerGroup == parent
+    guard parent > 1, currentParent == parent, workerGroup == nil || workerGroup == (groupOwner ?? parent)
     else { throw Block.uncertain }
     if locked(session) { throw Block.locked }
     guard trusted else { throw Block.permission }
 }
 
-func stillAttached(_ parent: pid_t, worker: Bool = false) throws {
+func stillAttached(_ parent: pid_t, worker: Bool = false, ownGroup: Bool = false) throws {
     try checkSession(parent: parent, currentParent: getppid(), workerGroup: worker ? getpgrp() : nil,
+        groupOwner: ownGroup ? getpid() : nil,
         session: CGSessionCopyCurrentDictionary() as? [String: Any], trusted: AXIsProcessTrusted())
 }
 
@@ -88,12 +90,16 @@ struct TrustedWindow {
     private let app: Element
     private let win: Element
     private let parent: pid_t
+    private let ownGroup: Bool
     let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
     let pid: pid_t
 
-    init(pid: pid_t, parent: pid_t, identifier: String, team: String) throws {
+    init(pid: pid_t, parent: pid_t, identifier: String, team: String, ownGroup: Bool = false) throws {
         self.parent = parent
-        try stillAttached(parent)
+        self.ownGroup = ownGroup
+        // A direct CLI operation creates an isolated Swift process group.
+        // A daemon worker owns the group of its child as before.
+        try stillAttached(parent, worker: ownGroup, ownGroup: ownGroup)
         let hosts = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
         guard pid > 1, hosts.count == 1, hosts[0].processIdentifier == pid,
             authentic(pid, identifier, team: team)
@@ -106,7 +112,7 @@ struct TrustedWindow {
 
     @discardableResult
     func checked(worker: Bool = false) throws -> Element {
-        try stillAttached(parent, worker: worker)
+        try stillAttached(parent, worker: worker || ownGroup, ownGroup: ownGroup)
         try checkWindow(win, attribute(app, "AXWindows") as? [Element] ?? [])
         try checkFocus(front, NSWorkspace.shared.frontmostApplication?.processIdentifier)
         return win

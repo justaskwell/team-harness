@@ -382,7 +382,16 @@ pub(in crate::agent) fn check_tool(
             }
             if !t.allows_registration_change() {
                 match verb {
-                    "register" | "unregister" => return Err(denied()),
+                    "register" | "unregister" | "invite" | "recover" | "cancel" => {
+                        return Err(denied());
+                    }
+                    "status"
+                        if args.get("id").and_then(Value::as_str).is_some_and(|id| {
+                            crate::agent::invite::reserved(id).unwrap_or(true)
+                        }) =>
+                    {
+                        return Err(denied());
+                    }
                     "ask" | "find" => {
                         // A follow-up from an autonomous peer is allowed only while
                         // the exact, authorized original question is still current.

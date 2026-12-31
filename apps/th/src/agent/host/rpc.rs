@@ -153,10 +153,19 @@ impl Server {
         if own_group {
             command.process_group(0);
         }
-        // The other desktop's private tool environment belongs to its host.
+        // Keep the destination's explicitly configured Codex profile. The
+        // caller's account settings and tool markers stay in the parent.
         for (key, _) in std::env::vars_os() {
-            if key.as_encoded_bytes().starts_with(b"ANTIGRAVITY_")
-                || key.as_encoded_bytes().starts_with(b"AGY_")
+            if key == "CLAUDECODE"
+                || [
+                    "CLAUDE_",
+                    "CLAUDECODE_",
+                    "ANTHROPIC_",
+                    "ANTIGRAVITY_",
+                    "AGY_",
+                ]
+                .iter()
+                .any(|prefix| key.as_encoded_bytes().starts_with(prefix.as_bytes()))
             {
                 command.env_remove(key);
             }

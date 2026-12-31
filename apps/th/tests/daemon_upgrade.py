@@ -67,8 +67,11 @@ def exercise(home, active, backend, imminent):
         run("schedule", "enable", "pulse", "--apply", cwd=project)
     else:
         (state / "pending").symlink_to("releases/" + new)
-    run("status", "--for", "agent.find")
-    run("agent", "find", expected=3)
+    # Exercise the currently installed build on either side of the directory change.
+    if run("status", "--for", "agent.find")["prerequisites_met"]:
+        assert run("agent", "find")["items"] == []
+    else:
+        run("agent", "find", expected=3)
     assert run("daemon", "status")["service_state"] == "stopped"
     assert (state / "pending").exists() != active and not (home / ".manager.json").exists()
     if imminent:

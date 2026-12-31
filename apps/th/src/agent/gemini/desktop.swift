@@ -10,14 +10,27 @@ func route(_ e: Element) -> URLComponents? {
 struct Address: Equatable {
     let thread: String
     let project: String
-    init(_ element: Element) throws {
-        guard let u = route(element), u.host == "127.0.0.1", u.path.hasPrefix("/c/"),
-            UUID(uuidString: String(u.path.dropFirst(3))) != nil,
-            !(u.queryItems ?? []).contains(where: { $0.name == "tab" }),
-            let project = u.queryItems?.first(where: { $0.name == "project" })?.value,
+    init(_ element: Element, allowRoot: Bool = false) throws {
+        try self.init(url: route(element), allowRoot: allowRoot)
+    }
+    // An empty thread is only valid on a scoped new-conversation page.
+    // It must never satisfy a check for a registered conversation.
+    init(url: URLComponents?, allowRoot: Bool = false) throws {
+        guard let u = url, u.host == "127.0.0.1", let query = u.queryItems,
+            !query.contains(where: { $0.name == "tab" }),
+            let project = try one(query.filter { $0.name == "project" }, .target).value,
             UUID(uuidString: project) != nil
         else { throw Block.target }
-        thread = String(u.path.dropFirst(3))
+        if allowRoot && u.path == "/" {
+            guard u.percentEncodedPath == "/", query.count == 1, u.fragment == nil,
+                u.user == nil, u.password == nil, u.scheme == "http" || u.scheme == "https"
+            else { throw Block.target }
+            thread = ""
+        } else {
+            guard u.path.hasPrefix("/c/"), UUID(uuidString: String(u.path.dropFirst(3))) != nil
+            else { throw Block.target }
+            thread = String(u.path.dropFirst(3))
+        }
         self.project = project
     }
     init(thread: String, project: String) {
@@ -63,9 +76,13 @@ func activity(_ headings: ArraySlice<String>, failedButton: (Int) -> Bool = { _ 
 
 // An earlier exact receipt can establish completion, never a live instruction.
 // Reject ambiguous duplicates rather than attributing a copied input to a turn.
-func receipt(headings: [String], failedButton: (Int) -> Bool, matches: (Int) -> Bool) throws -> String {
+func receipt(headings: [String], failedButton: (Int) -> Bool, firstOnly: Bool = false,
+             matches: (Int) -> Bool) throws -> String {
     let asks = headings.indices.filter { headings[$0] == "You said" }
     guard let last = asks.last, last + 1 < headings.count else { throw Block.target }
+    if firstOnly && (asks.count != 1 || headings[..<last].contains {
+        !$0.isEmpty && $0 != "Conversation Log"
+    }) { return "unknown" }
     var matched: String?
     for (n, i) in asks.enumerated() {
         let end = n + 1 < asks.count ? asks[n + 1] : headings.count
@@ -76,6 +93,7 @@ func receipt(headings: [String], failedButton: (Int) -> Bool, matches: (Int) -> 
         matched = state == "running" && i != last ? "unknown" : state
     }
     if let matched { return matched }
+    if firstOnly { return "unknown" }
     // A previous failed turn does not veto a different, unsent request.
     switch activity(headings[(last + 2)...]) {
     case "running": return "busy"
@@ -96,12 +114,16 @@ func requireIdle(_ state: String) throws {
     }
 }
 
+enum InputRule {
+    case reference, invitation, attended
+}
+
 struct Desktop {
     let window: TrustedWindow
 
-    init(_ pid: pid_t, parent: pid_t) throws {
+    init(_ pid: pid_t, parent: pid_t, inviting: Bool = false) throws {
         window = try TrustedWindow(pid: pid, parent: parent,
-            identifier: "com.google.GeminiMacOS", team: "EQHXZ8M8AV")
+            identifier: "com.google.GeminiMacOS", team: "EQHXZ8M8AV", ownGroup: inviting)
     }
 
     func buttons(_ container: Element) -> Set<String> {
@@ -120,7 +142,7 @@ struct Desktop {
 
     func composer(_ expected: Address, text: String = "") throws -> Element {
         let p = try page()
-        guard try Address(p) == expected else { throw Block.target }
+        guard try Address(p, allowRoot: expected.thread.isEmpty) == expected else { throw Block.target }
         if let sidebar = children(p).first, children(sidebar).contains(where: {
             role($0) == "AXGroup" && [string($0, "AXDescription"), string($0, "AXTitle")].contains("Settings")
         }) { throw Block.window }
@@ -129,7 +151,7 @@ struct Desktop {
         guard role(box) == "AXComboBox", string(box, "AXDescription") == "Message input",
             CFEqual(p, try page())
         else { throw Block.draft }
-        try checkInput(expected, current: Address(p), expected: text,
+        try checkInput(expected, current: Address(p, allowRoot: expected.thread.isEmpty), expected: text,
             value: attribute(box, "AXValue") as? String,
             front: window.front, active: NSWorkspace.shared.frontmostApplication?.processIdentifier)
         return box
@@ -144,7 +166,7 @@ struct Desktop {
         try window.press(button, .account)
         return try waitFor(15, delay: 80000, failure: .account) {
             let p = try page()
-            guard try Address(p) == current else { throw Block.focus }
+            guard try Address(p, allowRoot: current.thread.isEmpty) == current else { throw Block.focus }
             guard let outer = children(p).first,
                 let panel = children(outer).first(where: {
                     role($0) == "AXGroup"
@@ -160,7 +182,7 @@ struct Desktop {
                 else { return nil }
                 return string(items[i], "AXTitle")
             }
-            guard try Address(page()) == current else { throw Block.focus }
+            guard try Address(page(), allowRoot: current.thread.isEmpty) == current else { throw Block.focus }
             try window.press(close, .account)
             usleep(180000)
             guard labels.count == 1 else { throw Block.account }
@@ -189,7 +211,7 @@ struct Desktop {
         _ = try composer(from)
         try window.press(next, .target)
         try waitFor(30, delay: 100000, failure: .target) { () -> Void? in
-            let now = try Address(page())
+            let now = try Address(page(), allowRoot: from.thread.isEmpty)
             if now == to {
                 _ = try composer(to)
                 return ()
@@ -201,7 +223,7 @@ struct Desktop {
 
     // Inspect the native transcript headings, never matching phrases in the
     // agent's answer, a tool output or a quoted notification.
-    func state(_ target: Address, _ notice: String) throws -> String {
+    func state(_ target: Address, _ notice: String, rule: InputRule = .reference) throws -> String {
         let p = try page()
         guard try Address(p) == target else { throw Block.target }
         let pane = try one(
@@ -245,10 +267,12 @@ struct Desktop {
         }
         return try receipt(headings: headings, failedButton: { i in
             nativeFailureButton(role(rows[i]), string(rows[i], "AXTitle"))
-        }) { index in
+        }, firstOnly: rule != .reference) { index in
             if notice.isEmpty { return false }
             let parts = find(rows[index]) { _, kind in kind == "AXStaticText" }
-            return parts.count == 1 && string(parts[0], "AXValue") == notice
+            guard parts.count == 1 else { return false }
+            let text = string(parts[0], "AXValue")
+            return rule == .attended ? attendedInput(text, notice) : text == notice
         }
     }
 
@@ -269,14 +293,18 @@ struct Desktop {
     }
 
     func run(target: Address, mode: String, notice: String, expected: String) throws {
-        if ["inspect", "observe", "send", "verify"].contains(mode), window.front == window.pid { throw Block.focus }
+        if ["inspect", "observe", "send", "verify", "invite"].contains(mode), window.front == window.pid {
+            throw Block.focus
+        }
         let original = try Address(page())
         if original.thread == target.thread && original != target { throw Block.identity }
         if original != target {
             guard window.front != window.pid else { throw Block.focus }
+            if mode == "invite" { try requireIdle(state(original, "")) }
             _ = try link(original)
         }
         try visit(target, from: original, select: select, safeToLeave: { _ = try composer(target) }) {
+            if mode == "invite" { try requireIdle(state(target, "")) }
             let token = try account(target)
             guard expected.isEmpty || token == expected else { throw Block.identity }
             let status: String
@@ -287,6 +315,10 @@ struct Desktop {
                 guard try state(target, "") == "busy" else { throw Block.identity }
                 status = "verified"
             case "verify": status = "verified"
+            case "admit", "attended":
+                status = try state(target, notice, rule: mode == "attended" ? .attended : .invitation)
+                _ = try composer(target)
+            case "invite": status = try invite(target, notice, token, original)
             case "send": status = try send(target, notice)
             case "inspect", "observe", "current": status = try state(target, notice)
             default: throw Block.target
@@ -307,7 +339,7 @@ struct Desktop {
             FileHandle.standardOutput.write(Data("observe\n".utf8))
             guard readLine() == "inspect" else { exit(1) }
         }
-        try Desktop(pid, parent: parent).run(
+        try Desktop(pid, parent: parent, inviting: env["TH_MODE"] == "invite").run(
             target: Address(thread: env["TH_THREAD"] ?? "", project: env["TH_PROJECT"] ?? ""),
             mode: env["TH_MODE"] ?? "", notice: env["TH_NOTICE"] ?? "", expected: env["TH_ACCOUNT"] ?? "")
     } catch let reason as Block {

@@ -62,14 +62,17 @@ fn desktop_help_and_schema_agree_on_local_and_team_routes() {
         {
             assert!(team["description"].as_str().unwrap().contains("ChatGPT"));
         }
+        if matches!(id, "agent.list" | "agent.find") {
+            let args = op["arguments"].as_array().unwrap();
+            for arg in ["bound", "desktop", "project", "limit", "cursor"] {
+                assert!(args.iter().any(|v| v["id"] == arg), "{id}: {arg}");
+            }
+            assert_eq!(args.iter().any(|v| v["id"] == "team"), id == "agent.find");
+            assert_ne!(op["interaction"], "verified desktop conversation");
+        }
         if matches!(
             id,
-            "agent.register"
-                | "agent.find"
-                | "agent.ask"
-                | "agent.tell"
-                | "agent.reply"
-                | "agent.inbox"
+            "agent.register" | "agent.ask" | "agent.tell" | "agent.reply" | "agent.inbox"
         ) {
             assert!(
                 op["interaction"]
@@ -89,6 +92,7 @@ fn desktop_identity_cannot_be_selected_by_workspace() {
         ["--workspace", ".", "agent", "find"],
         ["agent", "--workspace", ".", "find"],
         ["agent", "find", "--workspace", "."],
+        ["agent", "list", "--workspace", "."],
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_th"))
             .env_clear()

@@ -30,6 +30,13 @@ session["CGSSessionScreenIsLocked"] = "indeterminate"
 precondition(locked(session))
 session["CGSSessionScreenIsLocked"] = false
 try checkSession(parent: 9, currentParent: 9, workerGroup: 9, session: session, trusted: true)
+try checkSession(parent: 9, currentParent: 9, workerGroup: 10, groupOwner: 10, session: session, trusted: true)
+for (parent, group): (pid_t, pid_t) in [(1, 10), (9, 9)] {
+    expectBlock(.uncertain) {
+        try checkSession(parent: 9, currentParent: parent, workerGroup: group, groupOwner: 10,
+                         session: session, trusted: true)
+    }
+}
 expectBlock(.permission) {
     try checkSession(parent: 9, currentParent: 9, workerGroup: nil, session: session, trusted: false)
 }

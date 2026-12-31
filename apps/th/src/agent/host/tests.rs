@@ -201,6 +201,141 @@ fn linux_requires_an_explicit_isolated_debug_fixture() {
 }
 
 #[test]
+fn invitation_verification_is_repeatable_and_never_starts_or_wakes_a_thread() {
+    let f = Fixture::new("cold");
+    let cwd = f.dir.path().canonicalize().unwrap();
+    let account = read_account(&mut f.server()).unwrap();
+    let check = |dir: &Path, user: &str, fixture: bool| {
+        desktop::verify_target(&mut f.server(), "thread", dir, user, Some(1), fixture)
+    };
+    for _ in 0..2 {
+        check(&cwd, &account, true).unwrap();
+    }
+    // The double deliberately lacks real Desktop proof.
+    assert_eq!(
+        check(&cwd, &account, false).unwrap_err().code,
+        "AGENT_DESKTOP_REQUIRED"
+    );
+    assert_eq!(
+        check(&cwd, "different", true).unwrap_err().code,
+        "AGENT_HOST_MISMATCH"
+    );
+    assert_eq!(
+        check(cwd.parent().unwrap(), &account, true)
+            .unwrap_err()
+            .code,
+        "AGENT_HOST_MISMATCH"
+    );
+    let mut profile = f.profile();
+    for (mode, code) in [
+        ("archived", "AGENT_HOST_ARCHIVED"),
+        ("stop", "AGENT_HOST_STOPPED"),
+    ] {
+        profile["mode"] = json!(mode);
+        f.save(&profile);
+        assert_eq!(check(&cwd, &account, true).unwrap_err().code, code);
+    }
+    profile["mode"] = json!("cold");
+    profile["account"] = json!("different");
+    f.save(&profile);
+    assert_eq!(
+        check(&cwd, &account, true).unwrap_err().code,
+        "AGENT_HOST_MISMATCH"
+    );
+    for write in [
+        "thread/start",
+        "thread/queue/add",
+        "thread/resume",
+        "turn/start",
+    ] {
+        assert_eq!(f.events(write), 0);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_destination_lookup_accepts_other_desktop_callers_without_enrolling_them() {
+    use std::{env, os::unix::fs::symlink};
+    const THREAD: &str = "13c7411d-10fd-4541-9941-5b24eaf5bd2a";
+    let fake = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_codex.py"));
+    if env::var_os("TH_TEST_DESKTOP_LOOKUP").is_some() {
+        let cwd = crate::workspace::home().unwrap();
+        assert_eq!(
+            env::var_os("TH_TEST_CODEX_DIR").as_deref(),
+            Some(cwd.as_os_str())
+        );
+        assert_eq!(
+            cwd.join(".local/bin/codex").canonicalize().unwrap(),
+            fake.canonicalize().unwrap()
+        );
+        let account = desktop_account().unwrap();
+        verify_desktop_destination(THREAD, &cwd, &account).unwrap();
+        // The parent still needs its own native provenance after opening
+        // the other desktop's App Server.
+        assert!(
+            env::var_os("CLAUDECODE").is_some() || env::var_os("ANTIGRAVITY_PROJECT_ID").is_some()
+        );
+        assert!(verify_desktop(THREAD, &cwd, &account, 1).is_err());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    fs::create_dir_all(cwd.join(".local/bin")).unwrap();
+    symlink(fake, cwd.join(".local/bin/codex")).unwrap();
+    fs::create_dir(cwd.join("codex-profile")).unwrap();
+    fs::write(
+        cwd.join(format!("{THREAD}.json")),
+        json!({"cwd":cwd}).to_string(),
+    )
+    .unwrap();
+    let name = std::thread::current().name().unwrap().to_owned();
+    for (key, value) in [("CLAUDECODE", "1"), ("ANTIGRAVITY_PROJECT_ID", "project")] {
+        let output = Command::new(env::current_exe().unwrap())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &cwd)
+            .env("TH_TEST_CODEX_DIR", &cwd)
+            .env("TH_TEST_DESKTOP_LOOKUP", "1")
+            .env("CODEX_HOME", cwd.join("codex-profile"))
+            .env("CLAUDE_CONFIG_DIR", "unrelated-profile")
+            .env("ANTHROPIC_BASE_URL", "https://example.invalid")
+            .env("AGY_TEST_MARKER", "synthetic")
+            .env(key, value)
+            .args(["--exact", &name])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "failed for {key}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires an explicitly selected test registration and signed-in Codex Desktop"]
+fn selected_live_desktop_destination() {
+    use crate::agent::{endpoint::Host, store::Registry};
+    use std::env;
+
+    assert!(env::var_os("TH_TEST_CODEX_DIR").is_none());
+    let id = env::var("TH_QA_CODEX_PEER").expect("select a registered test peer");
+    let cwd = PathBuf::from(env::var_os("TH_QA_CWD").expect("select a test project"));
+    assert!(cwd.is_absolute() && cwd.is_dir() && cwd.parent().is_some());
+    let registry = Registry::load().unwrap();
+    let target = registry
+        .peers
+        .iter()
+        .find(|p| p.profile.peer_id == id)
+        .unwrap();
+    let binding = &target.binding;
+    assert!(target.teams.is_empty() && matches!(binding.host, Host::Codex));
+    assert!(binding.cwd == cwd && binding.project == cwd);
+    verify_desktop_destination(&binding.thread, &cwd, &binding.account).unwrap();
+}
+
+#[test]
 fn a_transient_account_read_is_bounded_and_never_repeats_a_write() {
     let f = Fixture::new("cold");
     let mut data = f.profile();
@@ -417,12 +552,25 @@ fn a_late_reply_must_match_the_original_finished_turn() {
         body: "one\ntwo 世界",
         submitted: true,
     };
-    assert!(reply_evidence(&mut server, &info, &d, Some(&id)).unwrap());
-    assert!(!reply_evidence(&mut server, &info, &d, Some("other")).unwrap());
+    assert_eq!(
+        reply_evidence(&mut server, &info, &d, Some(&id))
+            .unwrap()
+            .as_ref(),
+        Some(&id)
+    );
+    assert!(
+        reply_evidence(&mut server, &info, &d, Some("other"))
+            .unwrap()
+            .is_none()
+    );
     data["turns"][0]["status"] = json!("interrupted");
     data["turns"][0]["completedAt"] = Value::Null;
     f.save(&data);
-    assert!(!reply_evidence(&mut server, &info, &d, Some(&id)).unwrap());
+    assert!(
+        reply_evidence(&mut server, &info, &d, Some(&id))
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         f.dispatch(true).unwrap_err().code,
         "AGENT_OUTCOME_UNCERTAIN"

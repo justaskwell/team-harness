@@ -1,10 +1,12 @@
 //! Deliver to a pinned Codex conversation. A native receipt is not evidence of
 //! a turn, and a turn is not evidence that the recipient performed a write.
+mod desktop;
 mod rpc;
 #[cfg(test)]
 mod tests;
 
 use crate::{Error, Result};
+pub(super) use desktop::{verify_desktop, verify_desktop_destination};
 use rpc::Server;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -115,6 +117,10 @@ fn codex_command() -> Result<Command> {
 }
 
 fn open(delivery: bool) -> Result<Server> {
+    open_with(delivery, codex_command)
+}
+
+fn open_with(delivery: bool, command: impl FnOnce() -> Result<Command>) -> Result<Server> {
     if !(cfg!(target_os = "macos")
         || cfg!(debug_assertions) && std::env::var_os("TH_TEST_CODEX_DIR").is_some())
     {
@@ -123,7 +129,7 @@ fn open(delivery: bool) -> Result<Server> {
     if !delivery {
         rpc::check_host_access()?;
     }
-    let mut command = codex_command()?;
+    let mut command = command()?;
     let stop = Arc::new(AtomicBool::new(false));
     // The private delivery worker handles just one attempt and exits.
     if delivery {
@@ -166,19 +172,20 @@ impl Reader {
         attempt: &str,
         body: &str,
         pinned_turn: Option<&str>,
-    ) -> Result<bool> {
+    ) -> Result<Option<String>> {
         let thread = self.info["id"].as_str().ok_or_else(protocol)?;
         let (turns, _) = history(&mut self.server, thread, None)?;
-        Ok(self.server.pending.is_none()
-            && pinned_turn.is_none_or(|id| turns.first().is_some_and(|turn| turn["id"] == id))
-            && is_current(&self.info, &turns, attempt, body))
+        if self.server.pending.is_some() || !is_current(&self.info, &turns, attempt, body) {
+            return Ok(None);
+        }
+        verified_turn(&turns[0], pinned_turn)
     }
 
     pub fn can_reply(
         &mut self,
         delivery: &Delivery<'_>,
         pinned_turn: Option<&str>,
-    ) -> Result<bool> {
+    ) -> Result<Option<String>> {
         if self.info["id"] != delivery.thread {
             return Err(protocol());
         }
@@ -191,15 +198,26 @@ fn reply_evidence(
     info: &Value,
     d: &Delivery<'_>,
     pinned_turn: Option<&str>,
-) -> Result<bool> {
+) -> Result<Option<String>> {
     let (turns, newest) = history(server, d.thread, Some(d))?;
     let Some(turn) = find_turn(&turns, d)? else {
-        return Ok(false);
+        return Ok(None);
     };
     // A match on an older page can prove completion, never live authority.
-    Ok(server.pending.is_none()
-        && pinned_turn.is_none_or(|id| turn["id"] == id)
-        && (turn["status"] == "completed" || newest && is_current(info, &turns, d.attempt, d.body)))
+    if server.pending.is_none()
+        && (turn["status"] == "completed" || newest && is_current(info, &turns, d.attempt, d.body))
+    {
+        return verified_turn(turn, pinned_turn);
+    }
+    Ok(None)
+}
+
+fn verified_turn(turn: &Value, pinned: Option<&str>) -> Result<Option<String>> {
+    let id = turn["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(protocol)?;
+    Ok(pinned.is_none_or(|old| old == id).then(|| id.to_owned()))
 }
 
 fn is_current(info: &Value, turns: &[Value], attempt: &str, body: &str) -> bool {
@@ -262,6 +280,21 @@ fn visible(server: &mut Server, thread: &str) -> Result<()> {
 
 fn identity(server: &mut Server, thread: &str) -> Result<String> {
     visible(server, thread)?;
+    read_account(server)
+}
+
+/// Pin the destination account while preparing an attended invitation.
+/// Account access alone does not establish a conversation.
+pub(super) fn desktop_account() -> Result<String> {
+    let mut server = open(false)?;
+    let key = read_account(&mut server)?;
+    if server.pending.is_some() {
+        return Err(approval());
+    }
+    Ok(key)
+}
+
+fn read_account(server: &mut Server) -> Result<String> {
     // Both transient conditions share one retry and the original deadline.
     let read =
         |s: &mut Server| account_key(&s.call("account/read", json!({"refreshToken":false}))?);

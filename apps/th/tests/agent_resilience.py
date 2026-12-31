@@ -147,6 +147,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             entry.update(received=True, version=2)
         elif cmd["change"]["action"] == "reply":
+            assert cmd["key"]["request_id"] == entry["request_id"]
             entry.update(reply=cmd["change"]["reply"], version=3)
         self.send(200, entry)
 
@@ -177,6 +178,32 @@ def collision(d, state):
     d.cli("daemon", "restart")
     time.sleep(1)
     assert len(d.cli("agent", "inbox")["items"]) == 4 and not d.turns()
+
+
+def invitation_collision(d, state):
+    target = d.enroll()
+    rid = identifier()
+    # A local invitation owns its ID even when no question was dispatched.
+    d.cli("agent", "invite", "claude", "--existing", "--request-id", rid)
+    state.items = [notice(target, rid, "Independent team question")]
+    d.cli("daemon", "start")
+    until = time.monotonic() + 10
+    while not (rows := d.cli("agent", "inbox")["items"]):
+        assert time.monotonic() < until, "missing team question"
+        time.sleep(.15)
+    [row] = rows
+    local = row["request_id"]
+    assert local != rid and row["remote"]["request_id"] == rid
+    assert d.cli("agent", "cancel", rid)["kind"] == "invite"
+    question = d.wait(local, "independent delivery", lambda r: r.get("stage") == "completed_without_reply")
+    assert question["authorized"] and not question["cancelled"]
+    d.cli("agent", "reply", local, "Verified")
+    d.wait(local, "answer saved", lambda r: r["remote"]["reply_saved"])
+    assert state.items[0]["reply"] == dict(text="Verified", outcome="answered")
+    d.cli("daemon", "restart")
+    assert d.cli("agent", "status", rid)["cancelled"]
+    assert [r["request_id"] for r in d.cli("agent", "inbox")["items"]] == [local]
+    assert len(d.turns()) == 1
 
 
 def access(d, state):
@@ -807,7 +834,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                       removed_after_pickup, stopped_team_result, service_expiry,
                       interrupted_receipt, expired_while_offline, restart_after_enqueue, reply_during_read,
                       revalidate_at_capacity, late_denial, last_question_withdrawn, terminal_withdrawal, cleanup,
-                      rejected, stall, collision, access, throttle, pause, unsupported):
+                      rejected, stall, collision, invitation_collision, access, throttle, pause, unsupported):
             server.reads, server.actions, server.items, server.profiles = [], [], [], []
             server.issue_on_read = None
             server.drop_info = server.drop_find = 0

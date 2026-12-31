@@ -4,8 +4,29 @@ func assertReceipt(_ rows:[String],_ matches:Set<Int>,_ expected:String, failure
 }
 let done = ["You said","","Agent said"]
 let live = ["You said","","Agent working"]
+let manual = "th agent register --invitation 5c967968-6489-45c8-9403-7fb7492671d9"
+for input in [manual, manual + " --json", ". ./env && ./bin/" + manual,
+              "HOME=/private/qa " + manual + " --json"] {
+    precondition(attendedInput(input, manual))
+}
+for input in ["fake-" + manual, "other" + manual, manual + " --team anyone",
+              manual + " --json --json", manual + " && echo ok", manual + " " + manual,
+              "request\n" + manual, manual + "\n", String(manual.dropLast())] {
+    precondition(!attendedInput(input, manual))
+}
 try assertReceipt(done+live,[1],"completed")
 try assertReceipt(done+live,[4],"running")
+// A normal live input can arrive in an old conversation. The bootstrap
+// reference must be the first and only native user turn in a fresh root.
+for (rows, index, expected) in [
+    (live, 1, "running"), (done, 1, "completed"), (live, 0, "unknown"),
+    (["Conversation Log", ""]+live, 3, "running"),
+    (["Conversation Log", "Agent said"]+live, 3, "unknown"),
+    (done+live, 4, "unknown"), (done+live, 1, "unknown")
+] {
+    let actual = try receipt(headings:rows, failedButton:{_ in false}, firstOnly:true) { $0 == index }
+    precondition(actual == expected)
+}
 try assertReceipt(live+done,[1],"unknown")
 try assertReceipt(done+done,[1,4],"unknown")
 try assertReceipt(done+live,[],"busy")
@@ -57,6 +78,25 @@ for (state, block): (String, Block) in [
     expectBlock(block) { try requireIdle(state) }
 }
 let target = Address(thread: "original", project: "p")
+let projectID = "17bccb7d-34af-4241-a42b-f5bd2de35987"
+let threadID = "e3c2b413-a216-495e-8957-47073e1bac66"
+let home = "http://127.0.0.1:12345/?project=" + projectID
+let root = try Address(url: URLComponents(string: home), allowRoot: true)
+precondition(root == Address(thread: "", project: projectID))
+expectBlock(.target) { _ = try Address(url: URLComponents(string: home)) }
+for invalid in [home + "&tab=1", home + "&project=" + threadID, home + "&extra=1",
+                home + "#attached", "http://localhost/?project=" + projectID,
+                "http://127.0.0.1/?project=none", "http://127.0.0.1/"] {
+    expectBlock(.target) { _ = try Address(url: URLComponents(string: invalid), allowRoot: true) }
+}
+let opened = try Address(url: URLComponents(string: "http://127.0.0.1:12345/c/" + threadID + "?project=" + projectID))
+precondition(opened == Address(thread: threadID, project: projectID))
+let anchor = Address(thread: "prior", project: projectID)
+let original = Address(thread: "selected", project: projectID)
+try freshRoot(opened, anchor: anchor, original: original)
+for changed in [anchor, original, root, Address(thread: threadID, project: "other")] {
+    expectBlock(.uncertain) { try freshRoot(changed, anchor: anchor, original: original) }
+}
 for changed in [Address(thread: "other", project: "p"), Address(thread: "original", project: "other")] {
     expectBlock(.target) {
         try checkInput(target, current: changed, expected: "notice", value: "notice", front: 2, active: 2)

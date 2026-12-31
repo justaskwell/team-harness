@@ -1,5 +1,5 @@
 use super::{
-    endpoint::{caller, rebind},
+    endpoint::{Adapter, caller, rebind},
     mailbox,
     store::{
         Binding, Grant, Peer, Registry, Route, denied, lock, now, parse, records, stale, uuid,
@@ -43,7 +43,12 @@ fn label(project: &Path) -> String {
         .to_owned()
 }
 
-fn enroll(reg: &mut Registry, m: &ArgMatches, b: Binding, name: &str) -> Result<Profile> {
+pub(super) fn enroll(
+    reg: &mut Registry,
+    m: &ArgMatches,
+    b: Binding,
+    name: &str,
+) -> Result<Profile> {
     let charter = value(m, "charter");
     let doing = value(m, "doing");
     let replace = value(m, "replace").map(|id| id.to_ascii_lowercase());
@@ -111,8 +116,10 @@ fn enroll(reg: &mut Registry, m: &ArgMatches, b: Binding, name: &str) -> Result<
             "Provide a single-line --charter of 1 to 1024 UTF-8 bytes.",
         ));
     }
-    if doing.is_some() {
-        peer.doing = doing;
+    if let Some(activity) = doing {
+        peer.doing = Some(activity);
+        peer.updated = now();
+    } else if index.is_some_and(|i| reg.peers[i].profile != peer.profile) {
         peer.updated = now();
     }
     let info = peer.profile.clone();
@@ -391,7 +398,7 @@ pub(super) fn registration_with(
     registration_receipt(&reg.device, &profile, add, team.as_deref(), ready)
 }
 
-fn registration_receipt(
+pub(super) fn registration_receipt(
     device: &str,
     profile: &Profile,
     add: bool,
@@ -431,15 +438,45 @@ pub(super) fn remove_grant(g: &Grant) -> Result<()> {
     reg.save()
 }
 
-pub(super) fn find(m: &ArgMatches) -> Result<Value> {
-    find_with(m, &caller()?)
+pub(super) fn desktop(binding: &Binding) -> &'static str {
+    match binding.adapter() {
+        Adapter::NativeQueue => "chatgpt",
+        Adapter::ProjectWindow => "gemini",
+        Adapter::ProjectInbox => "claude",
+    }
 }
+
+// Local discovery discloses the declared profile and the revision needed to
+// identify a replacement. A registration update is never a host observation.
+fn local_row(peer: &Peer) -> Value {
+    let p = &peer.profile;
+    json!({
+        "peer_id":p.peer_id, "name":p.name, "revision":p.revision,
+        "desktop":desktop(&peer.binding), "project":p.project, "charter":p.charter,
+        "doing":peer.doing, "registration_updated_at":peer.updated,
+        "title":null, "last_activity_at":null, "host_status":"unknown",
+    })
+}
+
+pub(super) fn find(m: &ArgMatches) -> Result<Value> {
+    search(m, caller)
+}
+
 pub(super) fn find_with(m: &ArgMatches, b: &Binding) -> Result<Value> {
+    search(m, || Ok(b.clone()))
+}
+
+fn search(m: &ArgMatches, resolve: impl FnOnce() -> Result<Binding>) -> Result<Value> {
+    // Only find accepts search text and a team. An ordinary local read
+    // deliberately skips caller detection, including when there are host hints.
+    let team = m.try_get_one::<String>("team").ok().flatten();
+    let bound = m.get_flag("bound");
+    let binding = (bound || team.is_some()).then(resolve).transpose()?;
     let reg = Registry::load()?;
-    let me = reg.caller(b)?;
-    let query = value(m, "text").unwrap_or_default().to_lowercase();
-    let mut rows = if let Some(s) = value(m, "team") {
-        let c = connection(&s, Some(b))?;
+    let mut rows = if let Some(s) = team {
+        let b = binding.as_ref().ok_or_else(denied)?;
+        let me = reg.caller(b)?;
+        let c = connection(s, Some(b))?;
         let route = Route::new(&c, &reg.device);
         let enrolled = selected(me, &route)?;
         let rows = mailbox::find(&c)?;
@@ -453,24 +490,37 @@ pub(super) fn find_with(m: &ArgMatches, b: &Binding) -> Result<Value> {
         route.access()?;
         rows.iter().map(public).collect::<Vec<_>>()
     } else {
+        let ids = if bound {
+            let me = reg.caller(binding.as_ref().ok_or_else(denied)?)?;
+            Some(super::invite::bound_ids(&reg, me)?)
+        } else {
+            None
+        };
+        let host = m.get_one::<String>("desktop");
+        let project = m.get_one::<String>("project");
         reg.peers
             .iter()
-            .map(|p| {
-                let mut row = public(&p.profile);
-                row["doing"] = json!(p.doing);
-                row["updated_at"] = json!(p.updated);
-                row
+            .filter(|p| {
+                host.is_none_or(|h| h == desktop(&p.binding))
+                    && project.is_none_or(|label| label == &p.profile.project)
+                    && ids
+                        .as_ref()
+                        .is_none_or(|set| set.contains(&p.profile.peer_id))
             })
+            .map(local_row)
             .collect()
     };
-    rows.retain(|row| {
-        let all = ["name", "charter", "project", "doing", "peer_id"]
-            .map(|key| row[key].as_str().unwrap_or_default())
-            .join(" ")
-            .to_lowercase();
-        query.split_whitespace().all(|word| all.contains(word))
-    });
-    rows.sort_by_key(|p| p["peer_id"].as_str().unwrap_or_default().to_owned());
+    if let Ok(Some(text)) = m.try_get_one::<String>("text") {
+        let query = text.to_lowercase();
+        rows.retain(|row| {
+            let all = ["name", "charter", "project", "doing", "peer_id", "desktop"]
+                .map(|key| row[key].as_str().unwrap_or_default())
+                .join(" ")
+                .to_lowercase();
+            query.split_whitespace().all(|word| all.contains(word))
+        });
+    }
+    rows.sort_by(|a, b| a["peer_id"].as_str().cmp(&b["peer_id"].as_str()));
     page(m, rows)
 }
 

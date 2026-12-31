@@ -88,6 +88,7 @@ pub(super) fn pair(from: &Value, to: &Value, same_account: bool) -> [(Registry, 
         question: None,
         response: None,
         prior_attempts: vec![],
+        invitation: None,
         committed_receipt: None,
         transfer_error: None,
         sending: false,
@@ -379,7 +380,7 @@ fn current_input_checks_the_actual_observer_lease_before_comparing_snapshots() {
     a.process_group = Some(41);
     let lease = a.lease().unwrap();
     observing.question = Some(a);
-    let same = |old, new| super::super::same_input_record(old, new, false, &b);
+    let same = |old, new| super::super::same_input_record(old, new, false, &b, None);
     assert!(same(&r, &observing));
     lease.unlock().unwrap();
     assert!(!same(&r, &observing));

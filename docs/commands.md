@@ -1,6 +1,6 @@
 # Command reference
 
-Generated from this checkout's `th 0.6.13` build with `scripts/command_reference.py`. Installed releases may differ.
+Generated from this checkout's `th 0.6.14` build with `scripts/command_reference.py`. Installed releases may differ.
 Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
 
 Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget`, `operator`, `daemon`, `agent` and user-wide readiness checks. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
@@ -195,6 +195,7 @@ Allow local wake-up of a ChatGPT or Gemini Desktop conversation. Automatic turns
 
 - `--team` — Team connection alias or ID for ChatGPT via Codex or Gemini Desktop
 - `<name>` — Stable local name
+- `--invitation` — Join this local invitation from the intended new conversation. Allows automatic wake-up and model usage
 - `--charter` — Responsibility, required on local enrollment and replacement
 - `--doing` — Describe current activity locally
 - `--replace` — Expected previous revision when changing conversations
@@ -207,21 +208,50 @@ Retire this binding and all team access or withdraw one team only.
 - `<name>` — Stable local name
 - `--revision` — Require the expected registration revision
 
+### th agent list
+
+List local registrations across projects without starting a desktop or daemon.
+
+- `--desktop` — Local desktop for this conversation (`chatgpt`, `gemini`, `claude`)
+- `--project` — Exact public project label
+- `--bound` — Only current bindings of this verified registered conversation
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
 ### th agent find
 
-Browse or search by responsibility, name, project or activity.
+Search by responsibility, name, project or activity.
 
 - `--team` — Team connection alias or ID for ChatGPT via Codex or Gemini Desktop
 - `<text>` — Search the selected directory
+- `--desktop` — Local desktop for this conversation (`chatgpt`, `gemini`, `claude`)
+- `--project` — Exact public project label
+- `--bound` — Only current bindings of this verified registered conversation
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page
+
+### th agent invite
+
+Invite one or more local desktop collaborators from this registered conversation.
+
+- `<desktops>` — chatgpt, gemini or claude. For a single desktop, an optional quoted task may follow
+- `--task` — One question for each invited peer. Omit to bind without a question
+- `--project` — Verify the current project by label or path. Does not switch projects
+- `--request-id` — Stable UUID for the invitation, including all targets
+- `--peer` — Explicit local peer UUID for one desktop in this project
+- `--new` — Request fresh conversations without changing outstanding routes
+- `--existing` — Reuse only. Never create a conversation
+- `--blind` — Require independent new context. Block when isolation cannot be verified
+- `--temporary` — Do not save new preferences. Registrations have their own lifetime
+- `--dry-run` — Inspect the plan without opening targets, saving or sending
 
 ### th agent ask
 
 Save a question for a verified peer and notify the daemon.
 
 - `--team` — Team connection alias or ID for ChatGPT via Codex or Gemini Desktop
-- `<target>` — Peer ID or unique name in this scope
+- `<target>` — Peer ID or unique name. With --desktop supply just the message here
+- `--desktop` — Local desktop for this conversation (`chatgpt`, `gemini`, `claude`)
 - `<text>` — Up to 8192 UTF-8 bytes, or - for stdin
 - `--request-id` — Stable UUID for an idempotent submission
 
@@ -230,7 +260,8 @@ Save a question for a verified peer and notify the daemon.
 Save a one-way notice and notify the daemon.
 
 - `--team` — Team connection alias or ID for ChatGPT via Codex or Gemini Desktop
-- `<target>` — Peer ID or unique name in this scope
+- `<target>` — Peer ID or unique name. With --desktop supply just the message here
+- `--desktop` — Local desktop for this conversation (`chatgpt`, `gemini`, `claude`)
 - `<text>` — Up to 8192 UTF-8 bytes, or - for stdin
 - `--request-id` — Stable UUID for an idempotent submission
 
@@ -252,7 +283,7 @@ Inspect saved exchanges addressed to or from this conversation.
 
 ### th agent status
 
-Inspect a saved exchange, current input and any paused delivery.
+Inspect a saved invitation or exchange and any paused delivery.
 
 - `<id>` — Request UUID from the original receipt
 
@@ -264,7 +295,7 @@ Withdraw a request while retaining evidence of earlier effects.
 
 ### th agent recover
 
-Reconcile a missing step on the original route without clearing a stop.
+Resume a missing invitation or exchange step without clearing a stop.
 
 - `<id>` — Request UUID from the original receipt
 - `--retry-stopped` — Stopped attempt ID. Requires verified no-effect evidence and one-time approval in a personal terminal

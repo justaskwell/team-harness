@@ -15,6 +15,12 @@ pub(crate) fn report() -> Value {
         };
         json!({
             "desktop": name, "mode": mode, "local": support(adapter.is_some()),
+            "invitation":match adapter.filter(|_|mac) {
+                Some(Adapter::NativeQueue) => "attended_desktop",
+                Some(Adapter::ProjectWindow) => "verified_project_link_or_attended",
+                Some(Adapter::ProjectInbox) => "attended_project_mcp",
+                None => "unavailable",
+            },
             "team": support(adapter.is_some_and(Adapter::team)), "guidance": guidance,
         })
     };

@@ -7,6 +7,7 @@ mod directory;
 mod endpoint;
 mod gemini;
 mod host;
+mod invite;
 mod listener;
 mod mailbox;
 mod mcp;
@@ -18,7 +19,7 @@ use crate::{Error, Result, daemon, page, workspace};
 use clap::ArgMatches;
 pub use delivery::worker;
 use directory::{owner, public, selected, value};
-use endpoint::{Reader, caller};
+use endpoint::{InputProof, Reader, caller};
 pub use listener::Listener;
 use mailbox::{MAX_TEXT, TTL_SECS};
 use recovery::{committed_reply, reconcile_shutdown, retry_stopped};
@@ -53,11 +54,11 @@ pub fn readiness(op: &str) -> Result<()> {
     if matches!(op, "agent.capabilities" | "agent.probe") {
         return Ok(());
     }
+    if matches!(op, "agent.list" | "agent.find") {
+        return Registry::load().map(|_| ());
+    }
     ancestry::source()?;
     let reg = Registry::load()?;
-    if op == "agent.find" && reg.peers.is_empty() {
-        return Err(denied());
-    }
     let binding = caller()?;
     if op != "agent.register" {
         reg.caller(&binding)?;
@@ -66,7 +67,9 @@ pub fn readiness(op: &str) -> Result<()> {
 }
 
 fn text(m: &ArgMatches) -> Result<String> {
-    let mut s = value(m, "text").unwrap_or_default();
+    message_text(value(m, "text").unwrap_or_default())
+}
+fn message_text(mut s: String) -> Result<String> {
     if s == "-" {
         s.clear();
         std::io::stdin()
@@ -102,6 +105,7 @@ fn resolve<'a>(peers: impl Iterator<Item = &'a Profile>, target: &str) -> Result
 }
 
 struct Send {
+    invitation: Option<String>,
     id: String,
     kind: String,
     text: String,
@@ -195,6 +199,13 @@ impl Send {
         if let Some(r) = self.retry()? {
             return Ok(r);
         }
+        if invite::reserved(&self.id)? {
+            return Err(Error::new(
+                4,
+                "REQUEST_ID_CONFLICT",
+                "This ID belongs to an invitation.",
+            ));
+        }
         let issued = now();
         let entry = Exchange {
             request_id: self.id,
@@ -211,6 +222,7 @@ impl Send {
             retired: false,
         };
         let r = Record {
+            invitation: self.invitation,
             format: store::FORMAT,
             issued,
             local_id: None,
@@ -400,14 +412,48 @@ fn normalize_observer(binding: &Binding, original: &store::Attempt, fresh: &mut 
     }
 }
 
+// A queue consumer can pin the first native turn while a foreground
+// reader is verifying the exact same input. Never infer this ID from the
+// receipt itself or accept a replacement of an already observed turn.
+fn first_turn(original: &store::Attempt, fresh: &store::Attempt, proof: &InputProof) -> bool {
+    original.stage == "queued"
+        && original.submitted
+        && fresh.submitted
+        && original.id == fresh.id
+        && original.native_id.is_some()
+        && original.native_id == fresh.native_id
+        && original.turn_id.is_none()
+        && proof.turn().is_some()
+        && fresh.turn_id.as_deref() == proof.turn()
+        && matches!(fresh.stage.as_str(), "running" | "completed")
+        && fresh.error.is_none()
+        && !fresh.stalled()
+        && fresh.updated >= original.updated
+}
+
 // Inspect the real owner and process group before comparing snapshots.
 // Restoring the old owner first could hide a crash or invent a lost lease.
-fn same_input_record(r: &Record, fresh: &Record, reply: bool, b: &Binding) -> bool {
+fn same_input_record(
+    r: &Record,
+    fresh: &Record,
+    reply: bool,
+    b: &Binding,
+    proof: Option<&InputProof>,
+) -> bool {
     if fresh.shutdown().is_some() {
         return false;
     }
     let mut comparable = fresh.clone();
     if let (Some(original), Some(next)) = (r.attempt(reply), comparable.slot(reply)) {
+        if next.stage == "running" && proof.is_some_and(|p| first_turn(original, next, p)) {
+            // Only observation fields may have advanced. Keep the retry
+            // flag and any other change visible to the full comparison.
+            next.stage.clone_from(&original.stage);
+            next.turn_id = None;
+            next.owner = original.owner;
+            next.process_group = original.process_group;
+            next.observation = original.observation;
+        }
         normalize_observer(b, original, next);
     }
     comparable == *r
@@ -442,10 +488,10 @@ fn inspect(r: &Record, reg: &Registry, caller: Option<(Binding, Reader)>) -> Res
         let mut row = view(&fresh, &latest, daemon::listening());
         if row["authorized"] == true
             && row["stage"] != "shutdown_uncertain"
-            && same_input_record(r, &fresh, reply, &b)
+            && same_input_record(r, &fresh, reply, &b, current.as_ref().ok())
         {
             match current {
-                Ok(live) => row["current_input"] = json!(live),
+                Ok(proof) => row["current_input"] = json!(proof.matched()),
                 Err(error) if row["blocker"].is_null() => {
                     row["blocker"] = json!(error.code);
                     row["next_action"] =
@@ -530,8 +576,13 @@ fn reply_evidence(a: &store::Attempt) -> (&str, Option<&str>, bool) {
     (&a.id, a.turn_id.as_deref(), a.submitted)
 }
 
-fn same_reply_target(original: &Record, fresh: &Record) -> bool {
-    original.question.as_ref().map(reply_evidence) == fresh.question.as_ref().map(reply_evidence)
+fn same_reply_target(original: &Record, fresh: &Record, proof: &InputProof) -> bool {
+    (original.question.as_ref().map(reply_evidence) == fresh.question.as_ref().map(reply_evidence)
+        || original
+            .question
+            .as_ref()
+            .zip(fresh.question.as_ref())
+            .is_some_and(|(a, b)| first_turn(a, b, proof)))
         && original.sender == fresh.sender
         && original.recipient == fresh.recipient
         && original.route == fresh.route
@@ -542,7 +593,7 @@ fn verify_reply(
     first: &Registry,
     initial: &Record,
     verified: &mut (Binding, Reader),
-) -> Result<()> {
+) -> Result<InputProof> {
     if !first.authorized(initial) {
         return Err(denied());
     }
@@ -560,27 +611,35 @@ fn verify_reply(
         && let Some(a) = &initial.question
         && a.submitted
         && a.stage != "completed"
-        && (a.stopped()
-            || a.stalled()
-            || !reader.can_reply(
-                &host::Delivery {
-                    thread: &b.thread,
-                    cwd: &b.cwd,
-                    account: &b.account,
-                    attempt: &a.id,
-                    body: &initial.body(false),
-                    submitted: true,
-                },
-                a.turn_id.as_deref(),
-            )?)
     {
-        return Err(denied());
+        if a.stopped() || a.stalled() {
+            return Err(denied());
+        }
+        let proof = reader.reply_proof(
+            &host::Delivery {
+                thread: &b.thread,
+                cwd: &b.cwd,
+                account: &b.account,
+                attempt: &a.id,
+                body: &initial.body(false),
+                submitted: true,
+            },
+            a.turn_id.as_deref(),
+        )?;
+        return proof.matched().then_some(proof).ok_or_else(denied);
     }
-    Ok(())
+    Ok(InputProof::Matched)
 }
 
 fn existing(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
     let verified = receipt_caller(interactive && op != "agent.reply")?;
+    let id = parse(m.get_one::<String>("id").ok_or_else(denied)?)?;
+    if invite::reserved(&id)? {
+        if op == "agent.recover" && value(m, "retry-stopped").is_some() {
+            return Err(denied());
+        }
+        return invite::existing(op, &id, verified.as_ref().map(|v| &v.0), || Ok(()));
+    }
     existing_with(op, m, interactive, verified, || Ok(()))
 }
 
@@ -643,10 +702,11 @@ fn existing_with(
         recheck()?;
         return Ok(result);
     }
+    let mut proof = InputProof::Missing;
     let answer = if op == "agent.reply" {
         // Read possibly slow stdin before checking the live turn.
         let text = text(m)?;
-        verify_reply(&first, &initial, verified.as_mut().ok_or_else(denied)?)?;
+        proof = verify_reply(&first, &initial, verified.as_mut().ok_or_else(denied)?)?;
         Some(Reply {
             text,
             outcome: value(m, "outcome").unwrap(),
@@ -661,7 +721,7 @@ fn existing_with(
         if answer.is_some() && verified.as_ref().is_some_and(|v| v.0.uses_window()) {
             store::reply_guards(&id, || {
                 let fresh = Record::get(&id)?;
-                if !same_reply_target(&initial, &fresh) || fresh.answer != initial.answer {
+                if !same_reply_target(&initial, &fresh, &proof) || fresh.answer != initial.answer {
                     return Err(stale());
                 }
                 verify_reply(
@@ -669,6 +729,7 @@ fn existing_with(
                     &fresh,
                     verified.as_mut().ok_or_else(denied)?,
                 )
+                .map(drop)
             })?
         } else {
             (lock("registry")?, lock(&id)?)
@@ -676,7 +737,7 @@ fn existing_with(
     let reg = Registry::load()?;
     let mut r = Record::get(&id)?;
     if (!admitted && (r != initial || reg != first))
-        || op == "agent.reply" && !same_reply_target(&initial, &r)
+        || op == "agent.reply" && !same_reply_target(&initial, &r, &proof)
         || r.sender != initial.sender
         || r.recipient != initial.recipient
     {
@@ -709,25 +770,8 @@ fn peer_mutations_never_reveal_a_previous_exchange() {
 }
 
 fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
-    if !matches!(
-        verb,
-        "register" | "unregister" | "find" | "ask" | "status" | "reply"
-    ) {
-        return Err(denied());
-    }
-    let words = ["th", "agent", verb]
-        .into_iter()
-        .chain(args.iter().copied());
-    let cmd = crate::cli::cli()
-        .try_get_matches_from(words)
-        .map_err(|_| denied())?;
+    let cmd = peer_args(verb, args)?;
     let (op, m) = crate::cli::leaf(&cmd);
-    if op != format!("agent.{verb}")
-        || m.get_flag("json")
-        || m.get_one::<String>("workspace").is_some()
-    {
-        return Err(denied());
-    }
     let b = claude::metadata::caller()?;
     let call = claude::inbox::check_tool(&b, verb, arguments, None)?;
     let recheck = |caller: &Binding| {
@@ -735,6 +779,30 @@ fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
         Ok(())
     };
     match verb {
+        "register" if value(m, "invitation").is_some() => {
+            invite::join(&value(m, "invitation").ok_or_else(denied)?, &b, || {
+                recheck(&b)
+            })
+        }
+        "invite" => invite::run(m, &b, || recheck(&b)),
+        "recover" | "cancel" | "status"
+            if invite::reserved(&parse(&value(m, "id").ok_or_else(denied)?)?)? =>
+        {
+            invite::existing(
+                &op,
+                &parse(&value(m, "id").ok_or_else(denied)?)?,
+                Some(&b),
+                || recheck(&b),
+            )
+        }
+        "ask" if value(m, "desktop").is_some() => {
+            let r = invite::send(m, "ask", b, recheck)?;
+            Ok(peer_receipt(&view(
+                &r,
+                &Registry::load()?,
+                daemon::notify_agent(r.id()),
+            )))
+        }
         "register" | "unregister" => directory::registration_with(
             m,
             verb == "register",
@@ -749,6 +817,7 @@ fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
         }
         "ask" => {
             let r = Send {
+                invitation: None,
                 binding: b,
                 id: parse(&value(m, "request-id").ok_or_else(denied)?)?,
                 kind: "ask".into(),
@@ -804,12 +873,21 @@ pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
             .ok_or_else(|| Error::input("INVALID_TARGET", "Specify a Claude Chat conversation."))?;
         return claude::probe(thread);
     }
+    if matches!(op, "agent.list" | "agent.find") {
+        return directory::find(m);
+    }
     let interactive = ancestry::source()?.allow_prompt(op, interactive);
     match op {
+        "agent.invite" => invite::run(m, &caller()?, || Ok(())),
+        "agent.register" if value(m, "invitation").is_some() => invite::join(
+            &value(m, "invitation").ok_or_else(denied)?,
+            &caller()?,
+            || Ok(()),
+        ),
         "agent.register" | "agent.unregister" => {
             directory::registration(m, op == "agent.register", interactive)
         }
-        "agent.find" => directory::find(m),
+
         "agent.inbox" => {
             let b = caller()?;
             let reg = Registry::load()?;
@@ -825,7 +903,12 @@ pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
             page(m, rows)
         }
         "agent.ask" | "agent.tell" => {
+            if value(m, "desktop").is_some() {
+                let r = invite::send(m, &op[6..], caller()?, |_| Ok(()))?;
+                return Ok(view(&r, &Registry::load()?, daemon::notify_agent(r.id())));
+            }
             let request = Send {
+                invitation: None,
                 binding: caller()?,
                 id: value(m, "request-id")
                     .as_deref()
@@ -845,4 +928,35 @@ pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
         }
         _ => existing(op, m, interactive),
     }
+}
+
+fn peer_args(verb: &str, args: &[&str]) -> Result<ArgMatches> {
+    if !matches!(
+        verb,
+        "register"
+            | "unregister"
+            | "find"
+            | "ask"
+            | "status"
+            | "reply"
+            | "invite"
+            | "recover"
+            | "cancel"
+    ) {
+        return Err(denied());
+    }
+    let words = ["th", "agent", verb]
+        .into_iter()
+        .chain(args.iter().copied());
+    let cmd = crate::cli::cli()
+        .try_get_matches_from(words)
+        .map_err(|_| denied())?;
+    let (op, m) = crate::cli::leaf(&cmd);
+    if op != format!("agent.{verb}")
+        || m.get_flag("json")
+        || m.get_one::<String>("workspace").is_some()
+    {
+        return Err(denied());
+    }
+    Ok(cmd)
 }

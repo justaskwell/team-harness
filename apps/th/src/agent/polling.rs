@@ -2,7 +2,7 @@
 //! Read and write work have independent slots, deadlines and failures.
 mod retry;
 use super::{
-    directory, mailbox,
+    directory, invite, mailbox,
     store::{Attempt, Grant, Record, Registry, Route, lock, now, stale},
 };
 use crate::{Error, Result};
@@ -23,17 +23,21 @@ use uuid::Uuid;
 
 pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
     let _guard = lock("registry")?;
-    // The registry lock serializes selection of a local ID with new sends.
+    // The registry lock serializes local IDs with new sends and invitations.
     // The original request ID is still used for every mailbox operation.
     let alias = Record::alias(route, &entry)?;
     let at_alias = Record::load(&alias)?;
     let same = |r: &Record| r.route.as_ref() == Some(route) && r.exchange.key() == entry.key();
     let aliased = at_alias.as_ref().is_some_and(same)
+        || invite::reserved(&entry.request_id)?
         || Record::compacted(&entry.request_id)?
         || Record::load(&entry.request_id)?
             .as_ref()
             .is_some_and(|r| !same(r));
     let id = if aliased { &alias } else { &entry.request_id };
+    if aliased && invite::reserved(id)? {
+        return Err(stale());
+    }
     let _request = lock(id)?;
     if Record::compacted(id)? {
         return Ok(false);
@@ -106,6 +110,7 @@ pub(super) fn import(route: &Route, entry: Exchange) -> Result<bool> {
             question: None,
             response: None,
             prior_attempts: Vec::new(),
+            invitation: None,
             committed_receipt: None,
             transfer_error: None,
             sending: false,

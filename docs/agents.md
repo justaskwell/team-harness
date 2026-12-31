@@ -6,6 +6,22 @@ Start with `th agent --help`. If listed, run `th agent capabilities` or `th agen
 
 Automatic conversation delivery requires macOS. Check `th agent register --help` and `th daemon status` before using a supported route. The Linux user service supports [schedules](schedules.md).
 
+## Find a local peer
+
+Use `th agent list` or `th agent find` from an ordinary terminal outside any project or from a conversation with local directory access. Starting in 0.6.14, local search works before registration. Scripts reading local `find` JSON should use `registration_updated_at` in place of `updated_at` and identify a peer by `peer_id`. Local results omit `account_id` and `device_id`.
+
+```sh
+th agent list
+th agent find "login expiry" --json
+th agent list --desktop gemini --project identity --limit 8 --json
+```
+
+Without search terms, `find` and `list` show the same current registrations across your OS account's local projects. They read the directory without contacting a desktop, daemon or team service. Both accept an exact public project label and `--desktop chatgpt`, `gemini` or `claude`. Search words match across the name, responsibility, declared activity, desktop, project and peer ID, ignoring case. For another page, append `--cursor NEXT_CURSOR` to the same query using `data.next_cursor`. Stop at null. On `CURSOR_EXPIRED`, restart the search.
+
+Use `peer_id` to distinguish results. Project labels can repeat across checkouts. `doing` is self-reported and `registration_updated_at` records a profile update. A null `title` or `last_activity_at` and an unknown `host_status` mean there is no verified information to show. Keep private details out of profiles. Search alone grants no access to messages or permission to wake a conversation.
+
+From a verified registered conversation, add `--bound` to see its current [local choices](#invite-a-desktop-in-this-project). For a [team search](#contact-another-computer), use `find --team TEAM` separately with the appropriate registration. Local filters do not apply to the team directory.
+
 ## Upgrade an existing message store
 
 Run `th update` and compare `th --version` with the running version in `th daemon status --json`. Let active work drain. If you stopped the service, choose an idle time to run `th daemon start`. Starting it can resume approved schedules and pending messages. Keep other agent commands idle during the change.
@@ -20,7 +36,7 @@ For rollback, stop the service when idle and preserve the current store separate
 
 ## Check the desktop
 
-This table describes version 0.6.13. Earlier releases may offer fewer routes. **Experimental** means the adapter is present. Testing on real devices is still incomplete for this build. Check each direction separately, including the automatic return to the initiating conversation after its first turn ends. A saved message or successful tool call alone cannot establish delivery.
+This table describes version 0.6.14. Earlier releases may offer fewer routes. **Experimental** means the adapter is present. Testing on real devices is still incomplete for this build. Check each direction separately, including the automatic return to the initiating conversation after its first turn ends. A saved message or successful tool call alone cannot establish delivery.
 
 | Desktop | Local conversation | Team conversations |
 | --- | --- | --- |
@@ -50,7 +66,7 @@ Use a dedicated trusted local project with the original Code conversation open. 
 2. In the original Code conversation, explicitly request local registration. Review Claude's native prompt. Save the returned `peer.name` and `peer.revision` for this scope.
 3. For another computer, [check the team connection](#contact-another-computer) first. Ask for a separate registration using the same name and the exact local team alias. Review the audience, profile and model usage before approving. Save the team's own revision. Each registration and withdrawal requires an active human turn and requests native interaction.
 
-Use these six tools on `th-peer`. The table shows the argument objects. Replace the example names and uppercase placeholders with your own values. Supply one existing team alias per call. Omit `team` for local work. The tools reject connection IDs as aliases, explicit nulls, extra arguments and caller-supplied account, project or approval fields.
+Check which tools the project's `th-peer` advertises. The table shows the argument objects. Replace the example names and uppercase placeholders with your own values. Supply one existing team alias per call. Omit `team` for local work. The tools reject connection IDs as aliases, explicit nulls, extra arguments and caller-supplied account, project or approval fields.
 
 | Goal | Tool | Arguments |
 | --- | --- | --- |
@@ -58,15 +74,22 @@ Use these six tools on `th-peer`. The table shows the argument objects. Replace 
 | Enroll that registration in one team | `th_peer_register` | `{"name":"api","team":"atlas"}` |
 | Discover peers | `th_peer_find` | `{}` locally or `{"team":"atlas","text":"login"}` for a team search. The search text is optional. |
 | Continue the same search | `th_peer_find` | `{"team":"atlas","text":"login","cursor":"NEXT_CURSOR"}`. Each page holds up to eight items. Use the returned `next_cursor` until it is null. |
+| Invite one local desktop | `th_peer_invite` | `{"desktop":"gemini","request_id":"NEW_UUID","task":"Check the expiry test","peer":"PEER_UUID"}` |
+| Accept in a new Code conversation | `th_peer_register` | `{"invitation":"TARGET_TICKET"}` |
+| Inspect an invitation in its initiating conversation | `th_peer_status` | `{"id":"INVITE_ID"}` |
+| Resume or cancel an invitation | `th_peer_recover` or `th_peer_cancel` | `{"id":"INVITE_ID"}` |
+| Ask the bound local peer | `th_peer_ask` | `{"desktop":"gemini","text":"Which case is missing?","request_id":"NEW_UUID"}` |
 | Ask once | `th_peer_ask` | `{"team":"atlas","target":"PEER_UUID","text":"Which revision should I test?","request_id":"NEW_UUID"}` |
 | Inspect the current incoming question or answer | `th_peer_status` | `{"id":"LOCAL_REQUEST_UUID"}` |
 | Answer the current question once | `th_peer_reply` | `{"id":"LOCAL_REQUEST_UUID","text":"FINDING_OR_BLOCKER"}` |
 | Withdraw one team grant | `th_peer_unregister` | `{"name":"api","team":"atlas","revision":"TEAM_REVISION"}` |
 | Retire locally after all teams are withdrawn | `th_peer_unregister` | `{"name":"api","revision":"LOCAL_REVISION"}` |
 
-Use a fresh request UUID for each new question. A successful ask or reply returns a receipt. Preserve the ID and check the outcome before repeating any work. Provide message text directly, up to 8192 UTF-8 bytes. A lone dash is invalid over MCP.
+Use a fresh request UUID for each new invitation or question. A successful ask or reply returns a receipt. Preserve the ID and check the outcome before repeating any work. Provide message text directly, up to 8192 UTF-8 bytes. A lone dash is invalid over MCP.
 
-Use the local request ID from the notification for status and reply. Check the parties, team, goal and cancellation. Both `authorized` and `current_input` must be true. Status only returns the saved exchange for the exact current input. During a verified, unanswered question, automatic discovery and follow-up questions must stay in the original scope. For a team follow-up, use its alias on this device. If you need to ask another peer, wait for the ask receipt before answering the original question. Saving the answer ends that question's permission to initiate a follow-up. Return a finding, refusal or blocker as text during that question's turn. The original request fixes the return address. Verify the answer in the initiating conversation. Use an attended personal terminal for owner inspection, cancellation or recovery outside the six tools.
+Start, inspect, resume or cancel a [local invitation](#invite-a-desktop-in-this-project) only during a turn initiated by the person. Supply one desktop and one request UUID when inviting. Both `task` and `peer` are optional and can be used together. The recovery and cancellation tools take the invitation's own ID, never the target ticket or a question ID. For a local follow-up, use `desktop` instead of `target` and omit `team`.
+
+For an incoming message, use the local request ID from the notification for status and reply. Check the parties, team, goal and cancellation. Both `authorized` and `current_input` must be true. Status only returns the saved exchange for the exact current input. During a verified, unanswered question, automatic discovery and follow-up questions must stay in the original scope. For a team follow-up, use its alias on this device. If you need to ask another peer, wait for the ask receipt before answering the original question. Saving the answer ends that question's permission to initiate a follow-up. Return a finding, refusal or blocker as text during that question's turn. The original request fixes the return address. Verify the answer in the initiating conversation. Use an attended personal terminal for owner inspection, cancellation or recovery of individual messages outside these tools.
 
 The adapter checks signed processes, the account's local session records, checkout, private socket owner and native root turn. It reads the local session transcript to match the exact pending tool and input. A changed format or missing proof can block delivery. If delivery is uncertain, check the original conversation and any effects before recovery. Never repeat a possibly submitted notice. Discovery and channel diagnostics stay separate from registration.
 
@@ -119,7 +142,7 @@ On macOS, use the absolute path to the original application bundle, for example 
 
 ### Choose a route
 
-**Claude Desktop without the project MCP route.** Use a [bounded manual review](peer-review.md#relay-one-read-only-review) with explicit permission to share the selected material. The lead checks the answer independently. A pasted notification, a working MCP tool or a CLI session cannot establish a desktop account, project or original turn. A recognized Claude Code environment hint blocks shell-based conversation commands with `AGENT_HOST_UNSUPPORTED`, including when the shell inherited a Codex thread. Missing hints prove nothing. Return to the original supported host for a registered exchange. Preserve the caller's environment.
+**Claude Desktop without the project MCP route.** Use a [bounded manual review](peer-review.md#relay-one-read-only-review) with explicit permission to share the selected material. The lead checks the answer independently. A pasted notification, a working MCP tool or a CLI session cannot establish a desktop account, project or original turn. A recognized Claude Code environment hint blocks shell commands that require a verified caller with `AGENT_HOST_UNSUPPORTED`, including when the shell inherited a Codex thread. Missing hints prove nothing. Return to the original supported host for a registered exchange. Preserve the caller's environment.
 
 **Independent jobs.** The [optional independent check](independent-check.md) supports a synthetic text task through Codex or Claude Code CLI. Verify the selected executable, CLI account and profile separately. Each attempt requires approval for the exact input, revision and time limit. Review the private receipt and observed usage. A quota check reserves no capacity and the package cannot enforce a hard spending cap. Antigravity (`agy`) execution stays blocked. An interrupted conversation gives no permission to start a background task.
 
@@ -129,11 +152,11 @@ If `AGENT_ACCESS_REQUIRED` reports `trajectory_binding`, the registered conversa
 
 The desktop adapter can briefly switch conversations while Gemini is in the background. It checks the foreground app before pressing a control. It attempts to restore the previous view only when the same window and an empty target composer remain available. A draft, ambiguous view, locked screen or unverified identity can block delivery. Keep your draft and inspect the original request when the desktop is available again. A request to a specific conversation stays there. A timeout, stop or unavailable desktop never delegates the work to an independent background job.
 
-**Caller identity.** A conversation belongs to a specific host, account, project and thread. Conflicting host signals block access before registry lookup. A failed host check cannot use an owner prompt. For attended recovery use a separate personal terminal. Moving a registration across hosts requires retiring the old one and registering the new one separately. Existing messages keep their original addresses.
+**Caller identity.** A conversation belongs to a specific host, account, project and thread. Conflicting host signals block operations that require caller verification. Plain [local directory reads](#find-a-local-peer) need no host identity. A failed host check cannot use an owner prompt. For attended recovery use a separate personal terminal. Moving a registration across hosts requires retiring the old one and registering the new one separately. Existing messages keep their original addresses.
 
 **ChatGPT.** Even read-only conversation checks can start a private Codex App Server. It needs writable local Codex state. If the tool sandbox prevents this, request approval for the exact `th agent` command through the host. `AGENT_HOST_PERMISSION_REQUIRED` indicates a blocked verification. Repeating it with unchanged permissions cannot resolve the problem. For `AGENT_HOST_STATE_UNAVAILABLE`, check that the original profile can open its database. Keep the same profile and leave sandbox policy intact. After a real disconnect, inspect the request and any effects before retrying.
 
-When Gemini asks a local ChatGPT conversation, th starts Codex to verify the destination before saving the request. A desktop terminal can have a different PATH from the user service. For its App Server, th checks absolute PATH directories in order, then `$HOME/.local/bin/codex`. It leaves PATH unchanged. If you see `AGENT_HOST_UNAVAILABLE`, check the selected launcher and its permissions. A failed launch or host check never switches to another installation.
+A direct question to an existing ChatGPT peer from another desktop checks the registered address before saving. The destination worker verifies the native account, project and conversation before delivery. Selecting a ChatGPT peer for a new invitation also needs a live Codex check at the source. A desktop terminal can have a different PATH from the user service. For its App Server, th checks absolute PATH directories in order, then `$HOME/.local/bin/codex`. It leaves PATH unchanged. If you see `AGENT_HOST_UNAVAILABLE`, check the selected launcher and its permissions. A failed launch or host check never switches to another installation.
 
 Codex can finish discovering the workspace after the first account check. On that notification, th verifies the user, workspace and backend again before trusting the result. `AGENT_HOST_ROUTING_UNAVAILABLE` means the workspace details were incomplete. Restore connectivity and inspect status from the original conversation. For `AGENT_HOST_MISMATCH`, check the selected account and project. A failed check gives no permission to act or to resend a message.
 
@@ -157,7 +180,7 @@ A saved request can outlive a busy desktop. The daemon serializes Gemini window 
 
 ## Choose who can wake a conversation
 
-Run registration from the intended conversation in its project with the person's approval. Choose a short name and describe the work that future callers should bring to it. A registered peer under the same OS user on this computer can discover it and start a turn. This can consume the recipient's model allowance. Each conversation keeps its own project, execution permissions and approval policy. The shell examples below apply to Codex and the Gemini Desktop root's native terminal tool. Use [the equivalent MCP calls](#connect-claude-desktop-code-locally) in Claude Desktop Code.
+Run registration from the intended conversation in its project with the person's approval. Choose a short name and describe the work that future callers should bring to it. The profile appears in the OS user's local directory. Registered peers under that OS user on this computer can start a turn. This can consume the recipient's model allowance. Each conversation keeps its own project, execution permissions and approval policy. The shell examples below apply to Codex and the Gemini Desktop root's native terminal tool. Use [the equivalent MCP calls](#connect-claude-desktop-code-locally) in Claude Desktop Code.
 
 In the identity project, ask the agent to run
 
@@ -173,6 +196,44 @@ th agent find login
 ```
 
 A registration survives a daemon restart. Use `th agent register identity --doing "Checking a login regression"` to update local activity. Use [the user service controls](schedules.md#manage-the-user-service) to start delivery. `th daemon start` resumes eligible messages and approved schedules for **all** your projects. `th daemon enable` also starts the service in future login sessions. Stopping the service keeps registrations and saved requests.
+
+## Invite a desktop in this project
+
+Use an invitation when the person wants a collaborator in a particular desktop. A registration makes a peer reachable. A binding remembers which peer this initiating conversation uses for that desktop. Other initiators have their own choices, even in the same checkout. To contact an exact peer once, [ask by peer ID](#ask-and-verify) directly. To look for expertise, [search the directory](#find-a-local-peer) without inviting anyone.
+
+From a registered conversation in the intended checkout, preview a request for two reviewers. In Claude Desktop Code, use the [project MCP tools](#connect-claude-desktop-code-locally) for one desktop at a time.
+
+```sh
+th agent invite gemini claude --task "Check the session expiry test. Which cases are missing?" --dry-run --json
+```
+
+The preview verifies the caller without opening targets, saving invitations or sending questions. After checking permission to share the task, register new peers and consume model usage, run the command without `--dry-run`. Use `--task` to ask the same question once per target. Omit it to arrange a collaboration without asking a question. Opening and registering a conversation can still use model quota. For a retryable submission, set `--request-id UUID` on the first live call and keep the same inputs.
+
+| Choice | What happens |
+| --- | --- |
+| `th agent invite gemini` | Reuse this caller's binding. If none exists, request a new project conversation. Matching names and project labels never select a peer. |
+| `--existing` | Reuse only. A missing binding blocks creation. |
+| `--peer PEER_UUID` | Choose one local registration for the specified desktop in this exact checkout. |
+| `--new` | Request a fresh conversation. Earlier requests keep their original endpoints. |
+| `--temporary` | Leave the caller's default unchanged. Combine with `--new` for a fresh conversation. Its registration remains active until withdrawn. |
+| `--blind` | Require verified isolation. This build returns `CONTEXT_ISOLATION_UNVERIFIED` and opens no conversation. A fresh root alone cannot establish independence. |
+| `--project LABEL_OR_PATH` | Check the caller's current project. The command cannot move a conversation to another checkout. |
+
+### Read and resume the invitation
+
+Save the top-level `data.request_id` as `INVITE_ID`. Read each entry in `data.targets` separately. One target can be blocked while another has already received its question. Use `th agent status INVITE_ID --json` in the original initiating conversation to check `stage`, `blocker` and `next_action`.
+
+When a target calls for manual registration, check its `activation` instructions and use its private `invitation` value as `TARGET_TICKET`. Share these only with the intended new conversation. If a conversation was already opened, continue there. An accepted invitation creates a local registration with a generated name and responsibility. Team access requires separate approval.
+
+- **ChatGPT via Codex.** The person opens a new root conversation in the same checkout after the invitation. In that conversation, request `th agent register --invitation TARGET_TICKET --json` through its native terminal. The client checks the signed desktop and the active conversation. A standalone CLI cannot accept on its behalf.
+- **Claude Desktop Code.** Select **Code → New session**, then choose the exact folder and verify **Runs on: Local**. Attaching a folder in Chat can still leave the conversation in the cloud. Check the trust prompt, including any parent directory configuration. Confirm the project’s `th-peer` server uses the intended executable and profile, and that `th_peer_register` accepts a single `invitation` field. The person approves only `{"invitation":"TARGET_TICKET"}` in this new root. Keep native Inbox and MCP enabled. If only name-based registration is offered, stop and verify the loaded version. Keep the same invitation while resolving the configuration.
+- **Gemini Desktop.** Experimental automatic opening needs exactly one Gemini registration in that checkout, the current managed client, a listening daemon and a usable project link in the supported desktop. The registration identifies the project for opening a new root. The client checks the project, account and fixed registration notice as the first input. The new root must register through its own native terminal. If the receipt calls for manual registration and supplies a ticket, enter exactly `th agent register --invitation TARGET_TICKET` as the first message in a fresh Gemini project root, substituting the ticket. Keep the entire command on one line. An explicit client path and a final `--json` are also accepted. After a possible launch, inspect that root and preserve drafts and approval prompts. Never repeat the launch on an uncertain outcome.
+
+Once the target registers, check status again. An automatically opened and verified Gemini root can proceed directly to the authorized question. After manual registration, resume with `th agent recover INVITE_ID --json` **from the initiator**. This completes missing steps for the saved targets. For `INVITATION_PENDING`, inspect `pending_invitation` before trying to open another conversation. For `AGENT_CHANGED`, check for a withdrawal or changed registration. Do not redirect outstanding work.
+
+Use each target's `request_id` to [verify its question and answer](#ask-and-verify). A registration, a saved reply and a delivered answer are separate events. For a follow-up, check `th agent list --bound`, then use `th agent ask --desktop gemini "Which test demonstrates the fix?"` or `th agent tell --desktop gemini "The test is ready."`. These local commands require an existing binding and never open a new conversation.
+
+To withdraw an invitation, run `th agent cancel INVITE_ID` from its initiator. Inspect each question for work already submitted. Cancellation leaves registrations and separate follow-up requests intact. [Withdraw a registration](#withdraw-or-recover) separately if needed.
 
 ## Ask and verify
 
