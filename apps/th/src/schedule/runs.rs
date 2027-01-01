@@ -205,19 +205,14 @@ fn parse(value: &str) -> Result<chrono::DateTime<chrono::FixedOffset>> {
     chrono::DateTime::parse_from_rfc3339(value).map_err(|_| changed())
 }
 
-fn trigger(store: &Store, revision: &str, due: &str) -> Result<Value> {
+fn trigger(
+    store: &Store,
+    revision: &str,
+    due: &str,
+    parent: rustix::process::Pid,
+) -> Result<Value> {
     let w = workspace::scheduled_by_id(store.id)?;
-    // Unrelated tasks can become due at the same minute. Give another
-    // task time to verify and spawn, never wait on its execution lease.
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let guard = loop {
-        match w.read_locked() {
-            Err(e) if e.code == "BUSY" && std::time::Instant::now() < until => {
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            result => break result?,
-        }
-    };
+    let guard = w.scheduled_lock(false)?;
     let settings = store.settings()?;
     let grant = settings.grant.as_ref().ok_or_else(changed)?;
     if settings.revision != revision {
@@ -240,6 +235,15 @@ fn trigger(store: &Store, revision: &str, due: &str) -> Result<Value> {
     {
         return Err(changed());
     }
+    // A stop or replacement can finish while this unclaimed worker waits.
+    // Only the same live daemon can authorize admission after that wait.
+    if rustix::process::getppid() != Some(parent) || crate::daemon::worker_parent()? != parent {
+        return Err(Error::new(
+            3,
+            "DAEMON_REQUIRED",
+            "The dispatching service changed.",
+        ));
+    }
     start(
         &w,
         store,
@@ -252,7 +256,7 @@ fn trigger(store: &Store, revision: &str, due: &str) -> Result<Value> {
 }
 
 pub fn worker(id: &str, name: &str, revision: &str, due: &str) -> Result<()> {
-    crate::daemon::worker_parent()?;
+    let parent = crate::daemon::worker_parent()?;
     validate_name(name)?;
     let store = Store { id, name };
     parse(due)?;
@@ -267,7 +271,7 @@ pub fn worker(id: &str, name: &str, revision: &str, due: &str) -> Result<()> {
         );
         return Err(changed());
     }
-    let result = trigger(&store, revision, due);
+    let result = trigger(&store, revision, due, parent);
     match result {
         Ok(v) if v["outcome"] == "skipped" && v.get("run_id").is_none() => {
             note(&store, revision, due, "skipped", &v["reason"]);

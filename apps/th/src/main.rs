@@ -162,7 +162,9 @@ fn workspace_op(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> R
         "diff" | "repo.show" | "repo.list" | "repo.search" | "repo.status"
     ) || (op == "status" && !m.contains_id("request"))
         || (matches!(op, "sync" | "publish") && m.get_flag("dry-run"));
-    let guard = if inspect {
+    let guard = if matches!(op, "sync" | "diff") && w.task_context() {
+        w.scheduled_lock(!inspect)?
+    } else if inspect {
         w.read_locked()?
     } else {
         w.locked()?

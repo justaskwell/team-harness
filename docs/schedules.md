@@ -158,6 +158,8 @@ th schedule logs --failed --json
 
 `schedule logs` returns the newest records first. Use `--failed` to include only `failed` and `timeout` outcomes. Without a task name this searches all retained task histories in the selected workspace, including retired tasks. The filter excludes findings, skipped starts, blocks and unknown outcomes. Inspect these separately with `schedule status` and the task's full history. Combine `--failed` with a task or `--run` to narrow the search. Pass `next_cursor` to `--cursor` with the same query for the next page.
 
+When another operation holds the workspace lock, a scheduled start waits up to 15 seconds before recording a `BUSY` skip. A task invoking `th sync` or `th diff` in its own checkout also has up to 15 seconds to acquire that lock within the task timeout. Only lock acquisition is retried. The command runs at most once per invocation. `SCHEDULE_BUSY` still means the task itself is occupied. Inspect the full log to distinguish a skipped start from a failure in a running command.
+
 Use the returned `run_id` for `RUN_ID`. Each one-time or recurring start passes this exact identifier to the child in `TH_RUN_ID`. A script can use it to correlate private records even on failure. Older clients and scripts run outside the scheduler can lack this variable. Check `child_environment` in `th schema schedule.run --json` for support.
 
 A successful check can write a single JSON object of at most 64 KiB to stdout, including whitespace.

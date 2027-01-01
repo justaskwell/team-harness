@@ -492,10 +492,12 @@ def worker_parent():
 
     class Parent(socketserver.StreamRequestHandler):
         pid = os.getpid()
+        queried = threading.Event()
 
         def handle(self):
             assert self.rfile.read() in (b"status", b"reload")
             self.wfile.write(json.dumps(dict(pid=self.pid, protocol=1)).encode())
+            self.queried.set()
 
     with socketserver.UnixStreamServer(str(sock), Parent) as listener:
         sock.chmod(0o600)
@@ -521,6 +523,94 @@ def activate_before(identifier, name, start):
     state["grant"]["activated"] = start.isoformat()
     path.write_text(json.dumps(state))
     return path
+
+
+def workspace_contention(parent):
+    # Exercise both sides of a collision: a due worker waiting for another
+    # checkout operation, then a child calling th while a sibling starts.
+    import fcntl
+    import shlex
+
+    name = "contention"
+    script = root / "nested.sh"
+    marker = root / "nested-started"
+    command = shlex.quote(str(CLI))
+    script.write_text(
+        'set -eu\necho "$TH_RUN_ID" >> nested-started\n'
+        'while ! test -e nested-go; do sleep 0.02; done\n'
+        f'{command} sync --fetch-only --json > nested-result || test "$?" = 3\n'
+        'while ! test -e diff-go; do sleep 0.02; done\n'
+        f'{command} diff --json > nested-diff\n'
+    )
+    apply("add", name, "--cron", "* * * * *", "--timeout", "12", "--", "sh", script.name)
+    revision = apply("enable", name)["revision"]
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    activate_before(local_id, name, now - timedelta(minutes=4))
+    args = [CLI, "__schedule-worker", local_id, name, revision, (now - timedelta(minutes=2)).isoformat()]
+    lock = root / ".git/th/operation.lock"
+    with lock.open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Ordinary calls and a run belonging to another root still fail fast.
+        for hints in ({}, {"TH_RUN_ID": str(uuid.uuid4()), "TH_WORKSPACE_ROOT": str(home)}):
+            p = sp.run([CLI, "sync", "--fetch-only", "--json"], cwd=root,
+                       env=env | hints, capture_output=True, timeout=3)
+            assert p.returncode == 4 and json.loads(p.stdout)["code"] == "BUSY"
+        parent.queried.clear()
+        with sp.Popen(args, cwd=root, env=env, stdout=sp.DEVNULL, stderr=sp.PIPE) as worker:
+            try:
+                assert parent.queried.wait(4)
+                time.sleep(2.3)
+                assert not marker.exists()
+                fcntl.flock(held, fcntl.LOCK_UN)
+                wait_for(marker)
+                for gate, result in [("nested-go", "nested-result"), ("diff-go", "nested-diff")]:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    (root / gate).touch()
+                    wait_for(root / result)
+                    time.sleep(0.25)
+                    assert not (root / result).read_bytes()
+                    fcntl.flock(held, fcntl.LOCK_UN)
+                    until = time.monotonic() + 4
+                    while not (root / result).stat().st_size and time.monotonic() < until:
+                        time.sleep(0.02)
+                    assert (root / result).stat().st_size
+                assert worker.wait(timeout=6) == 0
+            finally:
+                fcntl.flock(held, fcntl.LOCK_UN)
+                for gate in ("nested-go", "diff-go"):
+                    (root / gate).touch(exist_ok=True)
+                if worker.poll() is None:
+                    worker.wait(timeout=14)
+    # The personal workspace has no team. Reaching that check proves the
+    # command acquired the lock without granting or fabricating team access.
+    assert json.loads((root / "nested-result").read_bytes())["code"] == "TEAM_REQUIRED"
+    assert "items" in json.loads((root / "nested-diff").read_bytes())["data"]
+    invoke(*args)
+    assert len(marker.read_text().splitlines()) == 1
+    assert job("logs", name)["items"][0]["reason"] == "already_claimed"
+    # Change ownership or inputs after the initial parent check but before
+    # admission. Neither change may allow another command to start.
+    for minutes, code in [(1, 3), (0, 4)]:
+        with lock.open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            late = [*args[:-1], (now - timedelta(minutes=minutes)).isoformat()]
+            parent.queried.clear()
+            with sp.Popen(late, cwd=root, env=env, stdout=sp.DEVNULL, stderr=sp.PIPE) as worker:
+                try:
+                    assert parent.queried.wait(4)
+                    if minutes:
+                        parent.pid = -1
+                    else:
+                        script.write_text("echo unexpected >> nested-started\n")
+                    fcntl.flock(held, fcntl.LOCK_UN)
+                    assert worker.wait(timeout=5) == code
+                finally:
+                    parent.pid = os.getpid()
+                    fcntl.flock(held, fcntl.LOCK_UN)
+        assert job("logs", name)["items"][0]["outcome"] == "blocked"
+        assert len(marker.read_text().splitlines()) == 1
+    assert apply("disable", name)["enabled"] is False
+    assert apply("remove", name)["removed"]
 
 
 def recurring(parent):
@@ -951,6 +1041,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
     failed_logs()
     with worker_parent() as parent:
         recurring(parent)
+        workspace_contention(parent)
         coexistence()
     report_progress()
     findings_reports()
