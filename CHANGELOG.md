@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.16
+
+- [Scheduled work](docs/schedules.md) waits up to 15 seconds for another operation to release the same checkout. This covers scheduled starts and calls to `th sync` or `th diff` inside a task. The wait never retries the command or extends its timeout.
+- Before accepting a delayed start, the worker checks the original daemon, task approval and inputs again. An occupied task keeps its own execution lease. Interactive commands still report contention immediately.
+- Use `th update` and check `th daemon status` after active work finishes. No server deployment or data conversion is required.
+
 ## 0.6.15
 
 - [Local Autopilot](docs/agents.md#coordinate-one-autopilot-task) is experimental and opt-in. Work alone or name registered conversations, bound desktop hosts and peer IDs in one plan. Only one lead decides and at most one writer implements.

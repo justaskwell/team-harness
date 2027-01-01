@@ -36,7 +36,7 @@ For rollback, stop the service when idle and preserve the current store separate
 
 ## Check the desktop
 
-This table describes version 0.6.15. Earlier releases may offer fewer routes. **Experimental** means the adapter is present. Testing on real devices is still incomplete for this build. Check each direction separately, including the automatic return to the initiating conversation after its first turn ends. A saved message or successful tool call alone cannot establish delivery.
+This table describes version 0.6.16. Earlier releases may offer fewer routes. **Experimental** means the adapter is present. Testing on real devices is still incomplete for this build. Check each direction separately, including the automatic return to the initiating conversation after its first turn ends. A saved message or successful tool call alone cannot establish delivery.
 
 | Desktop | Local conversation | Team conversations |
 | --- | --- | --- |

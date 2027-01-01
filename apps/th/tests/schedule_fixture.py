@@ -543,6 +543,8 @@ def workspace_contention(parent):
         f'{command} diff --json > nested-diff\n'
     )
     apply("add", name, "--cron", "* * * * *", "--timeout", "12", "--", "sh", script.name)
+    settings = settings_path(local_id, name)
+    disabled = settings.read_bytes()
     revision = apply("enable", name)["revision"]
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     activate_before(local_id, name, now - timedelta(minutes=4))
@@ -550,11 +552,18 @@ def workspace_contention(parent):
     lock = root / ".git/th/operation.lock"
     with lock.open("rb") as held:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # Ordinary calls and a run belonging to another root still fail fast.
-        for hints in ({}, {"TH_RUN_ID": str(uuid.uuid4()), "TH_WORKSPACE_ROOT": str(home)}):
-            p = sp.run([CLI, "sync", "--fetch-only", "--json"], cwd=root,
-                       env=env | hints, capture_output=True, timeout=3)
-            assert p.returncode == 4 and json.loads(p.stdout)["code"] == "BUSY"
+        # Only a task in this checkout can wait. A partial or malformed hint
+        # must not turn an interactive command into a long-running one.
+        for hints in (
+            {},
+            {"TH_RUN_ID": str(uuid.uuid4())},
+            {"TH_RUN_ID": "invalid", "TH_WORKSPACE_ROOT": str(root)},
+            {"TH_RUN_ID": str(uuid.uuid4()), "TH_WORKSPACE_ROOT": str(home)},
+        ):
+            for command_args in (["sync", "--fetch-only"], ["diff"]):
+                p = sp.run([CLI, *command_args, "--json"], cwd=root,
+                           env=env | hints, capture_output=True, timeout=3)
+                assert p.returncode == 4 and json.loads(p.stdout)["code"] == "BUSY"
         parent.queried.clear()
         with sp.Popen(args, cwd=root, env=env, stdout=sp.DEVNULL, stderr=sp.PIPE) as worker:
             try:
@@ -588,8 +597,41 @@ def workspace_contention(parent):
     invoke(*args)
     assert len(marker.read_text().splitlines()) == 1
     assert job("logs", name)["items"][0]["reason"] == "already_claimed"
-    # Change ownership or inputs after the initial parent check but before
-    # admission. Neither change may allow another command to start.
+    # A checkout that stays busy must produce a skip without claiming the
+    # minute or accidentally running the reviewed script after the lock drops.
+    due = (now - timedelta(minutes=1)).isoformat()
+    with lock.open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        invoke(*args[:-1], due, code=4)
+    row = job("logs", name)["items"][0]
+    assert (row["scheduled_at"], row["outcome"], row["reason"]) == (due, "skipped", "BUSY")
+    assert row["started_at"] is None and len(marker.read_text().splitlines()) == 1
+    # Replace the grant with the exact disabled state while the worker waits.
+    # Restore the isolated fixture before checking the other failure paths.
+    approved = settings.read_bytes()
+    with tempfile.NamedTemporaryFile(dir=settings.parent, delete=False) as tmp:
+        tmp.write(disabled)
+    parent.queried.clear()
+    with lock.open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with sp.Popen([*args[:-1], due], cwd=root, env=env, stdout=sp.DEVNULL, stderr=sp.PIPE) as worker:
+            try:
+                assert parent.queried.wait(4)
+                os.replace(tmp.name, settings)
+                fcntl.flock(held, fcntl.LOCK_UN)
+                assert worker.wait(timeout=5) == 4, worker.stderr.read()
+            finally:
+                settings.write_bytes(approved)
+    row = job("logs", name)["items"][0]
+    # The first settings read follows the parent probe. A concurrent disable
+    # may win either that read or the second check after checkout admission.
+    assert (row["outcome"], row["reason"]) in {
+        ("skipped", "SCHEDULE_STALE_REVISION"),
+        ("blocked", "SCHEDULE_REVIEW_REQUIRED"),
+    }, row
+    assert row["scheduled_at"] == due and row["started_at"] is None
+    assert len(marker.read_text().splitlines()) == 1
+    # A replaced daemon or changed script must also prevent a second launch.
     for minutes, code in [(1, 3), (0, 4)]:
         with lock.open("rb") as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -610,6 +652,37 @@ def workspace_contention(parent):
         assert job("logs", name)["items"][0]["outcome"] == "blocked"
         assert len(marker.read_text().splitlines()) == 1
     assert apply("disable", name)["enabled"] is False
+    assert apply("remove", name)["removed"]
+
+
+def nested_checkout_timeout():
+    # An inner diff may wait longer than the approved lifetime of its task.
+    # The outer watchdog still owns that deadline and the whole process group.
+    import fcntl
+    import shlex
+
+    name = "deadline"
+    script = root / "deadline.sh"
+    script.write_text(
+        'set -eu\ntouch deadline-ready\n'
+        'while ! test -e deadline-go; do sleep 0.02; done\n'
+        f'{shlex.quote(str(CLI))} diff --json > deadline-result\n'
+        'touch deadline-leaked\n'
+    )
+    apply("add", name, "--cron", CRON, "--timeout", "2", "--", "sh", script.name)
+    token = review("run", name)["review_id"]
+    with sp.Popen([CLI, "--json", "schedule", "run", "--confirm", token], cwd=root, env=env,
+                  stdout=sp.PIPE, stderr=sp.PIPE) as task:
+        wait_for(root / "deadline-ready")
+        with (root / ".git/th/operation.lock").open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            (root / "deadline-go").touch()
+            wait_for(root / "deadline-result")
+            assert task.wait(timeout=8) == 1
+            assert json.load(task.stdout)["code"] == "SCHEDULE_TIMEOUT"
+    assert not (root / "deadline-leaked").exists()
+    last, = job("logs", name)["items"]
+    assert last["outcome"] == "timeout" and not last["cleanup_incomplete"]
     assert apply("remove", name)["removed"]
 
 
@@ -1039,6 +1112,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
     interrupt(crash=False)
     interrupt(crash=True)
     failed_logs()
+    nested_checkout_timeout()
     with worker_parent() as parent:
         recurring(parent)
         workspace_contention(parent)
