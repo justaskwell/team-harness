@@ -144,7 +144,9 @@ fn caller_retaining_command_does_not_keep_the_slave_open() {
 
 #[test]
 fn failed_spawn_releases_the_reader_and_redacts_the_command() {
-    let mut command = Command::new("/dev/null/private-canary");
+    // Reject before exec. Some emulators can start a loader successfully
+    // and report an invalid executable path only through the child exit.
+    let mut command = Command::new("private-canary\0invalid");
     let error = Terminal::start(&mut command).err().unwrap();
     assert_eq!(error.code, "JOB_TERMINAL_UNAVAILABLE");
     assert!(!error.response().to_string().contains("private-canary"));

@@ -494,7 +494,9 @@ fn an_unrelated_broken_receipt_cannot_block_an_exact_review() {
     let j = reviewed(&w);
     let root = workspace::home().unwrap().join(".th/jobs");
     let other = root.join(format!("{}.json", Uuid::new_v4()));
-    std::fs::write(&other, b"{").unwrap();
+    // Match the private receipt mode even when the caller uses umask 022.
+    workspace::write(&other, b"{").unwrap();
+    crate::review::check(&other, false).unwrap();
     let id = &j.input.id;
     invoke(&w, &["cancel", id]).unwrap();
     // The list must not claim completeness. Only an exact, independently
