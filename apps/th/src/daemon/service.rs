@@ -20,6 +20,7 @@ use std::{
 
 struct Owner {
     scheduler: Dispatcher,
+    jobs: crate::job::Lane,
     // An inherited macOS PID may finish imminent schedules but must not
     // operate a desktop under the previous release's privacy identity.
     messages: Option<agent::Listener>,
@@ -29,6 +30,11 @@ struct Owner {
     update_check: Option<thread::JoinHandle<Option<std::path::PathBuf>>>,
 }
 impl Owner {
+    fn idle(&mut self) -> bool {
+        self.jobs.active() == 0
+            && self.scheduler.active() == 0
+            && self.message_status()["active_workers"] == 0
+    }
     fn message_status(&self) -> Value {
         self.messages.as_ref().map_or_else(
             || json!({"listener_ready":false,"active_workers":0,"routes":[],"blockers":["DAEMON_UPDATING"]}),
@@ -48,6 +54,11 @@ impl Owner {
         if self.stop.load(Ordering::Acquire) {
             return Ok(());
         }
+        if let Some(id) = line.strip_prefix("job ") {
+            let admitted = self.jobs.admit(id, &self.stop);
+            sock.write_all(&serde_json::to_vec(&json!({"admitted":admitted}))?)?;
+            return Ok(());
+        }
         if let Some(id) = line.strip_prefix("agent ") {
             if id == "registry" || th_mailbox::valid_id(id) {
                 if let Some(messages) = &self.messages {
@@ -65,7 +76,8 @@ impl Owner {
         }
         let state = self.scheduler.status();
         let listener = self.message_status();
-        let active = state["active_workers"].as_u64().unwrap_or_default()
+        let active = self.jobs.active() as u64
+            + state["active_workers"].as_u64().unwrap_or_default()
             + listener["active_workers"].as_u64().unwrap_or_default();
         let mut blockers = state["blockers"].as_array().cloned().unwrap_or_default();
         blockers.extend(
@@ -75,7 +87,7 @@ impl Owner {
                 .flatten()
                 .cloned(),
         );
-        sock.write_all(&serde_json::to_vec(&json!({"protocol":1,"pid":process::id(),"running_version":cli::VERSION,
+        sock.write_all(&serde_json::to_vec(&json!({"protocol":1,"job_protocol":1,"claude_remote_control":cfg!(target_os="macos"),"pid":process::id(),"running_version":cli::VERSION,
             "active_workers":active,"scheduler_ready":state["scheduler_ready"],"tasks":state["tasks"],"gap":self.gap,"blockers":blockers,
             "listener_ready":listener["listener_ready"],"routes":listener["routes"]}))?)?;
         Ok(())
@@ -106,7 +118,8 @@ impl Owner {
         }
         let until = Instant::now() + Duration::from_secs(4);
         loop {
-            let remaining = self.scheduler.active()
+            let remaining = self.jobs.active()
+                + self.scheduler.active()
                 + self.messages.as_ref().map_or(0, agent::Listener::active)
                 + usize::from(self.update_check.as_ref().is_some_and(|c| !c.is_finished()));
             if remaining == 0 || Instant::now() >= until {
@@ -232,6 +245,7 @@ pub fn serve() -> Result<ExitCode> {
     };
     let mut owner = Owner {
         scheduler: Dispatcher::new(),
+        jobs: crate::job::Lane::default(),
         messages: (!inherited)
             .then(|| agent::Listener::new(stop.clone()))
             .transpose()?,
@@ -254,8 +268,7 @@ pub fn serve() -> Result<ExitCode> {
             heartbeat_file.set_modified(std::time::SystemTime::now())?;
             heartbeat = Instant::now() + Duration::from_secs(15);
         }
-        if owner.scheduler.active() == 0
-            && owner.message_status()["active_workers"] == 0
+        if owner.idle()
             && (inherited || {
                 new_client = owner.check_version(&mut next_check);
                 new_client.is_some()

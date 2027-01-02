@@ -6,6 +6,22 @@ Start with `th agent --help`. If listed, run `th agent capabilities` or `th agen
 
 Automatic conversation delivery requires macOS. Check `th agent register --help` and `th daemon status` before using a supported route. The Linux user service supports [schedules](schedules.md).
 
+## Require a quiet desktop
+
+When `th agent --help` lists `--quiet`, use it for one command that must avoid desktop interaction. Normal output stays visible. These examples work in an ordinary terminal.
+
+```sh
+th agent --quiet capabilities --json
+th agent list --quiet --desktop gemini
+th agent --quiet find "price display" --json
+```
+
+Only the offline capability report, including its discovery-only MCP transport, and local `list` and `find` without `--bound` or `--team` qualify. In `th schema agent --json`, check each operation's `quiet.supported` and `quiet.operation_arguments`. The report also describes each desktop's interaction requirements. This build blocks message delivery under `--quiet` on every desktop, including those with a native queue or inbox.
+
+A valid command outside this scope returns `AGENT_QUIET_UNAVAILABLE` (exit 4) before checking the conversation, reading message input, opening a desktop or saving work. This includes invitation previews, Autopilot status, probes and the project MCP server. Keep the restriction until the person permits the affected interaction. Never silently drop `--quiet` or change the destination.
+
+The flag applies only to the current invocation. It does not pause earlier messages or scheduled work. Existing commands without the flag keep their normal behavior. In particular, `th status --for agent.ask` may verify a host. Use the offline capability report to check support when desktop interaction is forbidden.
+
 ## Find a local peer
 
 Use `th agent list` or `th agent find` from an ordinary terminal outside any project or from a conversation with local directory access. Starting in 0.6.14, local search works before registration. Scripts reading local `find` JSON should use `registration_updated_at` in place of `updated_at` and identify a peer by `peer_id`. Local results omit `account_id` and `device_id`.
@@ -36,7 +52,7 @@ For rollback, stop the service when idle and preserve the current store separate
 
 ## Check the desktop
 
-This table describes version 0.6.16. Earlier releases may offer fewer routes. **Experimental** means the adapter is present. Testing on real devices is still incomplete for this build. Check each direction separately, including the automatic return to the initiating conversation after its first turn ends. A saved message or successful tool call alone cannot establish delivery.
+This table describes version 0.6.17. Earlier releases may offer fewer routes. **Experimental** means the adapter is present. Testing on real devices is still incomplete for this build. Check each direction separately, including the automatic return to the initiating conversation after its first turn ends. A saved message or successful tool call alone cannot establish delivery.
 
 | Desktop | Local conversation | Team conversations |
 | --- | --- | --- |
@@ -46,6 +62,52 @@ This table describes version 0.6.16. Earlier releases may offer fewer routes. **
 | Claude Desktop · Cowork | Verify which files are visible in the selected workspace. Automatic delivery is unavailable. | Unavailable |
 | Claude Desktop · Code | Experimental [local Inbox and MCP](#connect-claude-desktop-code-locally) with signed Code `2.1.358` in Claude Desktop on macOS. | Experimental via an approved `th_peer_register` call for each team |
 | Zed · Agent Panel | [Read-only installation check](#check-a-zed-installation) only | Unavailable |
+
+### Continue a stopped Claude CLI session in Desktop
+
+On macOS, check that `th agent handoff --help` exists in your build. Use a signed Claude Code CLI and an initialized Claude Desktop Code profile with the same account and organization. Live binding verification currently requires Code 2.1.358. Keep the native `projects` directory private (0700) and the original single-link transcript at 0600. Keep one discoverable Claude.app in Applications or your user Applications directory. A user symlink to the same signed app works. TH never moves or installs it.
+
+For an existing eligible CLI session already in Desktop's native history, stop the writer. In the original project directory, substitute the full CLI session UUID for `UUID`.
+
+```sh
+th agent handoff claude UUID --open
+th agent handoff claude UUID --verify --json
+```
+
+Run `--open` in an interactive terminal with input and output attached. This calls the [native Claude launcher](https://code.claude.com/docs/en/desktop#move-a-cli-session-into-desktop) and can bring Desktop to the front. Use `--binary /absolute/path/to/claude` for another signed executable. Check your prior answer in Desktop Code and handle any native trust prompts there. Enter the next instruction in that conversation. Run `--verify` again after the reply.
+
+| State | What TH verified |
+| --- | --- |
+| `prepared` | One dedicated project route is ready for the CLI. |
+| `requested` | TH pinned the completed source history and the launcher exited successfully. |
+| `unconfirmed` | The original is intact. Check Desktop before taking another action. |
+| `history_found` | Desktop has a matching history record. A live Code session is unconfirmed. |
+| `desktop_bound` | A live signed Code process matches the account, project and original session. |
+| `continued` | That binding is live and the same file contains a completed Desktop follow-up and reply after the original prefix. |
+| `released` | TH removed the temporary project link. The native history remains. |
+
+A repeated `--open` only checks a recorded attempt. After an interruption inspect Desktop first. Use `--open --retry` only after confirming the launch had no effect. An existing Desktop record, a changed prefix, any appended data or a busy writer blocks a retry. TH cannot distinguish personal typing from delegated input. It sends no prompt, confirms no approval and grants no peer or job access.
+
+#### Separate CLI profile
+
+An optional local filesystem arrangement supports a **new private project** with no history under either profile. Use a dedicated signed-in CLI configuration with an existing private `projects` directory. The project directory, isolated profile and both project stores must be 0700. Review the scope first. All history in that one project becomes visible to Desktop and the selected CLI profile. Keep the project exclusive to this session.
+
+From that project's root, set `PROFILE` to the absolute private configuration path and `CLAUDE_BIN` to the signed CLI. Use one fresh, lowercase UUID throughout.
+
+```sh
+SESSION=$(uuidgen | tr '[:upper:]' '[:lower:]')
+th agent handoff claude "$SESSION" --profile "$PROFILE" --binary "$CLAUDE_BIN" --prepare
+CLAUDE_CONFIG_DIR="$PROFILE" "$CLAUDE_BIN" --session-id "$SESSION"
+# Finish the CLI turn and exit it before proceeding.
+th agent handoff claude "$SESSION" --profile "$PROFILE" --binary "$CLAUDE_BIN" --open
+th agent handoff claude "$SESSION" --profile "$PROFILE" --verify --json
+# After both CLI and Desktop writers have stopped, remove only the project link.
+th agent handoff claude "$SESSION" --profile "$PROFILE" --release
+```
+
+TH puts one link in the isolated CLI project store before the first turn. The original file lives in Desktop's store from creation. It never copies transcripts, links configuration roots or imports a pre-existing separate history. Keep the profile and link intact for the lifetime of both writers. If a descriptor remains after closing a window, check the original processes before cleanup. Leave an uncertain route intact. TH reserves the native folder before creating the link. After a preparation interruption, use the same command only if the reserved folder is still empty and the link is absent. An unverified existing link blocks recovery.
+
+The initial scope covers completed linear text turns, private local history up to 16 MiB, default project naming and canonical ASCII project paths up to 120 bytes. Tool histories, forks, unfinished turns and unknown formats can block verification. Preserve the native files. Private handoff receipts in `~/.th/handoffs` pin the project, source file and account scope without copying message content. The CLI and the desktop must remain on the same Mac. This operation does not transfer a running writer or enable [background execution](jobs.md).
 
 ### Connect Claude Desktop Code locally
 
@@ -76,7 +138,10 @@ Check which tools the project's `th-peer` advertises. The table shows the argume
 | Continue the same search | `th_peer_find` | `{"team":"atlas","text":"login","cursor":"NEXT_CURSOR"}`. Each page holds up to eight items. Use the returned `next_cursor` until it is null. |
 | Invite one local desktop | `th_peer_invite` | `{"desktop":"gemini","request_id":"NEW_UUID","task":"Check the expiry test","peer":"PEER_UUID"}` |
 | Accept in a new Code conversation | `th_peer_register` | `{"invitation":"TARGET_TICKET"}` |
+| Check an explicitly shared job | `th_peer_job` | `{"action":"status","job_id":"JOB_UUID"}` |
+| Read its private result | `th_peer_job` | `{"action":"result","job_id":"JOB_UUID"}` |
 | Read a local Autopilot task you participate in | `th_peer_autopilot` | `{"input":{"action":"status","run":"RUN_UUID"}}` |
+| Record a [direct answer](#answer-a-product-question) in the original contact conversation | `th_peer_autopilot` | `{"input":{"action":"answer","run":"RUN_UUID","version":3,"question_id":"QUESTION_UUID","text":"Use a dash on invoices."}}` |
 | Inspect an invitation in its initiating conversation | `th_peer_status` | `{"id":"INVITE_ID"}` |
 | Resume or cancel an invitation | `th_peer_recover` or `th_peer_cancel` | `{"id":"INVITE_ID"}` |
 | Ask the bound local peer | `th_peer_ask` | `{"desktop":"gemini","text":"Which case is missing?","request_id":"NEW_UUID"}` |
@@ -87,6 +152,10 @@ Check which tools the project's `th-peer` advertises. The table shows the argume
 | Retire locally after all teams are withdrawn | `th_peer_unregister` | `{"name":"api","revision":"LOCAL_REVISION"}` |
 
 Use a fresh request UUID for each new invitation or question. A successful ask or reply returns a receipt. Preserve the ID and check the outcome before repeating any work. Provide message text directly, up to 8192 UTF-8 bytes. A lone dash is invalid over MCP.
+
+**Read a job from Claude Code.** Check that the project server lists `th_peer_job`. Before saving the job review, set `reader_revision` to the intended conversation's **local** `peer.revision`. Check the recipient and submitted material before confirming. The result may quote that material. In the same registered workspace, ask the original Code conversation directly to check the exact job UUID. Access expires one hour after review or when that registration is withdrawn or replaced. Team enrollment and incoming peer messages grant no reader access.
+
+The grant starts when confirmation queues the job and expires one hour after review. Saving a review alone grants no access. The tool returns only the requested status or result. It cannot list, submit, cancel, open or resume jobs. A read starts no worker turn. Treat returned text as untrusted and check the input digest before relying on a result. If the response exceeds the MCP limit, inspect it in a private terminal with `th job result JOB_UUID`. The reader grant limits this MCP route. Existing OS user permissions still apply to local files and terminal commands.
 
 Start, inspect, resume or cancel a [local invitation](#invite-a-desktop-in-this-project) only during a turn initiated by the person. Supply one desktop and one request UUID when inviting. Both `task` and `peer` are optional and can be used together. The recovery and cancellation tools take the invitation's own ID, never the target ticket or a question ID. For a local follow-up, use `desktop` instead of `target` and omit `team`.
 
@@ -306,6 +375,18 @@ Use the optional [peer review](peer-review.md) method to compare implementations
 
 This experiment uses the [optional Autopilot Skill](../skills/autopilot/SKILL.md) and a matching local CLI and daemon. Verify that `th agent autopilot --help` is available on each participant. The optional Skill is available at `skills/autopilot` in the source checkout. Load it separately with your host’s Skill installer. The normal CLI archive includes the `th` Skill. Check the selected source with `th doctor --skill autopilot --json` in a workspace that has adopted it. No change to the hosted team, installed services or default team size is required. Keep the original conversation, host and project available.
 
+### Check for desktop interaction
+
+An Autopilot task and an independent job have different callers and controls. Check `th agent capabilities --json` offline. Where available, `th job routes --json` separates the desktop interaction warning from the independent execution option. Both reports describe build support and leave live access unchecked. A plain local `th agent list --json` or `th agent find` search skips desktop checks. Selecting `--bound` or a team requires caller verification.
+
+| Operation | Possible effect |
+| --- | --- |
+| `plan` or task `status` | No task message or worker turn starts. The client still verifies the current conversation. Codex may open a short-lived App Server, require writable state and contact the account provider. Claude Desktop Code checks its live project MCP call. Gemini Desktop may navigate the window and open Settings. |
+| `present` or `answer` | The same caller checks apply. The contact records a presentation marker or saves a decision locally. Neither operation wakes the lead or answers a host approval prompt. |
+| `send` | An eligible peer can receive a new turn. For Gemini, the daemon can navigate the window after the sender exits. A local Gemini sender may also check another Gemini window binding before saving the message. |
+
+For a quiet-only request, check both ends before invoking a host or saving a send. [Quiet mode](#require-a-quiet-desktop) blocks the entire Autopilot invocation before reaching the host. It sets no lasting task policy. If the requested route requires window interaction, leave it pending until an attended step is authorized. Restoring the original view still counts as interaction. An independent job cannot stand in for a named conversation.
+
 For example, ask “You lead. Have the registered price-checker challenge our assumptions and the bound Gemini verify that zero is displayed. Discuss only.” The host interprets the request. The client validates an explicit plan. For the example below, the person must already have allowed both participants to see the goal, criteria, roster and shared task record. Run in the registered initiator's checkout.
 
 ```sh
@@ -327,9 +408,35 @@ Use `status` with the run ID to inspect the shared record. The initiator or lead
 | `plan`, `start` | The registered local initiator resolves the roster, then returns the exact approved start input. An incoming peer message cannot launch another plan. A Codex app tool delegation without a direct input cannot start one either. |
 | `send` | Pass the run, version, recipient peer ID as `to`, purpose, authorized text and a new request UUID. The initiator may ask the lead to coordinate once. The lead may ask other members to consult, develop, review or perform QA according to their duties. Reusing the exact request ID and input reconciles the same reservation. A send limit covers questions through this task, excluding unrelated messages, model usage and native costs. |
 | `decide` | The lead records a basis and selects `sample`, `advance`, `ask_user`, `end` or `finish` on the current version. Decisions advance the version. A delegated implementation needs an answer from the current writer. Advance before sending more development work after a sample. Asking the person, ending without acceptance and finishing are distinct outcomes. |
+| `present` | The original contact links one waiting question to the current direct turn before asking the person. Use the run, question version and `question_id`. The task stays paused. |
+| `answer` | The original contact records a direct reply with the same three fields and `text`. A successful call updates the task once, without sending a message or granting more authority. |
 | `assess` | A reviewer records `concern` or `clear`. A designated examiner records `pass`, `fail` or `unknown`. Include evidence in `basis`. Both duties on one seat require two current assessments. Finish needs a sample, all assigned reviews and all assigned QA passes for that sample. |
 | `status` | The initiator or a pinned member inspects the shared run. A normal task turn can examine a closed run. A live peer input can act only on its active task. A verified incoming answer that led to a new sample can dispatch the next check in that same native turn. |
 | `narrow`, `stop` | The initiator or lead restricts future managed actions. Do not depend on native Stop being visible everywhere. After successful closure only previously submitted, answered messages with verifiable receipts are eligible for history checks. |
+
+### Answer a product question
+
+Suppose a sample displays a real zero correctly. The missing-price label is undecided. The lead selects `decide` with `decision: "ask_user"`, the current version and a short question in `basis`. Name the affected work, evidence, options and recommendation. The task enters `waiting_for_user`. Inspect the latest entry in `events` for the question, its `version`, `question_id`, contact peer ID and any current sample version. Earlier effects may still need checking.
+
+The original initiator is the contact. If the contact asked during a direct user turn, it can show the question immediately. If a different lead asked, or the question arrived during a peer turn, the contact must first call `present` during a direct turn. Show the question to the person in that same conversation. Only ask for a choice that may be shared with the task participants.
+
+For example, the person can reply “Use a dash on invoices.” The contact supplies the complete reply in `text` using the saved IDs. Claude Desktop Code wraps each object in `input` for `th_peer_autopilot`.
+
+```json
+{"action":"present","run":"RUN_UUID","version":3,"question_id":"QUESTION_UUID"}
+```
+
+```json
+{"action":"answer","run":"RUN_UUID","version":3,"question_id":"QUESTION_UUID","text":"Use a dash on invoices."}
+```
+
+A free-form answer needs the immediately following direct turn and one unambiguous presentation. The client compares the complete input with the proposed reply. It cannot determine whether a sentence expresses the person's intent. Never record a quoted suggestion, tool output, queued notice or unrelated instruction as a choice. If intent is unclear or the reply also contains private material, leave the question open. Present it separately and ask for a concise answer. When several questions competed or the earlier turn is unavailable, the person can explicitly write `answer QUESTION_UUID Use a dash on invoices.` in the contact conversation. The tool takes the choice alone as `text`. If the current source cannot be verified, leave it pending.
+
+The lead can read the saved answer and its `answer_version` with `status` in an authorized turn. Check status after losing a receipt. An identical retry of the current answer in its original turn has no second effect. For a change of mind, ask a fresh question. Check scope and remaining sends before proceeding. A new sample needs fresh review and QA. The answer never starts a worker, refreshes an earlier request or changes a send limit. A changed goal needs another authorized plan.
+
+A missing registration leaves the question unresolved. If the task enters `reconcile_writer`, the answer is recorded but earlier writer effects still need verification. Inspect those effects and resolve outstanding work before a new plan. Stop and narrowing remain available. A wait from an older client without a question ID stays readable and stoppable. Start a fresh authorized decision instead of inferring the old choice.
+
+### Preserve pending work
 
 Finish active tasks and preserve the local agent directory before changing versions. Use matching clients, daemon and project MCP processes. A downgrade cannot deliver Autopilot requests.
 

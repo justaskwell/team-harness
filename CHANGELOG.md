@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.17
+
+- [Private text jobs](docs/jobs.md) on macOS can run a single Codex review or a supervised Claude Code Remote Control session. Select a live session in Desktop before its first response with the optional start gate. Check the observed turn and queue before interruption or correction.
+- A separate [attended Claude handoff](docs/agents.md) can continue a stopped local session. Approve a time-limited project reader separately to share one Codex result.
+- Use `th agent --quiet` for supported offline and local checks. Operations that could affect the desktop are refused in quiet mode.
+- [Autopilot](docs/agents.md#answer-a-product-question) can track a product question and the direct answer in the original contact conversation. The independent check accepts one early Claude Code UI render event while still requiring initialization on the same session with no tools.
+- Upgrade the CLI, its user service and project MCP processes together. Check the current version and task approvals before starting new work.
+
 ## 0.6.16
 
 - [Scheduled work](docs/schedules.md) waits up to 15 seconds for another operation to release the same checkout. This covers scheduled starts and calls to `th sync` or `th diff` inside a task. The wait never retries the command or extends its timeout.

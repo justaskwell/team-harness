@@ -1,6 +1,6 @@
 ---
 name: autopilot
-description: Use when a person asks for Autopilot, assigns people or desktop agents by name or host, or wants one agent to challenge whether another should keep working. Plan a single local task, show the first useful result, verify deliverables and stop at the agreed boundary.
+description: Use when a person asks for Autopilot, assigns people or desktop agents by name or host, or wants one agent to challenge whether another should keep working. Plan a single local task, show the first useful result, resume after a product choice, verify deliverables and stop at the agreed boundary.
 ---
 
 # Autopilot
@@ -13,7 +13,9 @@ Separate the outcome, evidence, assumptions, assignees, rights and stopping poin
 
 A host with the matching client and a registered local root can pass one object on stdin to `th agent autopilot --json`. Claude Desktop Code Local uses `th_peer_autopilot` with the object under `input`. Check availability with the installed client's help. The host interprets language. The command verifies the structured plan. A single agent can use the method without registration or a task record. Older clients and ordinary messages do not enforce task controls.
 
-Example: “You lead and fix the price display. Ask the registered checkout-guide to challenge scope and the bound Gemini to verify it.” With permission to share this synthetic case and send two questions:
+When the person needs an undisturbed desktop, check both the caller and the delivery route. `th agent capabilities --json` checks build support offline. If available, `th job routes --json` reports desktop interaction separately from independent execution. Neither command grants access. Plain local `th agent list --json` and `th agent find` without `--bound` or `--team` skip desktop checks. A verified Autopilot action, even `plan` or `status`, checks its caller. Gemini Desktop can navigate the window and open Settings. Delivery to Gemini can do so later. Codex can start a private App Server and require writable host state. Claude Code needs its approved project MCP. If a required route cannot meet a quiet-only request, describe the limitation before invoking it. Keep the named assignment intact and avoid any attended step without permission.
+
+For “You lead and fix the price display. Ask the registered checkout-guide to challenge scope and the bound Gemini to verify it,” use a plan like the following when sharing, window interaction and two sends are authorized.
 
 ```json
 {"action":"plan","goal":"Fix price display","criteria":["Product rule: show a genuine zero"],"mode":"develop","max_sends":2,"members":[{"kind":"self","role":"Lead and implement","lead":true,"write":true},{"kind":"name","target":"checkout-guide","role":"Question whether the scope is necessary","review":true},{"kind":"host","target":"gemini","role":"Test the sample","qa":true}]}
@@ -35,6 +37,14 @@ Use `{"action":"status","run":"RUN_UUID"}` to check the current task. Every part
 3. Challenge direction when a change assumes a preference, adds unrelated work or keeps repeating without useful progress. Distinguish what the person said, what project evidence proves and what you infer. Give a counterexample, smaller alternative, reason to stop or question only a person can answer. Use `assess` with `verdict` of `concern` or `clear` and `basis`. A concern is advice. Explain how you checked or resolved it. No vote establishes a requirement.
 4. The designated QA checks the current artifact against confirmed criteria, including what was left out. Use `assess` with `pass`, `fail` or `unknown` and a reproducible `basis`. A reviewer who shaped the solution is independent of the writer only. Preserve dissent. Report untested boundaries. A changed artifact needs a new sample and fresh results. With both review and QA roles, record both assessments on that same version. A delegated developer must return the current stage’s answer before the lead can present the sample. A successful automated test cannot certify a user's satisfaction.
 5. Keep one short update per meaningful result. Explain what is done, why the next step changed and when to stop. Use a cheap discriminating test for technical disagreements. Use `decide` with `ask_user` for a real product choice, `end` for no further justified work without claiming acceptance, or `finish` after verifying the sample and required evidence. When a contact delegates to another lead with one coordinate message, record the outcome in the final decision and have the contact read status. If a separate reply is needed, send it while active, verify delivery and close from a fresh authorized lead input. Original participants can inspect status later. Further work after closure needs a new authorized plan.
+
+## Return to a product choice
+
+Use the installed schema or MCP tool description to check for `present` and `answer`. The lead records a short question in the `basis` of `ask_user`. State which part of the sample is affected, alternatives and a recommendation. While the task is `waiting_for_user`, suspend new task messages. Keep checking prior effects within existing rights.
+
+The original initiator is the contact. Take `run`, the question's `version` and `question_id` from the current task. When the contact asked during a verified direct turn, show the question now. Otherwise, the contact calls `present` with those three fields in a direct turn and shows the question there. The person can reply naturally in the next turn. If the reply clearly answers this one question and can be shared with every participant, call `answer` with the same fields and the full reply as `text`. A quote, peer recommendation, tool result or ambiguous reply cannot stand in for the person's choice. Ask separately if needed. After conflicting presentations, present one question alone or have the person use the explicit instruction shown by the client. For an explicit reply put only the choice in `text`.
+
+Check `status` after a lost receipt. The lead reads the recorded answer and `answer_version` in an authorized turn. Recording a choice sends nothing, changes no grant and adds no sends. Resolve `reconcile_writer` by checking prior effects before any new plan. Respect the saved mode, remaining allowance and original host permissions. Recheck a changed sample. A new goal requires a fresh plan. For an older wait without a question ID, inspect the effects, honor any stop and ask a fresh question in an authorized new plan.
 
 ## Change of intent
 

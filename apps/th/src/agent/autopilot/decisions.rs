@@ -28,9 +28,30 @@ pub(super) struct Event {
     version: u64,
     decision: Decision,
     basis: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    question_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sample_version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) answer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) answer_version: Option<u64>,
 }
 
 impl Event {
+    pub(super) fn matches_question(&self, version: u64, id: &str) -> bool {
+        self.decision == Decision::AskUser
+            && self.version == version
+            && self.question_id.as_deref() == Some(id)
+            && th_mailbox::valid_id(id)
+    }
+
+    pub(super) fn pauses(&self, version: u64) -> bool {
+        self.decision == Decision::AskUser && self.version > version
+    }
+
     pub(super) fn cleared_writer(&self, version: u64) -> bool {
         version.checked_add(1) == Some(self.version)
             && matches!(self.decision, Decision::Sample | Decision::Advance)
@@ -47,6 +68,16 @@ pub(super) struct Assessment {
 }
 
 impl Task {
+    pub(super) fn question_id(&self) -> Option<&str> {
+        let e = self.events.last()?;
+        let id = e.question_id.as_deref()?;
+        (self.state == State::WaitingForUser
+            && e.matches_question(self.version, id)
+            && e.contact.as_ref() == Some(&self.owner.id)
+            && e.answer.is_none())
+        .then_some(id)
+    }
+
     pub(super) fn sample(&self) -> bool {
         self.events
             .last()
@@ -140,11 +171,18 @@ impl Task {
             Decision::End => State::Ended,
             Decision::Advance | Decision::Sample => State::Active,
         };
+        let asking = decision == Decision::AskUser;
+        let sample_version = (asking && self.sample()).then_some(self.version);
         self.version += 1;
         self.events.push(Event {
             version: self.version,
             decision,
             basis,
+            question_id: asking.then(super::uuid),
+            contact: asking.then(|| self.owner.id.clone()),
+            sample_version,
+            answer: None,
+            answer_version: None,
         });
         Ok(())
     }

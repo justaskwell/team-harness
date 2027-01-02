@@ -413,6 +413,46 @@ class Runners(unittest.TestCase):
             with self.assertRaisesRegex(runners.RunnerError, "AUTH_UNSUPPORTED"):
                 probe(authMethod=method)
 
+    def test_claude_render_notification_does_not_replace_session_initialization(self):
+        # A fresh Claude Code 2.1.358 print stream can start with this UI event.
+        session = "40adada5-70c4-4866-83ec-438fa821f14f"
+        render = dict(type="system", subtype="ui_invalidate", event="ui.render", session_id=session,
+                      uuid="d4b6033f-35f3-433a-9741-608fe5048e8a", written_at="2026-08-01T10:00:00.000Z")
+        init = dict(type="system", subtype="init", session_id=session, permissionMode="dontAsk",
+                    tools=[], mcp_servers=[])
+        reply = dict(type="assistant", session_id=session, message={"content": [{"type": "text", "text": "ok"}]})
+        final = dict(type="result", subtype="success", session_id=session, num_turns=1,
+                     is_error=False, stop_reason="end_turn", result="ok", usage={"output_tokens": 1})
+        self.fixture("""
+            sys.stdin.read()
+            for row in json.loads(Path("events").read_text()): emit(row)
+        """)
+
+        def stream(*rows):
+            (self.work / "events").write_text(json.dumps(rows))
+
+        stream(render, init, reply, final)
+        self.assertEqual(self.run_case("claude"), {"text": "ok", "usage": {"output_tokens": 1}})
+        for prefix in (
+            (dict(render, event="unknown"), init),
+            (dict(render, subtype="unknown"), init),
+            (dict(render, session_id="another"), init),
+            (dict(render, session_id=None), init),
+            (dict(render, error="private"), init),
+            (render, render, init),
+            (render,),
+            (init, render),
+        ):
+            with self.subTest(prefix=prefix):
+                stream(*prefix, reply, final)
+                self.reject("RUNNER_PROTOCOL", "claude")
+        stream(render, dict(init, tools=["Write"]), reply, final)
+        self.reject("RUNNER_PERMISSIONS", "claude")
+        stream(render, init, reply, dict(final, num_turns=2))
+        self.reject("RUNNER_PERMISSIONS", "claude")
+        stream(render, init, dict(reply, message={"content": [{"type": "tool_use"}]}), final)
+        self.reject("RUNNER_TOOL_CALL", "claude")
+
     def test_claude_permissions_and_single_turn_result(self):
         init = dict(type="system", subtype="init", session_id="private", permissionMode="dontAsk",
                     tools=[], mcp_servers=[])
@@ -500,6 +540,11 @@ class Runners(unittest.TestCase):
         init = dict(event="init", conversation_id="fixture",
                     init={"tools": [], "permission_mode": "request-review"})
         result = dict(started=False)
+        # ACP may exit 0 after an authentication error. Its RPC response is
+        # neither a print-mode initialization nor evidence of a result.
+        auth_error = {"jsonrpc": "2.0", "id": 2, "error": {"code": -32000, "message": "Authentication required"}}
+        with self.assertRaisesRegex(runners.RunnerError, "RUNNER_PROTOCOL"):
+            receive(auth_error, result)
         with self.assertRaisesRegex(runners.RunnerError, "RUNNER_PERMISSIONS"):
             receive(dict(init, init={"tools": ["run_command"], "permission_mode": "request-review"}), result)
         receive(init, result)

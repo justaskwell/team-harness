@@ -583,14 +583,16 @@ fn capabilities(data: &Value) -> String {
     for row in data["desktops"].as_array().into_iter().flatten() {
         let _ = writeln!(
             out,
-            "  {} / {}    local {}    team {}\n    {}",
+            "  {} / {}    local {}    team {}    interaction {}\n    {}",
             cell(&row["desktop"]),
             cell(&row["mode"]),
             cell(&row["local"]),
             cell(&row["team"]),
+            cell(&row["interaction"]).replace('_', " "),
             cell(&row["guidance"])
         );
     }
+    out.push_str("\nUse --quiet for capabilities and local list or find without --bound or --team. It blocks desktop verification and delivery for this command.\n");
     out.push_str("\nOptional independent-check runners\n");
     for row in data["runners"].as_array().into_iter().flatten() {
         let _ = writeln!(
@@ -648,11 +650,55 @@ fn autopilot(mut data: Value) -> String {
     out
 }
 
+fn job_output(op: &str, mut data: Value) -> String {
+    match op {
+        "job.routes" => {
+            let mut out = String::from("Build support only. Account access is unchecked.\n");
+            for row in data["routes"].as_array().into_iter().flatten() {
+                let _ = writeln!(
+                    out,
+                    "{}  {}\n  {}",
+                    cell(&row["provider"]),
+                    cell(&row["capabilities"]["route"]),
+                    cell(&row["next_action"])
+                );
+            }
+            out.push_str("Use th job routes --json for execution, history and control limits.\n");
+            out
+        }
+        "job.submit" if let Value::Array(confirm) = data["confirm_command"].take() => {
+            let claude = data["provider"] == "claude";
+            let mut out = human(data);
+            if claude {
+                out.push_str("Confirmation authorizes a supervised local Claude Code session and syncs inputs, replies and project metadata to the same Anthropic account. Check the project and turn limit first.\n");
+            }
+            out.push_str("Review the provider, material and limits before confirming. Each turn can consume model usage. No hard spending cap is available.\n");
+            let _ = writeln!(out, "After approval  {}", command_line(&confirm));
+            out
+        }
+        _ => table(op, data),
+    }
+}
+
+fn handoff_output(data: &Value) -> String {
+    format!(
+        "Claude Desktop Code    {}    history {}\nOriginal verified {}    Desktop bound {}    Continuation verified {}\n{}\n",
+        cell(&data["state"]),
+        cell(&data["history"]),
+        cell(&data["original_verified"]),
+        cell(&data["desktop_bound"]),
+        cell(&data["continuation_verified"]),
+        cell(&data["next_action"])
+    )
+}
+
 pub fn list(op: &str, data: Value) -> String {
     if let Some(out) = secret_output(op, &data) {
         return out;
     }
     match op {
+        id if id.starts_with("job.") => return job_output(id, data),
+        "agent.handoff" => return handoff_output(&data),
         "agent.probe" => return agent_probe(&data),
         "agent.autopilot" => return autopilot(data),
         "agent.capabilities" => return capabilities(&data),
@@ -782,6 +828,13 @@ fn columns(op: &str) -> Option<&'static [(&'static str, &'static str)]> {
             ("Request", "request_id"),
             ("Kind", "kind"),
             ("Stage", "stage"),
+            ("Next", "next_action"),
+        ],
+        "job.list" => &[
+            ("Job", "job_id"),
+            ("Provider", "provider"),
+            ("State", "state"),
+            ("History", "history"),
             ("Next", "next_action"),
         ],
         "schedule.status" => &[
@@ -932,6 +985,30 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn job_review_shows_the_plan_before_the_quoted_confirmation() {
+        let out = list(
+            "job.submit",
+            json!({
+                "plan":{"input":{"material":"Review only\n\u{1b}inspect"}},
+                "confirm_command":["th","--workspace","/private folder","job","submit","--confirm","token"]
+            }),
+        );
+        assert!(out.contains("Review only") && !out.contains('\u{1b}'));
+        assert!(out.contains("No hard spending cap"));
+        assert!(!out.contains("Anthropic"));
+        assert!(out.ends_with("th --workspace '/private folder' job submit --confirm token\n"));
+    }
+    #[test]
+    fn remote_control_review_discloses_sync_before_confirmation() {
+        let out = list(
+            "job.submit",
+            json!({"provider":"claude","confirm_command":["th","job","submit","--confirm","token"]}),
+        );
+        let (review, _) = out.split_once("th job submit --confirm token").unwrap();
+        assert!(review.contains("Anthropic") && review.contains("project metadata"));
+        assert!(review.contains("No hard spending cap"));
+    }
+    #[test]
     fn autopilot_displays_scope_and_progress_without_the_start_proof() {
         let view = list(
             "agent.autopilot",
@@ -1005,6 +1082,7 @@ mod tests {
             ("skill.list", "Skill", "name"),
             ("repo.list", "Repository", "name"),
             ("member.list", "Member", "display_name"),
+            ("job.list", "Job", "job_id"),
             ("schedule.list", "Task", "task"),
         ] {
             let view = list(

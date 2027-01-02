@@ -19,6 +19,9 @@ use wait_timeout::ChildExt;
 
 const MAX_FRAME: u64 = 16 * 1024 * 1024;
 
+// Only a managed job supplies a stop check during fresh thread creation.
+type StartupCheck<'a> = Option<&'a dyn Fn() -> Result<()>>;
+
 fn state_access(stage: &str) -> Error {
     Error::new(
         3,
@@ -136,9 +139,28 @@ pub(super) struct Server {
     pub(super) pending: Option<(String, String)>,
     pub(super) reaped: bool,
     pub(super) account: Option<String>,
+    pub(super) runtime: String,
+    pub(super) capture: Option<Vec<Value>>,
     routing_ready: bool,
 }
 
+fn verified_runtime(hello: &Value) -> Result<String> {
+    // Queue ownership and interruption semantics are experimental. Qualify
+    // each host build before allowing it to write or resume a conversation.
+    let version = hello["userAgent"]
+        .as_str()
+        .and_then(|s| s.split_whitespace().next());
+    if hello["platformFamily"] != "unix"
+        || hello["platformOs"] != "macos"
+        || !matches!(
+            version,
+            Some("th/0.179.0-alpha.5.1" | "th/0.180.0-alpha.5" | "th/0.180.0-alpha.5.1")
+        )
+    {
+        return Err(protocol());
+    }
+    Ok(version.ok_or_else(protocol)?.to_owned())
+}
 impl Server {
     pub(super) fn open(
         command: &mut Command,
@@ -216,6 +238,8 @@ impl Server {
             pending: None,
             reaped: false,
             account: None,
+            runtime: String::new(),
+            capture: None,
             routing_ready: false,
         };
         let hello = server.call("initialize", json!({
@@ -237,20 +261,7 @@ impl Server {
             }
             err
         })?;
-        // Queue ownership and interruption semantics are experimental. Qualify
-        // each host build before allowing it to write or resume a conversation.
-        let version = hello["userAgent"]
-            .as_str()
-            .and_then(|s| s.split_whitespace().next());
-        if hello["platformFamily"] != "unix"
-            || hello["platformOs"] != "macos"
-            || !matches!(
-                version,
-                Some("th/0.179.0-alpha.5.1" | "th/0.180.0-alpha.5" | "th/0.180.0-alpha.5.1")
-            )
-        {
-            return Err(protocol());
-        }
+        server.runtime = verified_runtime(&hello)?;
         server.send(json!({"method":"initialized"}))?;
         Ok(server)
     }
@@ -291,9 +302,12 @@ impl Server {
             .map_err(|_| disconnected())
     }
 
-    fn read(&self, until: Instant) -> Result<Option<Value>> {
+    fn read(&self, until: Instant, check: StartupCheck<'_>) -> Result<Option<Value>> {
         loop {
             self.active()?;
+            if let Some(check) = check {
+                check()?;
+            }
             let Some(remaining) = until.checked_duration_since(Instant::now()) else {
                 return Ok(None);
             };
@@ -310,10 +324,29 @@ impl Server {
         }
     }
 
+    pub(super) fn poll_review(&mut self, interval: Duration) -> Result<()> {
+        if let Some(event) = self.read(self.deadline.min(Instant::now() + interval), None)?
+            && !self.event(&event)?
+        {
+            return Err(protocol());
+        }
+        self.check_routing(None)
+    }
     fn event(&mut self, message: &Value) -> Result<bool> {
         let Some(method) = message["method"].as_str() else {
             return Ok(false);
         };
+        if let Some(q) = self.capture.as_mut()
+            && matches!(
+                method,
+                "item/started" | "item/completed" | "turn/completed" | "thread/tokenUsage/updated"
+            )
+        {
+            if q.len() >= 32 || message.to_string().len() > 256 * 1024 {
+                return Err(protocol());
+            }
+            q.push(message.clone());
+        }
         if self.account.is_some() && method == "account/updated" {
             // Initial route discovery can finish after account/read. It is
             // the only same-owner notification defined by this protocol.
@@ -361,7 +394,7 @@ impl Server {
         let until = self
             .deadline
             .min(Instant::now() + Duration::from_millis(600));
-        while let Some(message) = self.read(until)? {
+        while let Some(message) = self.read(until, None)? {
             if !self.event(&message)? {
                 return Err(protocol());
             }
@@ -375,14 +408,14 @@ impl Server {
                 break;
             }
         }
-        self.check_routing()
+        self.check_routing(None)
     }
 
     // Finish the outstanding RPC before reading again on the same stream.
     // Keep the flag set until verified so a second update fails closed.
-    fn check_routing(&mut self) -> Result<()> {
+    fn check_routing(&mut self, check: StartupCheck<'_>) -> Result<()> {
         if self.routing_ready {
-            let current = self.exchange("account/read", json!({"refreshToken":false}))?;
+            let current = self.exchange("account/read", json!({"refreshToken":false}), check)?;
             if self.account.as_ref() != Some(&super::account_key(&current)?) {
                 return Err(super::mismatch());
             }
@@ -392,7 +425,24 @@ impl Server {
     }
 
     pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        let result = self.exchange(method, params);
+        self.call_checked(method, params, None)
+    }
+
+    pub(super) fn start_review_thread(
+        &mut self,
+        params: Value,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Value> {
+        self.call_checked("thread/start", params, Some(check))
+    }
+
+    fn call_checked(
+        &mut self,
+        method: &str,
+        params: Value,
+        check: StartupCheck<'_>,
+    ) -> Result<Value> {
+        let result = self.exchange(method, params, check);
         // An exact writer error is a successful handoff to the caller. Finish
         // route verification for matched RPC replies, including errors, but
         // never send another request on a failed or unresolved exchange.
@@ -404,19 +454,26 @@ impl Server {
                 )
             })
         {
-            self.check_routing()?;
+            self.check_routing(check)?;
         }
         result
     }
 
-    fn exchange(&mut self, method: &str, params: Value) -> Result<Value> {
-        if Instant::now() >= self.deadline {
+    fn exchange(&mut self, method: &str, params: Value, check: StartupCheck<'_>) -> Result<Value> {
+        if let Some(check) = check {
+            check()?;
+        }
+        let now = Instant::now();
+        if now >= self.deadline {
             return Err(timeout());
         }
-        let limit = if method == "account/read" { 15 } else { 5 };
-        let until = self
-            .deadline
-            .min(Instant::now() + Duration::from_secs(limit));
+        // Cold startup can outlast a metadata RPC. Spend only the remaining
+        // setup budget on this one submission. Events never renew the wait.
+        let until = match method {
+            "thread/start" if check.is_some() => self.deadline,
+            "account/read" => self.deadline.min(now + Duration::from_secs(15)),
+            _ => self.deadline.min(now + Duration::from_secs(5)),
+        };
         self.sequence += 1;
         let writer = (method == "thread/resume")
             .then(|| params["threadId"].as_str())
@@ -426,7 +483,7 @@ impl Server {
         request["params"] = params;
         self.send(request)?;
         loop {
-            let mut message = self.read(until)?.ok_or_else(timeout)?;
+            let mut message = self.read(until, check)?.ok_or_else(timeout)?;
             if self.event(&message)? {
                 continue;
             }

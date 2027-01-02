@@ -3,12 +3,16 @@ mod ancestry;
 mod autopilot;
 mod capabilities;
 mod claude;
+pub(crate) use claude::metadata as claude_metadata;
 mod delivery;
 mod directory;
 mod endpoint;
 mod gemini;
 mod host;
+pub(crate) use host::managed;
 mod invite;
+mod job_reader;
+pub(crate) use job_reader::validate_reader;
 mod listener;
 mod mailbox;
 mod mcp;
@@ -32,6 +36,11 @@ use th_mailbox::{Exchange, Profile, Reply};
 
 // The peer server is opt-in. Both diagnostic transports stay unprivileged.
 pub(crate) fn agent_stdio(op: &str, m: &ArgMatches) -> Option<Result<()>> {
+    // A blocked transport must not open stdin or emit a protocol frame.
+    // Use the ordinary command path below to report the scoped refusal.
+    if crate::cli::quiet_blocked(op, m) {
+        return None;
+    }
     let endpoint = match op {
         "agent.peer-stdio" => {
             if m.get_flag("json") || m.get_one::<String>("workspace").is_some() {
@@ -52,6 +61,9 @@ pub(crate) fn agent_stdio(op: &str, m: &ArgMatches) -> Option<Result<()>> {
 }
 
 pub fn readiness(op: &str) -> Result<()> {
+    if op == "agent.handoff" {
+        return claude::handoff::readiness();
+    }
     if matches!(op, "agent.capabilities" | "agent.probe") {
         return Ok(());
     }
@@ -787,6 +799,9 @@ fn peer_mutations_never_reveal_a_previous_exchange() {
 }
 
 fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
+    if verb == "job" && args.is_empty() {
+        return job_reader::read(arguments);
+    }
     let cmd = peer_args(verb, args)?;
     let (op, m) = crate::cli::leaf(&cmd);
     let b = claude::metadata::caller()?;
@@ -800,6 +815,7 @@ fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
             &b,
             arguments["input"].clone(),
             call.peer_request.as_deref(),
+            call.direct.as_ref(),
             || recheck(&b),
             || Ok(()),
         ),
@@ -882,8 +898,23 @@ fn peer_command(verb: &str, args: &[&str], arguments: &Value) -> Result<Value> {
 }
 
 pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
+    if crate::cli::quiet_blocked(op, m) {
+        return Err(Error::new(4, crate::cli::QUIET_UNAVAILABLE,
+            "This operation cannot guarantee a quiet desktop. Use th agent --quiet capabilities or a local list or find without --bound or --team. Keep the restriction until interaction is authorized.")
+            .data(json!({"operation":op,"started":false})));
+    }
     if op == "agent.capabilities" {
         return Ok(capabilities::report());
+    }
+    if op == "agent.handoff" {
+        if m.get_flag("open") && !interactive {
+            return Err(Error::new(
+                4,
+                "CLAUDE_HANDOFF_TERMINAL_REQUIRED",
+                "Open from an interactive terminal without --json, --non-interactive or redirected input or output. Use --verify --json to inspect.",
+            ));
+        }
+        return claude::handoff::execute(m);
     }
     if op == "agent.probe" {
         if let Some(bundle) = m.get_one::<String>("bundle") {
@@ -909,6 +940,7 @@ pub fn execute(op: &str, m: &ArgMatches, interactive: bool) -> Result<Value> {
                 &b,
                 input,
                 origin.request(),
+                origin.direct(),
                 || origin.check(&b),
                 || origin.refresh(&b),
             )

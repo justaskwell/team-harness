@@ -15,6 +15,13 @@ pub(crate) fn report() -> Value {
         };
         json!({
             "desktop": name, "mode": mode, "local": support(adapter.is_some()),
+            "interaction":match adapter.filter(|_|mac) {
+                Some(Adapter::NativeQueue) => "registered_conversation",
+                Some(Adapter::ProjectWindow) => "may_affect_foreground",
+                Some(Adapter::ProjectInbox) => "personal_approval",
+                None => "unavailable",
+            },
+            "quiet_delivery":false,
             "invitation":match adapter.filter(|_|mac) {
                 Some(Adapter::NativeQueue) => "attended_desktop",
                 Some(Adapter::ProjectWindow) => "verified_project_link_or_attended",
@@ -29,13 +36,13 @@ pub(crate) fn report() -> Value {
             "ChatGPT Desktop",
             "Codex",
             Some(Adapter::NativeQueue),
-            "Use a supported macOS conversation. Team access needs separate registration.",
+            "Use a registered macOS conversation. Verification can start App Server and require writable Codex state. Register team access separately.",
         ),
         desktop(
             "Gemini Desktop",
             "Project",
             Some(Adapter::ProjectWindow),
-            "Use a supported macOS project window with Swift and Accessibility. Keep the root conversation available. Register separately per team and device.",
+            "Use a supported macOS project window with Swift and Accessibility. Verification can navigate the window and open Settings, even for status. Keep the root conversation available. Register separately per team and device.",
         ),
         desktop(
             "Claude Desktop",
@@ -65,12 +72,15 @@ pub(crate) fn report() -> Value {
     json!({
         "platform": std::env::consts::OS,
         "runtime": "not_checked",
+        "quiet":{"scope":"one_command","operations":crate::cli::QUIET_READS.iter().map(|(id,args)|
+            json!({"id":id,"operation_arguments":args})).collect::<Vec<_>>(),
+            "otherwise":crate::cli::QUIET_UNAVAILABLE},
         "desktops": desktops,
         "runners": [
             {"provider":"codex","independent_check":"separate_approval"},
             {"provider":"agy","independent_check":"blocked"},
             {"provider":"claude","independent_check":"separate_approval"}
         ],
-        "handoff": "Any desktop can lead a review of approved material. Use th doctor for project and Skill sources. A relayed answer carries no verified identity or permission.",
+        "handoff": "Any desktop can lead a review of approved material. Use th doctor for project and Skill sources. A relayed answer carries no verified identity or permission. On macOS see th agent handoff claude --help to continue a stopped local CLI session in Desktop Code.",
     })
 }

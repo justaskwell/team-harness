@@ -34,7 +34,8 @@ fn discovery_is_offline_and_covers_the_parser() {
     let home = dir.path();
     let doc = check(home, &["schema"], 0);
     let entries = doc["data"]["operations"].as_array().unwrap();
-    assert_eq!(entries.len(), 73);
+    assert_eq!(entries.len(), 84);
+    assert!(entries.iter().any(|op| op["id"] == "agent.handoff"));
     let report = entries
         .iter()
         .find(|row| row["id"] == "agent.capabilities")
@@ -191,7 +192,11 @@ fn operations_describe_actual_targets_and_symmetric_conflicts() {
                 && !id.starts_with("daemon.")
                 && !matches!(
                     id,
-                    "init" | "workspace.forget" | "operator.seed" | "operator.bootstrap"
+                    "init"
+                        | "workspace.forget"
+                        | "operator.seed"
+                        | "operator.bootstrap"
+                        | "job.routes"
                 )
         );
         if id == "schedule.add" {
@@ -252,6 +257,7 @@ fn old_and_new_unattended_forms_match_the_parser() {
         let reviewed = matches!(
             id,
             "publish"
+                | "job.submit"
                 | "schedule.enable"
                 | "schedule.run"
                 | "member.revoke"
@@ -291,7 +297,7 @@ fn old_and_new_unattended_forms_match_the_parser() {
             }
         }
         if reviewed {
-            assert_eq!(has("dry-run"), id == "publish");
+            assert_eq!(has("dry-run"), matches!(id, "publish" | "job.submit"));
             assert_eq!(
                 op["unattended_forms"][1]["required"],
                 serde_json::json!(["confirm"])
@@ -324,6 +330,55 @@ fn old_and_new_unattended_forms_match_the_parser() {
     ] {
         check(home, args, 2);
     }
+    assert!(home.read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn jobs_require_one_explicit_action_and_a_scoped_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let doc = check(home, &["schema", "job"], 0);
+    let entries = doc["data"]["operations"].as_array().unwrap();
+    assert_eq!(entries.len(), 10);
+    for row in entries {
+        let id = row["id"].as_str().unwrap();
+        assert_eq!(row["authority"], "local");
+        assert_eq!(row["workspace_required"], id != "job.routes");
+        assert_eq!(
+            row["effect"] == "inspect",
+            !matches!(
+                id,
+                "job.submit" | "job.cancel" | "job.start" | "job.stop" | "job.correct"
+            )
+        );
+    }
+    let op = entries.iter().find(|v| v["id"] == "job.submit").unwrap();
+    assert_eq!(op["stdin"]["max_bytes"], 65536);
+    assert_eq!(op["stdin"]["schema"]["additionalProperties"], false);
+    let fields = &op["stdin"]["schema"]["properties"];
+    assert_eq!(fields["history"]["default"], "temporary");
+    assert_eq!(fields["timeout"]["minimum"], 15);
+    assert_eq!(fields["timeout"]["maximum"], 900);
+    let input = &op["stdin"]["schema"];
+    assert_eq!(input["else"]["properties"]["timeout"]["maximum"], 180);
+    assert_eq!(input["then"]["properties"]["timeout"]["minimum"], 30);
+    assert_eq!(op["hard_spend_cap"], false);
+    let token = "55140411-ca77-4d11-9f5b-e657b4e99eda";
+    for args in [
+        &["job", "submit"][..],
+        &["job", "submit", "--apply"],
+        &["job", "submit", "--review", "--dry-run"],
+        &["job", "submit", "--review", "--confirm", token],
+        &["job", "submit", "--dry-run", "--confirm", token],
+        &["job", "submit", "--confirm", "not-an-id"],
+        &["job", "open", "00000000-0000-0000-0000-000000000000"],
+    ] {
+        assert_eq!(check(home, args, 2)["code"], "INVALID_ARGUMENT");
+    }
+    assert_eq!(
+        check(home, &["job", "routes", "--workspace", "."], 2)["code"],
+        "INVALID_TARGET"
+    );
     assert!(home.read_dir().unwrap().next().is_none());
 }
 

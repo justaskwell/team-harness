@@ -1,9 +1,9 @@
 # Command reference
 
-Generated from this checkout's `th 0.6.16` build with `scripts/command_reference.py`. Installed releases may differ.
+Generated from this checkout's `th 0.6.17` build with `scripts/command_reference.py`. Installed releases may differ.
 Use `th --help` for groups, `th <command> --help` for syntax and `th schema <command> --json` for arguments, defaults and conflicts.
 
-Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget`, `operator`, `daemon`, `agent` and user-wide readiness checks. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
+Use `--workspace <directory>` to select an initialized root except for `init`, `workspace forget`, `operator`, `daemon`, `agent`, `job routes` and user-wide readiness checks. Use `--non-interactive` to disable prompts or `--json` to also request a single machine-readable result. Neither option grants permission.
 
 For a paged result, pass the returned cursor to `--cursor` with the same query. Restart the inspection if its input changes.
 
@@ -146,6 +146,71 @@ Inspect recent runs, including reported coverage and verification needs, newest 
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page
 
+### th job routes
+
+Inspect independent execution options offline.
+
+### th job list
+
+List this workspace's private jobs.
+
+- `--limit` — Rows per page (default 50)
+- `--cursor` — Opaque position from the previous page
+
+### th job submit
+
+Preview, review or confirm one independent text job.
+
+- `--dry-run` — Preview one request from stdin without saving it or checking the account
+- `--review` — Check eligibility and save the request from stdin without starting a turn
+- `--confirm` — Authorize the saved job with its review UUID. Omit stdin
+
+### th job start
+
+Release the approved first turn in a waiting Claude session.
+
+- `<job_id>` — Job UUID from the original request
+
+### th job stop
+
+Request interruption of one active Claude turn.
+
+- `<job_id>` — Job UUID from the original request
+- `--turn` — Exact turn number from job status, from 1 to 8
+
+### th job correct
+
+Request a new turn on the same idle Claude session.
+
+- `<job_id>` — Job UUID from the original request
+- `--turn` — Exact turn number from job status, from 1 to 8
+- `--request-id` — A new UUID for this correction. Reuse it only for the identical request
+
+### th job status
+
+Inspect the saved job state without waking the worker.
+
+- `<job_id>` — Job UUID from the original request
+
+### th job result
+
+Read the private result and available usage for one job.
+
+- `<job_id>` — Job UUID from the original request
+
+### th job cancel
+
+Request cancellation and preserve the job and any saved result.
+
+- `<job_id>` — Job UUID from the original request
+
+### th job open
+
+Show exact native recovery guidance without launching or resuming a session.
+
+- `<job_id>` — Job UUID from the original request
+- `--verify` — Check the active Claude session or completed Codex history. Can contact the provider. Never opens Desktop or takes control
+
 ### th daemon status
 
 Inspect startup, manager state, readiness, tasks and mailbox checks.
@@ -174,9 +239,29 @@ Stop now and turn off automatic startup, keeping all approvals.
 
 Serve local and team peer tools for a verified Claude Desktop Code session.
 
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
+
 ### th agent autopilot
 
 Coordinate a local run from one JSON object on stdin.
+
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
+
+### th agent handoff
+
+Continue a stopped Claude Code CLI session in the local macOS Desktop.
+
+- `<desktop>` — Desktop to open (`claude`)
+- `<session>` — Exact CLI session UUID. Reserve a fresh UUID for --prepare
+- `--project` — Original absolute project directory. Defaults to the current directory
+- `--profile` — Explicit private CLI configuration directory. Defaults to ~/.claude
+- `--binary` — Absolute signed Claude Code executable. Defaults to Desktop’s local Code binary
+- `--prepare` — Before the first CLI turn, share one new private project history with Desktop
+- `--open` — Request Desktop once in an interactive terminal. May activate a window
+- `--retry` — With --open, explicitly retry only after confirming the previous attempt had no effect
+- `--verify` — Inspect the pinned history, live Desktop binding and subsequent turn without launching
+- `--release` — Withdraw only the prepared project link when both writers have stopped
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent probe
 
@@ -186,12 +271,14 @@ Check Claude Chat, a Claude Code channel or a signed Zed installation.
 - `--bundle` — Absolute Zed.app path for a read-only CLI capability check
 - `--conversation` — Expected Claude Chat UUID
 - `--channel-stdio` — Serve a one-shot synthetic Claude Code channel check over MCP stdio
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent capabilities
 
 Compare desktop conversation support and independent runners offline.
 
 - `--mcp-stdio` — Serve only th_capabilities over local MCP stdio until EOF
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent register
 
@@ -203,6 +290,7 @@ Allow local wake-up of a ChatGPT or Gemini Desktop conversation. Automatic turns
 - `--charter` — Responsibility, required on local enrollment and replacement
 - `--doing` — Describe current activity locally
 - `--replace` — Expected previous revision when changing conversations
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent unregister
 
@@ -211,6 +299,7 @@ Retire this binding and all team access or withdraw one team only.
 - `--team` — Team connection alias or ID for ChatGPT via Codex or Gemini Desktop
 - `<name>` — Stable local name
 - `--revision` — Require the expected registration revision
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent list
 
@@ -221,6 +310,7 @@ List local registrations across projects without starting a desktop or daemon.
 - `--bound` — Only current bindings of this verified registered conversation
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent find
 
@@ -233,6 +323,7 @@ Search by responsibility, name, project or activity.
 - `--bound` — Only current bindings of this verified registered conversation
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent invite
 
@@ -248,6 +339,7 @@ Invite one or more local desktop collaborators from this registered conversation
 - `--blind` — Require independent new context. Block when isolation cannot be verified
 - `--temporary` — Do not save new preferences. Registrations have their own lifetime
 - `--dry-run` — Inspect the plan without opening targets, saving or sending
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent ask
 
@@ -258,6 +350,7 @@ Save a question for a verified peer and notify the daemon.
 - `--desktop` — Local desktop for this conversation (`chatgpt`, `gemini`, `claude`)
 - `<text>` — Up to 8192 UTF-8 bytes, or - for stdin
 - `--request-id` — Stable UUID for an idempotent submission
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent tell
 
@@ -268,6 +361,7 @@ Save a one-way notice and notify the daemon.
 - `--desktop` — Local desktop for this conversation (`chatgpt`, `gemini`, `claude`)
 - `<text>` — Up to 8192 UTF-8 bytes, or - for stdin
 - `--request-id` — Stable UUID for an idempotent submission
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent reply
 
@@ -277,6 +371,7 @@ Return a finding or blocker to the original caller.
 - `<text>` — Up to 8192 UTF-8 bytes, or - for stdin
 - `--committed-attempt` — Stopped question attempt ID. Return an already committed result after verifying its receipt in the original conversation's interactive terminal
 - `--outcome` — How the question was resolved (`answered`, `blocked`, `declined`)
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent inbox
 
@@ -284,18 +379,21 @@ Inspect saved exchanges addressed to or from this conversation.
 
 - `--limit` — Rows per page (default 50)
 - `--cursor` — Opaque position from the previous page
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent status
 
 Inspect a saved invitation or exchange and any paused delivery.
 
 - `<id>` — Request UUID from the original receipt
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent cancel
 
 Withdraw a request while retaining evidence of earlier effects.
 
 - `<id>` — Request UUID from the original receipt
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th agent recover
 
@@ -303,6 +401,7 @@ Resume a missing invitation or exchange step without clearing a stop.
 
 - `<id>` — Request UUID from the original receipt
 - `--retry-stopped` — Stopped attempt ID. Requires verified no-effect evidence and one-time approval in a personal terminal
+- `--quiet` — Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify
 
 ### th cleanup
 

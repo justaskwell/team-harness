@@ -4,6 +4,7 @@ mod cli;
 mod daemon;
 mod guidance;
 mod identity;
+mod job;
 mod output;
 mod resources;
 mod review;
@@ -53,15 +54,15 @@ fn execute(m: &ArgMatches) -> Result<Value> {
             "This command does not accept --workspace",
         ));
     }
-    if op.starts_with("daemon.") {
-        return daemon::control(op);
-    }
-    if op.starts_with("agent.") {
-        return agent::execute(op, m, interactive);
+    match op.split_once('.') {
+        Some(("job", "routes")) => return Ok(job::routes()),
+        Some(("daemon", _)) => return daemon::control(op),
+        Some(("agent", _)) => return agent::execute(op, m, interactive),
+        _ => (),
     }
     if op == "status"
         && let Some(id) = m.get_one::<String>("for")
-        && (id.starts_with("agent.") || id.starts_with("daemon."))
+        && (id == "job.routes" || id.starts_with("agent.") || id.starts_with("daemon."))
     {
         if explicit.is_some() {
             return Err(Error::input(
@@ -142,6 +143,9 @@ fn execute(m: &ArgMatches) -> Result<Value> {
     workspace_op(op, m, &w, interactive)
 }
 fn workspace_op(op: &str, m: &ArgMatches, w: &Workspace, interactive: bool) -> Result<Value> {
+    if op.starts_with("job.") {
+        return job::run(op, m, w);
+    }
     if op == "workspace.fill" {
         let dry = m.get_flag("dry-run");
         let _guard = if dry { w.read_locked()? } else { w.locked()? };
@@ -282,6 +286,7 @@ fn needs_root(id: &str) -> bool {
             | "skill.uninstall"
     ) || id.starts_with("repo.")
         || id.starts_with("schedule.")
+        || (id.starts_with("job.") && id != "job.routes")
         || secret_commands::handles(id)
 }
 fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
@@ -336,12 +341,14 @@ fn readiness(id: &str, w: Option<&Workspace>) -> Result<Value> {
         && let Err(e) = agent::readiness(id)
     {
         let next = match e.code.as_str() {
+            _ if id == "agent.handoff" => "th agent handoff --help",
             "AGENT_HOST_PERMISSION_REQUIRED"
             | "AGENT_HOST_STATE_UNAVAILABLE"
             | "AGENT_HOST_UNSUPPORTED" => &e.message,
             _ => "agent.find",
         };
-        report.add(&e.code, true, Some(next), true);
+        let unknown = e.code == "CLAUDE_HANDOFF_TARGET_REQUIRED";
+        report.add(&e.code, !unknown, Some(next), !unknown);
     }
     if id.starts_with("daemon.")
         && id != "daemon.status"
@@ -380,6 +387,17 @@ fn internal(args: &[std::ffi::OsString]) -> ExitCode {
         _ => ExitCode::from(2),
     }
 }
+fn is_job(args: &[std::ffi::OsString]) -> bool {
+    let mut words = args.iter().skip(1);
+    while let Some(arg) = words.next() {
+        if arg == "--workspace" {
+            words.next();
+        } else if !arg.as_encoded_bytes().starts_with(b"-") {
+            return arg == "job";
+        }
+    }
+    false
+}
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().collect();
     if args
@@ -396,9 +414,13 @@ fn main() -> ExitCode {
         .iter()
         .take_while(|a| *a != "--")
         .any(|a| a == "--dry-run");
-    let inspect = dry
+    let inspect = is_job(&args)
+        || dry
         || args.iter().take_while(|a| *a != "--").any(|a| {
-            a == "--review" || a == "--for" || a.as_encoded_bytes().starts_with(b"--for=")
+            a == "--quiet"
+                || a == "--review"
+                || a == "--for"
+                || a.as_encoded_bytes().starts_with(b"--for=")
         });
     if !inspect && update::startup(&args) {
         return ExitCode::SUCCESS;

@@ -1,5 +1,7 @@
 //! A one-task local contract. Host reasoning supplies the interpretation.
 //! A plan fingerprint detects drift. It cannot substitute for user permission.
+mod answer;
+pub(super) use answer::Direct;
 mod decisions;
 mod dispatch;
 mod roster;
@@ -67,6 +69,15 @@ enum Command {
         decision: decisions::Decision,
         basis: String,
     },
+    Present {
+        version: u64,
+        question_id: String,
+    },
+    Answer {
+        version: u64,
+        question_id: String,
+        text: String,
+    },
     Assess {
         version: u64,
         verdict: decisions::Verdict,
@@ -87,6 +98,7 @@ enum State {
     Stopped,
     DiscussionOnly,
     WaitingForUser,
+    ReconcileWriter,
     Finished,
     Ended,
 }
@@ -166,6 +178,25 @@ impl Task {
         }
         roster::validate(reg, &self.owner, &self.members)
     }
+    fn restrict(&mut self, actor: &Pin, next: State) -> Result<()> {
+        if actor != &self.owner && !self.lead(&actor.id) {
+            return Err(denied());
+        }
+        if self.state != next {
+            if !(matches!(
+                self.state,
+                State::Active | State::WaitingForUser | State::ReconcileWriter
+            ) || self.state == State::DiscussionOnly && next == State::Stopped)
+            {
+                return Err(conflict());
+            }
+            self.mode = Mode::Discuss;
+            self.state = next;
+            self.version += 1;
+        }
+        Ok(())
+    }
+
     fn view(&self, reg: &Registry) -> Value {
         let members: Vec<_> = self
             .members
@@ -182,7 +213,7 @@ impl Task {
         json!({"run":self.run,"state":self.state,"version":self.version,"goal":self.goal,"mode":self.mode,
             "criteria":self.criteria,"members":members,"remaining":self.remaining,
             "events":self.events,"review":self.review,"requests":requests,
-            "effects":"Check prior effects in the original hosts. Queued inputs and running processes can survive a stop."})
+            "effects":self.effects(reg)})
     }
 }
 
@@ -294,13 +325,46 @@ pub(super) fn inspect_closed(reg: &Registry, r: &Record, reply: bool) -> bool {
     })
 }
 
+fn admitted(
+    mut input: Value,
+    registry: &Registry,
+    actor: &Pin,
+    origin: Option<&str>,
+) -> Result<(Task, Command, Option<String>)> {
+    let id = parse(
+        input
+            .as_object_mut()
+            .and_then(|o| o.remove("run"))
+            .as_ref()
+            .and_then(Value::as_str)
+            .ok_or_else(invalid)?,
+    )?;
+    let command: Command = serde_json::from_value(input).map_err(|_| invalid())?;
+    let task = load(&id)?;
+    if !task.participant(actor) {
+        return Err(denied());
+    }
+    let mut reply = None;
+    if let Some(source) = origin {
+        let r = Record::get(source)?;
+        if r.answer.is_some() && r.sender.as_ref() == Some(&actor.binding) {
+            reply = Some(source.to_owned());
+        }
+        if r.autopilot.as_deref() != Some(id.as_str()) || !registry.authorized(&r) {
+            return Err(denied());
+        }
+    }
+    Ok((task, command, reply))
+}
+
 // The registry lock orders scope changes, membership and admission. Release it
 // before using Send's registry -> request lock path. The worker rechecks the
 // reservation, pins and version even after a successful save.
 pub(super) fn run(
     b: &Binding,
-    mut input: Value,
+    input: Value,
     origin: Option<&str>,
+    direct: Option<&Direct>,
     check: impl Fn() -> Result<()>,
     refresh: impl Fn() -> Result<()>,
 ) -> Result<Value> {
@@ -314,55 +378,17 @@ pub(super) fn run(
         }
         return make_plan(&registry, actor, input.clone(), action == "plan", check);
     }
-    let id = parse(
-        input
-            .as_object_mut()
-            .and_then(|o| o.remove("run"))
-            .as_ref()
-            .and_then(Value::as_str)
-            .ok_or_else(invalid)?,
-    )?;
-    let command: Command = serde_json::from_value(input).map_err(|_| invalid())?;
-    let mut task = load(&id)?;
-    if !task.participant(&actor) {
-        return Err(denied());
-    }
-    let mut reply = None;
-    if let Some(source) = origin {
-        let r = Record::get(source)?;
-        if r.answer.is_some() && r.sender.as_ref() == Some(b) {
-            reply = Some(source.to_owned());
-        }
-        if r.autopilot.as_deref() != Some(id.as_str()) || !registry.authorized(&r) {
-            return Err(denied());
-        }
-    }
+    let (mut task, command, reply) = admitted(input, &registry, &actor, origin)?;
+    // The same direct, single-text input requirement applies to both sides
+    // of a question. A queued prompt cannot claim the user's next reply.
+    let direct = direct.filter(|input| origin.is_none() && input.body.is_some());
     match command {
         Command::Status {} => {
             check()?;
             return Ok(task.view(&registry));
         }
-        Command::Stop {} | Command::Narrow {} => {
-            if actor != task.owner && !task.lead(&actor.id) {
-                return Err(denied());
-            }
-            let next = if matches!(command, Command::Stop {}) {
-                State::Stopped
-            } else {
-                State::DiscussionOnly
-            };
-            if task.state != next {
-                if !(task.state == State::Active
-                    || task.state == State::WaitingForUser
-                    || task.state == State::DiscussionOnly && next == State::Stopped)
-                {
-                    return Err(conflict());
-                }
-                task.mode = Mode::Discuss;
-                task.state = next;
-                task.version += 1;
-            }
-        }
+        Command::Stop {} => task.restrict(&actor, State::Stopped)?,
+        Command::Narrow {} => task.restrict(&actor, State::DiscussionOnly)?,
         Command::Decide {
             version,
             decision,
@@ -371,6 +397,31 @@ pub(super) fn run(
             task.require(&registry, version)?;
             task.decide(&actor.id, decision, basis)?;
             task.deciding_reply = reply;
+        }
+        Command::Present {
+            version,
+            question_id,
+        } => {
+            let input = task.contact(&actor, direct)?;
+            roster::validate(&registry, &task.owner, &task.members)?;
+            if task.version != version || task.question_id() != Some(&question_id) {
+                return Err(conflict());
+            }
+            check()?;
+            task.present(input, &question_id)?;
+            return Ok(task.view(&registry));
+        }
+        Command::Answer {
+            version,
+            question_id,
+            text,
+        } => {
+            let input = task.contact(&actor, direct)?;
+            roster::validate(&registry, &task.owner, &task.members)?;
+            if !task.answer(input, version, &question_id, text)? {
+                check()?;
+                return Ok(task.view(&registry));
+            }
         }
         Command::Assess {
             version,
@@ -392,12 +443,18 @@ pub(super) fn run(
             check()?;
             task.save()?;
             drop(guard);
-            let r = send.save_scoped(Some(id.clone()), |_| check(), refresh)?;
+            let r = send.save_scoped(Some(task.run.clone()), |_| check(), refresh)?;
             crate::daemon::notify_agent(r.id());
-            return Ok(load(&id)?.view(&Registry::load()?));
+            return Ok(load(&task.run)?.view(&Registry::load()?));
         }
     }
     check()?;
     task.save()?;
+    if actor == task.owner
+        && let Some(input) = direct
+        && let Some(question) = task.question_id()
+    {
+        task.present(input, question)?;
+    }
     Ok(task.view(&registry))
 }

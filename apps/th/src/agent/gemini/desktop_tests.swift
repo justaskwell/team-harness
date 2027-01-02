@@ -110,8 +110,17 @@ let ordinary = try checkOrigin(live, "Private project instruction")
 let unchanged = try checkOrigin(live + [""], "Private project instruction")
 let changed = try checkOrigin(live, "Different request")
 let later = try checkOrigin(done + live, "Private project instruction")
-precondition(ordinary.hasPrefix("ordinary:") && ordinary.count == 73)
+precondition(ordinary.hasPrefix("ordinary:") && ordinary.count == 124)
 precondition(ordinary == unchanged && changed != ordinary && later != ordinary)
+let userReply = try autopilotOrigin(done + live, failedButton: { _ in false }) {
+    $0 == 1 ? "Private project instruction" : "Use a dash"
+}
+let proof = userReply.split(separator: ":")
+let replyDigest = SHA256.hash(data: Data("Use a dash".utf8)).map { String(format: "%02x", $0) }.joined()
+precondition(proof.count == 4 && proof[2] == ordinary.split(separator: ":")[1])
+precondition(proof[3] == replyDigest && !userReply.contains("Private"))
+let interruptedOrigin = try checkOrigin(interrupted + live, "Use a dash")
+precondition(interruptedOrigin.split(separator: ":")[2] == "-")
 for kind in ["Question", "Reply"] {
     let body = "[th] local " + kind + " " + threadID + " (attempt " + projectID + ")"
     let origin = try checkOrigin(live, body)

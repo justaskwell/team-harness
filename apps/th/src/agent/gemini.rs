@@ -315,8 +315,17 @@ fn origin(state: &str) -> Result<AutopilotOrigin> {
     if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(denied());
     }
-    if kind == "ordinary" {
-        return Ok(AutopilotOrigin::Direct(digest.into()));
+    if let Some(pair) = kind.strip_prefix("ordinary:") {
+        let (turn, previous) = pair.split_once(':').ok_or_else(denied)?;
+        let valid = |v: &str| v.len() == 48 && v.bytes().all(|b| b.is_ascii_hexdigit());
+        if !valid(turn) || !(previous == "-" || valid(previous)) {
+            return Err(denied());
+        }
+        return Ok(AutopilotOrigin::Direct(super::autopilot::Direct {
+            turn: turn.into(),
+            previous: (previous != "-").then(|| previous.into()),
+            body: Some(digest.into()),
+        }));
     }
     let id = kind
         .strip_prefix("peer:")
@@ -814,7 +823,12 @@ mod tests {
         let id = super::super::store::uuid();
         let hash = "a".repeat(64);
         assert!(
-            origin(&format!("ordinary:{hash}")).unwrap() == AutopilotOrigin::Direct(hash.clone())
+            origin(&format!("ordinary:{}:-:{hash}", &hash[..48])).unwrap()
+                == AutopilotOrigin::Direct(super::super::autopilot::Direct {
+                    turn: hash[..48].into(),
+                    previous: None,
+                    body: Some(hash.clone())
+                })
         );
         assert!(
             origin(&format!("peer:{id}:{hash}")).unwrap()

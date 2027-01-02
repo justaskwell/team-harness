@@ -120,7 +120,9 @@ impl Task {
                     return r.response.as_ref().is_some_and(|a| a.submitted);
                 }
                 // Leadership is a task assignment. Other questions concern a single sample.
-                (q.purpose == Purpose::Coordinate || q.version == self.version)
+                (q.version == self.version
+                    || q.purpose == Purpose::Coordinate
+                        && !self.events.iter().any(|e| e.pauses(q.version)))
                     && self.route(&q.from, &q.to, q.purpose).is_ok()
             })
     }

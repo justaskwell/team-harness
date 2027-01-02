@@ -1,6 +1,7 @@
 //! Separate visible Chat diagnostics from the local Code inbox and MCP host.
+pub(super) mod handoff;
 pub(super) mod inbox;
-pub(super) mod metadata;
+pub(crate) mod metadata;
 use crate::{Error, Result, runtime, workspace};
 use serde_json::{Value, json};
 use std::process::{Command, Stdio};

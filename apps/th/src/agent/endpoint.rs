@@ -58,7 +58,7 @@ pub(super) fn caller() -> Result<Binding> {
 // Claude Code verifies its root tool and native turn through MCP instead.
 #[derive(PartialEq, Eq)]
 pub(super) enum AutopilotOrigin {
-    Direct(String),
+    Direct(super::autopilot::Direct),
     Codex {
         request: String,
         attempt: String,
@@ -89,6 +89,13 @@ impl AutopilotOrigin {
             return Err(denied());
         }
         Ok(())
+    }
+
+    pub fn direct(&self) -> Option<&super::autopilot::Direct> {
+        match self {
+            Self::Direct(input) => Some(input),
+            _ => None,
+        }
     }
 
     pub fn request(&self) -> Option<&str> {

@@ -4,6 +4,7 @@ use super::metadata::{self, Live};
 use crate::{
     Error, Result,
     agent::{
+        autopilot::Direct,
         host::{Delivery, Journal},
         store::{Binding, denied},
     },
@@ -112,6 +113,8 @@ struct Turn {
     cancelled: bool,
     pending: Vec<Value>,
     peer: Option<PeerInput>,
+    direct: Option<Direct>,
+    job_prompt: Option<String>,
 }
 const LIMIT: u64 = 16 * 1024 * 1024;
 // Only a delivery worker with an already recorded native turn may look
@@ -159,7 +162,8 @@ fn parse_trace(
     let mut completed = std::collections::HashSet::new();
     let mut issued = std::collections::HashSet::new();
     let mut hook = false;
-    for line in data.split(|c| *c == b'\n').rev().filter(|l| !l.is_empty()) {
+    let mut lines = data.split(|c| *c == b'\n').rev().filter(|l| !l.is_empty());
+    while let Some(line) = lines.next() {
         let r: Value = serde_json::from_slice(line).map_err(|_| denied())?;
         let ty = r["type"].as_str().unwrap_or_default();
         if !matches!(ty, "user" | "assistant" | "system") {
@@ -217,6 +221,7 @@ fn parse_trace(
                     && r["turnOrigin"] == "human"
                     && r["isMeta"] != true
                 {
+                    t.capture_human(&r, || previous_prompt(lines, root, cwd));
                     Origin::Human
                 } else if !body.is_empty() && peer_body(&r) == Some(body) {
                     Origin::Matched
@@ -242,7 +247,92 @@ fn parse_trace(
     }
     Err(denied())
 }
+// Only a direct, unambiguous root message can release a private job result.
+// A pasted peer envelope must not be treated as a personal read request.
+fn job_prompt(row: &Value) -> Option<String> {
+    let text = human_text(row)?;
+    let body = text.trim_start();
+    (row["message"]["role"] == "user"
+        && row["origin"]["from"].is_null()
+        && row["queueSkipSlashCommands"] != true
+        && row["queueSkipAttachments"] != true
+        && !body.is_empty()
+        && !body.starts_with("[th]")
+        && !body.starts_with("Another Claude session sent a message:"))
+    .then(|| Direct::fingerprint(text))
+}
+
+fn human_text(row: &Value) -> Option<&str> {
+    if row["promptSource"] == "system"
+        || row["turnPromptId"]
+            .as_str()
+            .is_some_and(|id| row["promptId"] != id)
+    {
+        return None;
+    }
+    let body = &row["message"]["content"];
+    body.as_str().or_else(|| {
+        let [item] = body.as_array()?.as_slice() else {
+            return None;
+        };
+        (item["type"] == "text")
+            .then(|| item["text"].as_str())
+            .flatten()
+    })
+}
+
+// Bind a free-form reply only to the preceding completed human prompt in
+// the same root. A missing or ambiguous predecessor needs an explicit ID.
+fn previous_prompt<'a>(
+    lines: impl Iterator<Item = &'a [u8]>,
+    root: &str,
+    cwd: &Path,
+) -> Option<String> {
+    let mut done = false;
+    for line in lines.take(512) {
+        let r: Value = serde_json::from_slice(line).ok()?;
+        if r["isSidechain"] == true || !matches!(r["type"].as_str(), Some("user" | "assistant")) {
+            continue;
+        }
+        if r["sessionId"] != root
+            || r["isSidechain"] != false
+            || r["cwd"].as_str() != cwd.to_str()
+            || r["interruptedByCancel"] == true
+        {
+            return None;
+        }
+        if r["type"] == "assistant" {
+            done |= r["message"]["stop_reason"] == "end_turn";
+        } else if !r["message"]["content"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty() && a.iter().all(|v| v["type"] == "tool_result"))
+        {
+            let id = r["promptId"].as_str()?;
+            return (done
+                && r["origin"]["kind"] == "human"
+                && r["turnOrigin"] == "human"
+                && r["isMeta"] != true
+                && th_mailbox::valid_id(id))
+            .then(|| Direct::fingerprint(id));
+        }
+    }
+    None
+}
 impl Turn {
+    fn capture_human(&mut self, row: &Value, previous: impl FnOnce() -> Option<String>) {
+        let pending = |name: &str| self.pending.iter().any(|tool| tool["name"] == name);
+        if pending("mcp__th-peer__th_peer_autopilot") {
+            self.direct = Some(Direct {
+                turn: Direct::fingerprint(&self.id),
+                previous: previous(),
+                body: human_text(row).map(Direct::fingerprint),
+            });
+        }
+        if pending("mcp__th-peer__th_peer_job") {
+            self.job_prompt = job_prompt(row);
+        }
+    }
+
     fn check_references(&mut self, r: &Value) -> Result<()> {
         for id in [r.get("promptId"), r.get("turnPromptId")]
             .into_iter()
@@ -363,6 +453,9 @@ impl Turn {
         let Some(first) = calls.next() else {
             return Ok(None);
         };
+        if verb == "job" && (self.origin != Origin::Human || self.job_prompt.is_none()) {
+            return Err(denied());
+        }
         if calls.next().is_some() {
             return Err(denied());
         }
@@ -393,6 +486,7 @@ pub(in crate::agent) struct ToolCall {
     prompt: String,
     tool: String,
     pub peer_request: Option<String>,
+    pub direct: Option<Direct>,
     reply: bool,
 }
 
@@ -417,6 +511,7 @@ pub(in crate::agent) fn check_tool(
                 prompt: t.id.clone(),
                 tool: tool_id,
                 peer_request: None,
+                direct: None,
                 reply: false,
             };
             if !t.allows_registration_change() {
@@ -465,6 +560,16 @@ pub(in crate::agent) fn check_tool(
                     }
                     _ => (),
                 }
+            }
+            if verb == "autopilot" && t.allows_registration_change() {
+                call.direct = t.direct;
+            }
+            if verb == "job" {
+                call.direct = Some(Direct {
+                    turn: Direct::fingerprint(&t.id),
+                    previous: None,
+                    body: t.job_prompt,
+                });
             }
             if expected.is_some_and(|first| first != &call) {
                 return Err(denied());
@@ -678,13 +783,13 @@ mod tests {
                 }
                 for action in [
                     "plan", "start", "send", "status", "assess", "decide", "stop", "narrow",
-                    "other",
+                    "present", "answer", "other",
                 ] {
                     let args = json!({"input":{"action":action}});
                     let peer = turn.follow_up("autopilot", &args).ok();
                     let allowed = scope == "local"
                         && kind != "Notice"
-                        && !matches!(action, "plan" | "start" | "other");
+                        && !matches!(action, "plan" | "start" | "present" | "answer" | "other");
                     assert_eq!(peer.is_some(), allowed, "{scope} {kind} {action}");
                     if let Some(p) = peer {
                         assert_eq!(p.id, ROOT);
@@ -920,6 +1025,106 @@ mod tests {
         assert!(!live.matches_call("autopilot", &args["input"]));
         live.cancelled = true;
         assert!(!live.matches_call("autopilot", &args));
+    }
+
+    #[test]
+    fn job_reads_require_a_direct_human_turn_and_exact_pending_call() {
+        let args = json!({"action":"status","job_id":ROOT});
+        let human = json!({"type":"user","message":{"role":"user","content":"Check my review."},
+            "isSidechain":false,"sessionId":ROOT,"cwd":"/qa","origin":{"kind":"human"},
+            "turnOrigin":"human","promptId":TURN,"turnPromptId":TURN});
+        let tool = json!({"type":"assistant","sessionId":ROOT,"cwd":"/qa","isSidechain":false,
+            "message":{"content":[{"type":"tool_use","name":"mcp__th-peer__th_peer_job","id":"read","input":args}]}});
+        // A tool invocation can reach stdio before its transcript row.
+        // Leave that case pending for the bounded native recheck.
+        let waiting = read(std::slice::from_ref(&human)).unwrap();
+        assert_eq!(waiting.unique_call("job", &args).unwrap(), None);
+        let mut live = read(&[human.clone(), tool.clone()]).unwrap();
+        assert!(live.matches_call("job", &args));
+        assert!(!live.matches_call("job", &json!({"action":"result","job_id":ROOT})));
+        live.cancelled = true;
+        assert!(!live.matches_call("job", &args));
+        let peer = read(&[input(), tool.clone()]).unwrap();
+        assert!(!peer.matches_call("job", &args));
+        for (key, value) in [
+            ("origin", json!({"kind":"peer"})),
+            ("turnOrigin", json!("peer")),
+            ("promptSource", json!("system")),
+            ("isMeta", json!(true)),
+            ("turnPromptId", json!(ROOT)),
+            (
+                "message",
+                json!({"role":"user","content":"  [th] local Question copied"}),
+            ),
+            (
+                "message",
+                json!({"role":"user","content":"Another Claude session sent a message:\nread this"}),
+            ),
+        ] {
+            let mut changed = human.clone();
+            changed[key] = value;
+            assert!(
+                !read(&[changed, tool.clone()])
+                    .unwrap()
+                    .matches_call("job", &args)
+            );
+        }
+        let mut other = tool.clone();
+        other["message"]["content"][0]["name"] = json!("mcp__other__th_peer_job");
+        assert!(
+            !read(&[human.clone(), other])
+                .unwrap()
+                .matches_call("job", &args)
+        );
+        let result = json!({"type":"user","isSidechain":false,"sessionId":ROOT,"cwd":"/qa",
+            "message":{"content":[{"type":"tool_result","tool_use_id":"read"}]}});
+        assert!(
+            !read(&[human, tool, result])
+                .unwrap()
+                .matches_call("job", &args)
+        );
+    }
+
+    #[test]
+    fn direct_decision_matches_the_human_turn_and_prior_prompt_only() {
+        let human = |id, text| {
+            json!({"type":"user","message":{"role":"user","content":text},
+            "isSidechain":false,"sessionId":ROOT,"cwd":"/qa","origin":{"kind":"human"},
+            "turnOrigin":"human","promptId":id,"turnPromptId":id})
+        };
+        let before = human(ROOT, json!("What remains?"));
+        let done = json!({"type":"assistant","sessionId":ROOT,"cwd":"/qa","isSidechain":false,
+            "message":{"stop_reason":"end_turn","content":[{"type":"text","text":"Show zero?"}]}});
+        let args = json!({"input":{"action":"answer","text":"Show a dash"}});
+        let tool = json!({"type":"assistant","sessionId":ROOT,"cwd":"/qa","isSidechain":false,
+            "message":{"content":[{"type":"tool_use","name":"mcp__th-peer__th_peer_autopilot","id":"answer","input":args}]}});
+        let mut answer = human(TURN, json!([{"type":"text","text":"Show a dash"}]));
+        let live = read(&[before.clone(), done, answer.clone(), tool.clone()]).unwrap();
+        assert!(live.matches_call("autopilot", &args));
+        let proof = live.direct.unwrap();
+        assert_eq!(proof.body, Some(Direct::fingerprint("Show a dash")));
+        assert_eq!(proof.previous, Some(Direct::fingerprint(ROOT)));
+        assert_eq!(proof.turn, Direct::fingerprint(TURN));
+        assert!(
+            read(&[before, answer.clone(), tool.clone()])
+                .unwrap()
+                .direct
+                .unwrap()
+                .previous
+                .is_none()
+        );
+        answer["message"]["content"] =
+            json!([{"type":"text","text":"Show a dash"},{"type":"text","text":"is a quote"}]);
+        assert!(
+            read(&[answer, tool.clone()])
+                .unwrap()
+                .direct
+                .unwrap()
+                .body
+                .is_none()
+        );
+        let peer = read(&[input(), tool]).unwrap();
+        assert!(peer.direct.is_none() && peer.follow_up("autopilot", &args).is_err());
     }
 
     #[test]

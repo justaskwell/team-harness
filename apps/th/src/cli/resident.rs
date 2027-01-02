@@ -13,6 +13,57 @@ pub(super) fn daemon() -> Command {
             command("disable","Stop now and turn off automatic startup, keeping all approvals"),
         ])
 }
+
+pub(crate) const QUIET_UNAVAILABLE: &str = "AGENT_QUIET_UNAVAILABLE";
+
+// Declare the exact read-only subset. New operations and new arguments
+// remain unavailable in quiet mode until their side effects are checked.
+pub(crate) const QUIET_READS: &[(&str, &[&str])] = &[
+    ("agent.capabilities", &["mcp-stdio"]),
+    ("agent.list", &["desktop", "project", "cursor", "limit"]),
+    (
+        "agent.find",
+        &["text", "desktop", "project", "cursor", "limit"],
+    ),
+];
+
+pub(crate) fn quiet_arguments(id: &str) -> Option<&'static [&'static str]> {
+    QUIET_READS
+        .iter()
+        .find(|(key, _)| *key == id)
+        .map(|(_, args)| *args)
+}
+
+pub(crate) fn quiet_blocked(id: &str, m: &clap::ArgMatches) -> bool {
+    id.starts_with("agent.")
+        && m.get_flag("quiet")
+        && !quiet_arguments(id).is_some_and(|args| {
+            m.ids().all(|key| {
+                let field = key.as_str();
+                matches!(field, "quiet" | "json" | "non-interactive")
+                    || args.contains(&field)
+                    || m.value_source(field) == Some(clap::parser::ValueSource::DefaultValue)
+            })
+        })
+}
+
+fn handoff() -> Command {
+    command("handoff","Continue a stopped Claude Code CLI session in the local macOS Desktop")
+                .arg(arg("desktop","Desktop to open").value_parser(["claude"]))
+                .arg(arg("session","Exact CLI session UUID. Reserve a fresh UUID for --prepare").value_parser(super::job::uuid))
+                .arg(opt("project","Original absolute project directory. Defaults to the current directory"))
+                .arg(opt("profile","Explicit private CLI configuration directory. Defaults to ~/.claude"))
+                .arg(opt("binary","Absolute signed Claude Code executable. Defaults to Desktop’s local Code binary").conflicts_with_all(["verify","release"]))
+                .arg(super::flag("prepare","Before the first CLI turn, share one new private project history with Desktop").requires("profile"))
+                .arg(super::flag("open","Request Desktop once in an interactive terminal. May activate a window"))
+                .arg(super::flag("retry","With --open, explicitly retry only after confirming the previous attempt had no effect").requires("open").conflicts_with_all(["prepare","verify","release"]))
+                .arg(super::flag("verify","Inspect the pinned history, live Desktop binding and subsequent turn without launching"))
+                .arg(super::flag("release","Withdraw only the prepared project link when both writers have stopped").requires("profile"))
+                .group(clap::ArgGroup::new("action").args(["prepare","open","verify","release"]).required(true))
+                .after_help("From the original project, stop the CLI writer first, then run th agent handoff claude UUID --open. Run again with --verify after Desktop opens and after your next turn. Native approvals stay in Desktop. No messages, imports or automatic retries.
+For a separate CLI profile use --prepare before starting a fresh project, then use that profile and --session-id UUID in Claude Code. Repeat --profile on each command. See docs/agents.md.")
+}
+
 pub(super) fn agent() -> Command {
     let scope = |c: Command| {
         c.arg(opt(
@@ -54,6 +105,7 @@ pub(super) fn agent() -> Command {
         // Preserve INVALID_TARGET for the inherited option without advertising
         // a way to change the identity of a running conversation.
         .arg(opt("workspace", "Unsupported for conversation commands").global(true).hide(true))
+        .arg(super::flag("quiet","Require an offline read without desktop actions. Only capabilities and local list or find without --bound or --team qualify").global(true))
         .before_help("Check support: th agent capabilities\nLocal directory: th agent list\nInvite reviewers: th agent invite gemini claude --task \"Review this design\"\nFind a peer: th agent find identity\nAsk a question: th agent ask PEER_ID \"What changed?\"\nCheck progress: th agent status REQUEST_ID")
         .after_help("ChatGPT Desktop, Gemini Desktop and Claude Desktop can each lead a review. Registering permits automatic turns and may consume model usage. Peers retain their own permissions. A stopped daemon keeps durable work pending.\nChatGPT via Codex and Gemini Desktop support separate team registration. Claude Desktop Code uses the local Inbox via project MCP. Approve each team and device explicitly. Chat and Cowork require an explicit handoff. See th agent register --help before use.")
         .subcommand_required(true)
@@ -62,6 +114,7 @@ pub(super) fn agent() -> Command {
                 .after_help("Start through project MCP stdio only. Registration requires native approval, permits local automatic turns and can consume model usage. Register separately for each team alias. Terminal and background identities cannot enroll. Use th_peer_autopilot only for a local run. See docs/agents.md."),
             command("autopilot","Coordinate a local run from one JSON object on stdin")
                 .after_help(super::pilot::help()),
+            handoff(),
             command("probe","Check Claude Chat, a Claude Code channel or a signed Zed installation")
                 .arg(arg("desktop","Desktop to inspect").value_parser(["claude","zed"]))
                 .arg(opt("bundle","Absolute Zed.app path for a read-only CLI capability check").required_if_eq("desktop","zed").conflicts_with_all(["conversation","channel-stdio"]))

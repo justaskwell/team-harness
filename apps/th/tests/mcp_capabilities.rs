@@ -7,6 +7,11 @@ use std::{
 
 #[test]
 fn stdio_compares_build_support_without_a_host_or_authority() {
+    compare_offline(&[]);
+    compare_offline(&["--quiet"]);
+}
+
+fn compare_offline(flags: &[&str]) {
     let temp = tempfile::tempdir().unwrap();
     let client = || {
         let mut c = Command::new(env!("CARGO_BIN_EXE_th"));
@@ -16,7 +21,8 @@ fn stdio_compares_build_support_without_a_host_or_authority() {
             .env("CLAUDECODE", "1")
             .env("CODEX_THREAD_ID", "sensitive-thread")
             .current_dir(temp.path())
-            .args(["agent", "capabilities"]);
+            .args(["agent", "capabilities"])
+            .args(flags);
         c
     };
     let one = client().arg("--json").output().unwrap();
@@ -230,7 +236,15 @@ fn channel_probe_is_separate_single_use_and_never_authorizes_a_peer() {
 }
 
 fn check_peer_schema(list: &[Value], home: &std::path::Path) {
-    assert_eq!(list.len(), 10);
+    assert_eq!(list.len(), 11);
+    let job = list.iter().find(|t| t["name"] == "th_peer_job").unwrap();
+    assert_eq!(job["annotations"]["readOnlyHint"], true);
+    assert_eq!(job["inputSchema"]["additionalProperties"], false);
+    assert_eq!(job["inputSchema"]["required"], json!(["action", "job_id"]));
+    assert_eq!(
+        job["inputSchema"]["properties"]["action"]["enum"],
+        json!(["status", "result"])
+    );
     let schema = Command::new(env!("CARGO_BIN_EXE_th"))
         .env_clear()
         .env("HOME", home)
@@ -309,6 +323,8 @@ fn peer_transport_requires_a_native_root_even_with_session_hints() {
         json!({"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"th_peer_autopilot","arguments":{"input":null}}}),
         json!({"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"th_peer_autopilot","arguments":{"input":{"action":"status","run":id}}}}),
         json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"th_peer_autopilot","arguments":{"input":{"action":"start","goal":"private-goal","criteria":["private-test"],"run":id,"proof":"private-input"}}}}),
+        json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"th_peer_job","arguments":{"action":"status","job_id":id}}}),
+        json!({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"th_peer_job","arguments":{"action":"result","job_id":id}}}),
     ] {
         writeln!(input, "{frame}").unwrap();
     }
@@ -331,7 +347,7 @@ fn peer_transport_requires_a_native_root_even_with_session_hints() {
         assert_eq!(invalid["id"], id);
         assert_eq!(invalid["error"]["code"], -32602);
     }
-    for id in 19..=20 {
+    for id in 19..=22 {
         let denied = read();
         assert_eq!(denied["id"], id);
         assert_eq!(denied["result"]["isError"], true);

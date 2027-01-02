@@ -130,6 +130,9 @@ fn rejects_value_arguments_without_echoing_them() {
         &["secret", "set", "--value=synthetic-marker"],
         &["secret", "get", "TOKEN", "--synthetic-marker"],
         &["secret", "synthetic-marker"],
+        &["job", "submit", "--review", "synthetic-marker"],
+        &["job", "submit", "--confirm", "synthetic-marker"],
+        &["job", "cancel", "synthetic-marker"],
         &["agent", "autopilot", "synthetic-marker"],
         &[
             "agent",

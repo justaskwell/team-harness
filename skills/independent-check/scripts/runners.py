@@ -386,14 +386,24 @@ def _claude_args(timeout):
 
 def _claude_event(row, result):
     kind = row.get("type")
+    session = row.get("session_id")
+    if kind == "system" and row.get("subtype") == "ui_invalidate":
+        # Claude Code 2.1.358 can announce a render before init. Bind its
+        # session without treating UI metadata as permission or a model turn.
+        _require(not result["started"] and "render_session" not in result
+                 and row.get("event") == "ui.render" and session
+                 and row.keys() <= {"type", "subtype", "event", "session_id", "uuid", "written_at"}
+                 and all(isinstance(value, str) for value in row.values()))
+        result["render_session"] = session
+        return
     if kind == "system" and row.get("subtype") == "init":
-        _require(not result["started"] and isinstance(row.get("session_id"), str)
-                 and row["session_id"])
+        _require(not result["started"] and isinstance(session, str) and session
+                 and result.get("render_session", session) == session)
         _require(row.get("tools") == [] and row.get("mcp_servers") == []
                  and row.get("permissionMode") == "dontAsk", "RUNNER_PERMISSIONS")
-        result.update(started=True, session=row["session_id"])
+        result.update(started=True, session=session)
         return
-    _require(result["started"] and row.get("session_id") == result["session"])
+    _require(result["started"] and session == result["session"])
     if kind == "rate_limit_event":
         info = row.get("rate_limit_info")
         _require(isinstance(info, dict) and info.get("status") in ("allowed", "allowed_warning"),

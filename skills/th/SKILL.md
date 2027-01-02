@@ -1,7 +1,7 @@
 ---
 name: th
 metadata:
-  cli-version: "0.6.16"
+  cli-version: "0.6.17"
 description: Set up Team Harness, use a personal or team workspace, find code, install or uninstall workspace Skills, use team Secrets, manage local schedules and storage, respond to a [th] message, find a project collaborator, invite or reconnect ChatGPT (Codex), Gemini Desktop or Claude Desktop Code conversations, check Claude handoffs, inspect changes, sync a team version, improve local resources, share selected changes, or resume interrupted work.
 ---
 
@@ -82,6 +82,14 @@ Check evidence in your own project. Ask follow-up questions, challenge assumptio
 For interrupted delivery inspect the original request and effects before `th agent recover`. Preserve stops, withdrawals and pending approvals. Never automatically repeat an uncertain submission or transfer it to a different conversation or background job. Check `th schedule status` for the loaded revision separately from task approval and daemon readiness.
 
 For independent execution, verify the runner, input, account, budget and separate approval. Match the private receipt to the exact task run and revision. Any desktop may check the result. The optional `independent-check` Skill provides `handoff` and `verify` for a completed attempt. Select a provider explicitly. Respect blocked probes and unmeasured usage. A conversation binding, review or output never authorizes a new run.
+
+For an explicit local Claude CLI transfer, check `th agent handoff --help` first. From the original macOS project, stop the writer and use `th agent handoff claude UUID --open` in an interactive terminal. Verify the same UUID with `--verify --json`. Only `continued` proves a completed Desktop follow-up while bound. It does not attest personal input. Check any uncertain outcome before retrying. An isolated CLI profile requires authorized `--prepare` on a new dedicated project before the first turn. Keep that link until both writers have stopped, then use `--release` with the original profile. Never copy an unrelated history or approve native prompts on the user's behalf.
+
+## Supervise a private text session
+
+Use `th job routes --json` for build capabilities and `th schema job.submit --json` for eligibility and consent fields. Check the exact input, account, recipient devices, provider retention and usage before confirming a review. A peer registration does not authorize a job. Never substitute a job for a blocked peer.
+
+Claude Remote Control requires explicit sync for one CLI session and a separate trusted empty project. `th job open JOB_ID --verify --json` checks local evidence without opening Desktop. To watch from the first response, review with `remote_control.wait_for_start` set to true, verify the ready session and select it in Desktop before `th job start JOB_ID`. A new message can queue. For a change of direction, use native Stop or `th job stop JOB_ID --turn N`, verify the interruption and empty queue in status, then check any partial effects. Send one approved correction through one surface. For the CLI use `th job correct JOB_ID --turn N --request-id UUID` with a JSON text field on stdin. Check the original receipt before any retry. Cancel ends supervision. It cannot undo prior effects.
 
 ## Get detailed guidance offline
 

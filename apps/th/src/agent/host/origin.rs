@@ -1,7 +1,7 @@
 //! Classify only the latest live user input. A matching string in an
 //! assistant message, a tool output or an older turn carries no authority.
 use super::{Reader, approval, busy, history, ongoing, protocol, text};
-use crate::agent::endpoint::AutopilotOrigin;
+use crate::agent::{autopilot::Direct, endpoint::AutopilotOrigin};
 use crate::{Error, Result, agent::store::denied, cli::pilot};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -69,10 +69,36 @@ fn classify(info: &Value, turns: &[Value]) -> Result<AutopilotOrigin> {
     if !first.starts_with("[th]") && !lines.any(|s| s.starts_with("[th]")) {
         // Tool results and assistant progress may change during preflight.
         // Only the original user message and its enclosing turn must match.
-        return Ok(AutopilotOrigin::Direct(format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&(id, input))?)
-        )));
+        let fingerprint = |id: &str, message: &Value| -> Result<String> {
+            Ok(format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&(id, message))?)
+            ))
+        };
+        let previous = turns.get(1).and_then(|prior| {
+            if prior["status"] != "completed" || prior["id"] == id {
+                return None;
+            }
+            let mut users = prior["items"]
+                .as_array()?
+                .iter()
+                .filter(|item| item["type"] == "userMessage");
+            let message = users.next()?;
+            if users.next().is_some() {
+                return None;
+            }
+            fingerprint(prior["id"].as_str()?, message).ok()
+        });
+        // An interrupted turn can remain observable until its completion
+        // timestamp arrives. It cannot authorize a product decision.
+        let body = text(content)
+            .filter(|_| turn["status"] == "inProgress" && input["clientId"].is_null())
+            .map(Direct::fingerprint);
+        return Ok(AutopilotOrigin::Direct(Direct {
+            turn: fingerprint(id, input)?,
+            previous,
+            body,
+        }));
     }
     let body = text(content).ok_or_else(denied)?;
     let request = body

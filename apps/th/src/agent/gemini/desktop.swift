@@ -130,9 +130,21 @@ func autopilotOrigin(_ headings: [String], failedButton: (Int) -> Bool,
     guard text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[th]") else {
         // Pin the visible turn and its input across a slow preflight without
         // returning ordinary text or depending on assistant progress.
-        let turns = headings[...i].filter { $0 == "You said" }.count
-        let data = Data((String(turns) + ":" + text).utf8)
-        return "ordinary:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        func hash(_ value: String) -> String {
+            SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        let turns = headings.indices.filter { headings[$0] == "You said" }
+        // Keep the three digests inside the bounded account frame.
+        func turn(_ number: Int, _ content: String) -> String {
+            String(hash(String(number) + ":" + content).prefix(48))
+        }
+        var previous = "-"
+        if let prior = turns.dropLast().last, prior + 1 < i,
+            activity(headings[(prior + 2)..<i], failedButton: failedButton) == "completed",
+            let before = input(prior + 1) {
+            previous = turn(turns.count - 1, before)
+        }
+        return "ordinary:" + turn(turns.count, text) + ":" + previous + ":" + hash(text)
     }
     let fields = text.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: false)
     guard fields.count == 5, fields[0] == "[th]", fields[1] == "local",

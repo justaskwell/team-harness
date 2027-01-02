@@ -1,9 +1,11 @@
 mod contracts;
+mod job;
 pub(crate) mod pilot;
 mod resident;
 use crate::{Error, Result};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 pub(crate) use pilot::autopilot_input;
+pub(crate) use resident::{QUIET_READS, QUIET_UNAVAILABLE, quiet_blocked};
 use serde_json::{Value, json};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -386,6 +388,7 @@ pub fn cli() -> Command {
         secret(),
         run(),
         schedule(),
+        job::group(),
         resident::daemon(),
         resident::agent(),
         command(
@@ -440,12 +443,22 @@ pub fn authority(op: &str) -> &'static str {
 }
 fn effect(op: &str) -> &'static str {
     match op {
+        "job.submit" => {
+            "authorize the reviewed job, including any approved provider synchronization"
+        }
+        "job.cancel" => "request cancellation and preserve prior effects and evidence",
+        "job.start" => "release the approved first turn once in the existing Claude session",
+        "job.stop" => "request interruption of one active Claude turn and preserve the session",
+        "job.correct" => "request one new Claude turn after a verified answer or interruption",
         "daemon.enable" => "start now and at login for this OS user",
         "daemon.disable" => "stop the user service and turn off automatic startup",
         "daemon.start" | "daemon.restart" => {
             "start or restart the user service with the current startup policy"
         }
         "daemon.stop" => "stop scheduled dispatch and agent delivery for this session",
+        "agent.handoff" => {
+            "prepare one private project, open its exact session, inspect progress or withdraw a prepared link"
+        }
         "agent.invite" => {
             "plan or save local invitations and optionally dispatch one question per verified peer"
         }
@@ -509,10 +522,14 @@ pub fn private_input_error(args: &[std::ffi::OsString]) -> Option<Error> {
                 agent = true;
                 continue;
             }
+            "--quiet" if agent => continue,
             "autopilot" if agent => {
                 "Use th agent autopilot with one JSON object on stdin. Check th agent autopilot --help."
             }
             _ if agent => return None,
+            "job" => {
+                "Use th job --help. Pipe input to th job submit --dry-run, th job submit --review or th job correct. Confirm with the saved review UUID alone."
+            }
             "secret" => "Use th secret --help. Enter values privately or use --stdin --apply.",
             "run" => "Use th run [--dry-run] -- PROGRAM [ARGS...]. Place th options before --.",
             _ => return None,
@@ -555,7 +572,7 @@ pub fn allows_workspace(id: &str) -> bool {
         && !id.starts_with("daemon.")
         && !matches!(
             id,
-            "init" | "workspace.forget" | "operator.seed" | "operator.bootstrap"
+            "init" | "workspace.forget" | "operator.seed" | "operator.bootstrap" | "job.routes"
         )
 }
 
@@ -563,6 +580,22 @@ fn resident_scope(id: &str, v: &mut Value) {
     if id.starts_with("agent.") || id.starts_with("daemon.") {
         v["workspace_required"] = json!(false);
         v["scope"] = json!("os_user");
+        if id.starts_with("agent.") {
+            let arguments = resident::quiet_arguments(id);
+            v["quiet"] = json!({"supported":arguments.is_some(),"operation_arguments":arguments,
+                "otherwise":QUIET_UNAVAILABLE});
+        }
+        if id == "agent.handoff" {
+            v["terminal_only"] = json!(["open", "retry"]);
+            v["team_scope"] =
+                json!("Local Claude Code only. No team, ChatGPT or Gemini Desktop authorization.");
+            v["unattended_forms"] = json!([
+                {"required":["desktop","session","profile","prepare"],"effect":"prepare one new project history link after checking the account"},
+                {"required":["desktop","session","verify"],"effect":"inspect the original without sending input"},
+                {"required":["desktop","session","profile","release"],"effect":"remove only the verified temporary link after both writers exit"}
+            ]);
+            return;
+        }
         if id == "agent.autopilot" {
             v["team_scope"] = json!(
                 "Local registered conversations only. ChatGPT via Codex and Gemini Desktop use the CLI. Claude Desktop Code uses approved project MCP."
@@ -588,6 +621,9 @@ fn resident_scope(id: &str, v: &mut Value) {
 }
 
 fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
+    if id.starts_with("job.") {
+        return job::forms(id, v);
+    }
     if reviewed {
         let mut required = vec!["review"];
         match id {
@@ -675,33 +711,80 @@ fn forms(c: &Command, id: &str, reviewed: bool, v: &mut Value) {
         }
     }
 }
+fn interaction(id: &str) -> &'static str {
+    match id {
+        "job.submit" => {
+            "preview or save one request from stdin. Confirmation can consume model usage and authorizes any reviewed Remote Control sync"
+        }
+        "job.start" => {
+            "requires a connected Claude session waiting under wait_for_start. Uses only the approved input and can consume model usage"
+        }
+        "job.stop" => "requires an active Claude Remote Control session and the exact turn",
+        "job.correct" => {
+            "requires the last answered or interrupted turn, an idle Claude session and one JSON object on stdin. A new turn can consume model usage and syncs to the same Anthropic account"
+        }
+        "agent.status" | "agent.cancel" | "agent.recover" | "agent.unregister" => {
+            "verified participant or one attended owner decision"
+        }
+        "agent.handoff" => {
+            "explicit local handoff only. Native Desktop trust and further input stay with the operator"
+        }
+        "agent.list" | "agent.find" => {
+            "local profile inspection. Bound and team scope require a verified desktop conversation"
+        }
+        "agent.invite" => {
+            "verified registered local conversation. Target activation or native approval may be required"
+        }
+        "agent.autopilot" => {
+            "verified local conversation and action-specific authority. Starting requires an approved plan"
+        }
+        "agent.register" | "agent.ask" | "agent.tell" | "agent.reply" | "agent.inbox"
+        | "agent.peer-stdio" => "verified desktop conversation",
+        "login" => "browser authorization may be required",
+        "skill.install" => "optional terminal selection, explicit names or --all for automation",
+        "init" => "may prompt to replace a stale registration in a terminal",
+        "secret.set" => {
+            "hidden terminal input and confirmation, or --stdin --apply for trusted automation"
+        }
+        "secret.delete" => "confirm in a terminal or authorize with --apply",
+        "secret.list" => {
+            "unattended by default. --show requires an Owner or Editor in a private terminal and displays values without prompting"
+        }
+        "secret.get" => "private terminal required. Displays the value without prompting",
+        "schedule.run" | "schedule.enable" | "publish" => {
+            "confirm in a terminal, execute with --apply or save and confirm a review"
+        }
+        "operator.bootstrap" | "member.invite" => "personal terminal required",
+        "member.leave" | "member.remove" | "member.revoke" => "explicit confirmation",
+        _ => "unattended",
+    }
+}
 fn describe(c: &Command, id: &str, index: bool) -> Value {
     let reviewed = c.get_arguments().any(|arg| arg.get_id() == "review");
     let mut v = json!({"action_kind":if reviewed {"reviewed"}else{"direct"},"id":id,"group":if id.starts_with("operator.") {"operator"} else {"member"},"summary":c.get_about().map(ToString::to_string),"effect":effect(id),"authority":authority(id),
-    "interaction":match id {
-    "agent.status"|"agent.cancel"|"agent.recover"|"agent.unregister"=>"verified participant or one attended owner decision",
-    "agent.list"|"agent.find"=>"local profile inspection. Bound and team scope require a verified desktop conversation",
-    "agent.invite"=>"verified registered local conversation. Target activation or native approval may be required",
-    "agent.autopilot"=>"verified local conversation and action-specific authority. Starting requires an approved plan",
-    "agent.register"|"agent.ask"|"agent.tell"|"agent.reply"|"agent.inbox"|"agent.peer-stdio"=>"verified desktop conversation",
-    "login"=>"browser authorization may be required",
-    "skill.install"=>"optional terminal selection, explicit names or --all for automation",
-    "init"=>"may prompt to replace a stale registration in a terminal",
-    "secret.set"=>"hidden terminal input and confirmation, or --stdin --apply for trusted automation",
-    "secret.delete"=>"confirm in a terminal or authorize with --apply",
-    "secret.list"=>"unattended by default. --show requires an Owner or Editor in a private terminal and displays values without prompting",
-    "secret.get"=>"private terminal required. Displays the value without prompting",
-    "schedule.run"|"schedule.enable"|"publish" => "confirm in a terminal, execute with --apply or save and confirm a review",
-    "operator.bootstrap"|"member.invite"=>"personal terminal required",
-    "member.leave"|"member.remove"|"member.revoke"=>"explicit confirmation",
-    _=>"unattended"
-    }});
+    "interaction":interaction(id)});
     if !index {
         v["output_schema"] = contracts::output_schema(id);
         v["arguments"] = arguments(c, id);
         forms(c, id, reviewed, &mut v);
         v["recovery"] = recovery_guidance(id);
         v["output"] = json!(match id {
+            "job.routes" =>
+                "Available execution routes and limits in this build. Account eligibility is unchecked.",
+            "job.submit" =>
+                "Job ID, provider, input digest, state and next action. A saved review includes the exact confirmation command.",
+            "job.result" =>
+                "Job state, private result when available, usage and separate acceptance state.",
+            "job.open" =>
+                "Job identity and native guidance. Verification checks the active Claude session or completed Codex history without opening Desktop or taking control.",
+            "job.start" =>
+                "Job state and first-turn request. Check status for delivery in the original session.",
+            "job.stop" =>
+                "Job state and interruption request. Check the original turn for a confirmed stop and prior effects.",
+            "job.correct" =>
+                "Job state and correction request. Check the same session for acceptance and completion of the new turn.",
+            "job.status" | "job.cancel" =>
+                "Job state, observation time, execution owner, acceptance and next action. A cancellation request alone cannot prove termination.",
             "run" =>
                 "team, revision, last access check, names, collisions and launch status. Existing environment values win for collisions, even when empty. No child output in JSON mode.",
             "secret.set" | "secret.delete" =>
@@ -736,10 +819,12 @@ fn describe(c: &Command, id: &str, index: bool) -> Value {
                 "items, total_items and next_cursor. Local profiles disclose the desktop, project, responsibility, declared activity and registration time. Host status can be unknown.",
             "agent.invite" =>
                 "request_id, stage and separate targets with registration, blocker, request and next action. A saved invitation does not imply delivery.",
+            "agent.handoff" =>
+                "history, original_verified, desktop_bound, continuation_verified and next_action. A launch request alone proves no takeover.",
             "agent.probe" =>
                 "With --conversation, report the visible address match and missing evidence. With --channel-stdio, serve an isolated transport check over MCP. With --bundle, inspect a signed Zed installation. No probe verifies identity or authorizes delivery.",
             "agent.capabilities" =>
-                "Build support by desktop mode and independent-check provider. With --mcp-stdio, serve only th_capabilities over JSON-RPC. Runtime identity and permission remain unchecked.",
+                "Build support, desktop interaction, permitted --quiet reads and independent-check providers. With --mcp-stdio, serve only th_capabilities over JSON-RPC. Runtime identity and permission remain unchecked.",
             "status" => "versions, changes, preview, receipt or operation blockers",
             "init" =>
                 "path, local_id, mode and created, or a stale registration with forget_args and retry_args",
@@ -835,6 +920,10 @@ fn arguments(c: &Command, id: &str) -> Value {
 
 fn recovery_guidance(id: &str) -> Value {
     json!(match id {
+        "job.routes" =>
+            "Check th job submit --help for input requirements and separate authorization.",
+        id if id.starts_with("job.") =>
+            "Inspect th job status <job_id> in the same workspace before further action. Never resubmit uncertain work under a new ID.",
         "secret.set" | "secret.delete" =>
             "Check the current team and revision with th sync and th secret list before retrying a write.",
         "run" | "secret.get" | "secret.list" =>
@@ -846,6 +935,8 @@ fn recovery_guidance(id: &str) -> Value {
             "Check th agent status ID before resuming with th agent recover ID. Never create or send again on an uncertain outcome.",
         "agent.autopilot" =>
             "For AUTOPILOT_DIRECT_INPUT_REQUIRED, use a direct request in the registered conversation or have the authorized run owner send a coordinate request to the assigned lead. Check status and prior effects before retrying. Do not replace a stopped run.",
+        "agent.handoff" =>
+            "Keep the original CLI stopped. Use --verify on the same project and UUID before any further action.",
         "agent.probe" =>
             "Check the selected conversation. A visible address cannot authorize delivery.",
         "agent.capabilities" =>

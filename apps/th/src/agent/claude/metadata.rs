@@ -46,16 +46,16 @@ pub(in crate::agent) struct Live {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CodeRecord {
-    pid: u32,
+pub(super) struct CodeRecord {
+    pub(super) pid: u32,
     version: String,
     entrypoint: String,
     kind: String,
-    proc_start: String,
+    pub(super) proc_start: String,
     peer_protocol: u32,
-    session_id: String,
-    host_session_id: String,
-    cwd: PathBuf,
+    pub(super) session_id: String,
+    pub(super) host_session_id: String,
+    pub(super) cwd: PathBuf,
     messaging_socket_path: PathBuf,
     status: String,
 }
@@ -85,17 +85,27 @@ fn lineage(
     check(mcp > 1 && code > 1 && mcp != code)?;
     let (parent_pid, server) = lookup(mcp)?;
     check(parent_pid == code && server.is_absolute())?;
+    let [_, helper, desktop] = desktop_lineage(code, lookup)?;
+    check(helper != mcp && desktop != mcp)?;
+    Ok([mcp, code, helper, desktop])
+}
+
+pub(super) fn desktop_lineage(
+    code: u32,
+    mut lookup: impl FnMut(u32) -> Result<(u32, PathBuf)>,
+) -> Result<[u32; 3]> {
+    check(code > 1)?;
     let (helper, cli) = lookup(code)?;
     check(
         helper > 1
-            && ![mcp, code].contains(&helper)
+            && helper != code
             && cli.is_absolute()
             && cli.ends_with("claude.app/Contents/MacOS/claude"),
     )?;
     let (desktop, disclaimer) = lookup(helper)?;
     check(
         desktop > 1
-            && ![mcp, code, helper].contains(&desktop)
+            && ![code, helper].contains(&desktop)
             && disclaimer.is_absolute()
             && disclaimer.ends_with("Claude.app/Contents/Helpers/disclaimer"),
     )?;
@@ -107,10 +117,10 @@ fn lineage(
             .ok_or_else(denied)?
             .join("MacOS/Claude"),
     )?;
-    Ok([mcp, code, helper, desktop])
+    Ok([code, helper, desktop])
 }
 
-fn signed(pid: u32, identifier: &str, until: Instant) -> Result<()> {
+pub(super) fn signed(pid: u32, identifier: &str, until: Instant) -> Result<()> {
     let requirement = format!(
         r#"-R=anchor apple generic and identifier "{identifier}" and certificate leaf[subject.OU] = "Q6L2SF6YDW""#
     );
@@ -127,9 +137,12 @@ fn signed(pid: u32, identifier: &str, until: Instant) -> Result<()> {
     Ok(())
 }
 
-// Pin all four start times across signature and file checks. The Code
+// Pin all start times across signature and file checks. The Code
 // session records UTC even when the desktop runs in a different timezone.
-fn snapshot(ids: [u32; 4], until: Instant) -> Result<([u8; 32], String)> {
+pub(super) fn snapshot<const N: usize>(
+    ids: [u32; N],
+    until: Instant,
+) -> Result<([u8; 32], String)> {
     let out = run(
         Command::new("/bin/ps")
             .env_clear()
@@ -149,7 +162,7 @@ fn snapshot(ids: [u32; 4], until: Instant) -> Result<([u8; 32], String)> {
     fingerprint(ids, rows, Uid::effective().as_raw())
 }
 
-fn fingerprint(ids: [u32; 4], rows: &str, uid: u32) -> Result<([u8; 32], String)> {
+fn fingerprint<const N: usize>(ids: [u32; N], rows: &str, uid: u32) -> Result<([u8; 32], String)> {
     check(rows.lines().count() == ids.len())?;
     let mut hash = Sha256::new();
     let mut code_start = String::new();
@@ -175,7 +188,7 @@ fn fingerprint(ids: [u32; 4], rows: &str, uid: u32) -> Result<([u8; 32], String)
         )?;
         let start = fields.by_ref().take(5).collect::<Vec<_>>();
         check(start.len() == 5 && fields.next().is_some_and(|exe| exe.starts_with('/')))?;
-        if i == 1 {
+        if i + 3 == N {
             code_start = start.join(" ");
         }
         hash.update(row.as_bytes());
@@ -184,7 +197,7 @@ fn fingerprint(ids: [u32; 4], rows: &str, uid: u32) -> Result<([u8; 32], String)
     Ok((hash.finalize().into(), code_start))
 }
 
-fn owned(path: &Path) -> Result<Metadata> {
+pub(crate) fn owned(path: &Path) -> Result<Metadata> {
     let meta = path.symlink_metadata().map_err(|_| denied())?;
     check(
         meta.uid() == Uid::effective().as_raw()
@@ -196,7 +209,7 @@ fn owned(path: &Path) -> Result<Metadata> {
     )?;
     Ok(meta)
 }
-fn private_dir(path: &Path) -> Result<()> {
+pub(crate) fn private_dir(path: &Path) -> Result<()> {
     let meta = owned(path)?;
     check(meta.is_dir() && meta.mode() & 0o777 == 0o700)
 }
@@ -210,7 +223,7 @@ fn regular(meta: &Metadata, session: bool) -> Result<()> {
     )
 }
 
-fn read<T: DeserializeOwned>(path: &Path, session: bool) -> Result<T> {
+pub(crate) fn read<T: DeserializeOwned>(path: &Path, session: bool) -> Result<T> {
     const LIMIT: u64 = 1024 * 1024;
     let expected = owned(path)?;
     regular(&expected, session)?;
@@ -247,12 +260,23 @@ fn scopes(path: &Path, budget: &mut usize) -> Result<Vec<PathBuf>> {
     Ok(dirs)
 }
 
-fn conversation(root: &Path, s: &CodeRecord) -> Result<(String, bool)> {
+pub(super) fn conversation(root: &Path, s: &CodeRecord) -> Result<(String, bool)> {
+    conversation_at(root, &s.host_session_id, &s.session_id, &s.cwd, None)?.ok_or_else(denied)
+}
+
+pub(super) fn conversation_at(
+    root: &Path,
+    host: &str,
+    session: &str,
+    project: &Path,
+    expected_scope: Option<&Path>,
+) -> Result<Option<(String, bool)>> {
+    check(host.strip_prefix("local_").is_some_and(valid_id) && valid_id(session))?;
     let mut found = None;
     let mut budget = 1024;
     for user in scopes(root, &mut budget)? {
         for org in scopes(&user, &mut budget)? {
-            let path = org.join(format!("{}.json", s.host_session_id));
+            let path = org.join(format!("{host}.json"));
             match path.symlink_metadata() {
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Ok(_) if found.is_none() => found = Some(path),
@@ -260,27 +284,36 @@ fn conversation(root: &Path, s: &CodeRecord) -> Result<(String, bool)> {
             }
         }
     }
-    let path = found.ok_or_else(denied)?;
+    let Some(path) = found else {
+        return Ok(None);
+    };
+    if let Some(expected) = expected_scope {
+        check(path.parent() == Some(root.join(expected).as_path()))?;
+    }
     let c: Conversation = read(&path, false)?;
     check(
         !c.is_archived
-            && c.session_id == s.host_session_id
-            && c.cli_session_id == s.session_id
-            && c.cwd == s.cwd,
+            && c.session_id == host
+            && c.cli_session_id == session
+            && c.cwd.as_os_str() == project.as_os_str(),
     )?;
     let scope = path
         .parent()
         .ok_or_else(denied)?
         .strip_prefix(root)
         .map_err(|_| denied())?;
+    Ok(Some((
+        account_key(scope),
+        c.interrupted_awaiting_person.unwrap_or_default(),
+    )))
+}
+
+pub(crate) fn account_key(scope: &Path) -> String {
     let key = Sha256::new()
         .chain_update(b"th/claude/account/1:")
         .chain_update(scope.as_os_str().as_encoded_bytes())
         .finalize();
-    Ok((
-        format!("{key:x}"),
-        c.interrupted_awaiting_person.unwrap_or_default(),
-    ))
+    format!("{key:x}")
 }
 
 fn transcript(root: &Path, s: &CodeRecord) -> Result<PathBuf> {
@@ -328,8 +361,14 @@ fn private_socket(path: &Path) -> Result<Metadata> {
 }
 
 fn session(home: &Path, code: u32) -> Result<CodeRecord> {
-    let root = home.join(".claude");
-    check(owned(&root)?.is_dir())?;
+    let s = session_in(&home.join(".claude"), code)?;
+    // Only a Desktop-created Code session can register as a peer.
+    check(s.host_session_id.strip_prefix("local_") != Some(s.session_id.as_str()))?;
+    Ok(s)
+}
+
+pub(super) fn session_in(root: &Path, code: u32) -> Result<CodeRecord> {
+    check(owned(root)?.is_dir())?;
     let dir = root.join("sessions");
     private_dir(&dir)?;
     let s: CodeRecord = read(&dir.join(format!("{code}.json")), true)?;
@@ -342,11 +381,13 @@ fn session(home: &Path, code: u32) -> Result<CodeRecord> {
             && valid_id(&s.session_id)
             && s.host_session_id
                 .strip_prefix("local_")
-                .is_some_and(|id| valid_id(id) && id != s.session_id)
+                .is_some_and(valid_id)
             && s.cwd.is_absolute()
             && s.cwd.parent().is_some()
             && s.cwd.is_dir()
-            && s.cwd.canonicalize().is_ok_and(|p| p == s.cwd)
+            && s.cwd
+                .canonicalize()
+                .is_ok_and(|p| p.as_os_str() == s.cwd.as_os_str())
             && !s.status.is_empty()
             && s.status.len() <= 64
             && !s.status.contains(char::is_control),

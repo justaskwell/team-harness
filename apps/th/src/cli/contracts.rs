@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 const PAGE: &str = "items:array total_items:integer next_cursor:string?";
+const JOB: &str = "job_id:string state:string provider:string input_digest:string execution_owner:string history:string acceptance:string capabilities:object observed_at:string next_action:string mode?:string request_id?:string expires_at?:integer output_digest?:string dry_run?:boolean review_id?:string confirm_command?:array result?:string usage?:object reason?:string session_id?:string plan?:object native?:object remote_control?:object";
 const CHECKOUT: &str = "workspace:string local_id:string";
 const PERSONAL: &str = "mode:string head:string?";
 const REVIEW: &str = "mode:string review_id:string confirm_command:array";
@@ -35,7 +36,15 @@ pub(super) fn output_schema(id: &str) -> Value {
             "path:string template:string mode?:string dry_run:boolean created:array would_create:array preserved:array",
         ),
         "operator.bootstrap" => one("workspace_id:string seed:string commands:array verify:string"),
-        "workspace.list" => vec![variant("page", &[PAGE])],
+        "workspace.list" | "job.list" => vec![variant("page", &[PAGE])],
+        "job.routes" => one("routes:array"),
+        "job.submit" => vec![
+            variant("review", &[JOB, "review_id:string confirm_command:array"]),
+            variant("confirm", &[JOB]),
+            variant("dry-run", &[JOB, "dry_run:boolean"]),
+        ],
+        "job.status" | "job.result" | "job.cancel" | "job.open" | "job.start" | "job.stop"
+        | "job.correct" => one(JOB),
         "workspace.forget" => one(
             "path:string forgotten:boolean local_id?:string mode?:string team?:string? connection_id?:string?",
         ),
@@ -151,12 +160,15 @@ fn resident_variants(id: &str) -> Vec<Value> {
                 variant("run", &[run]),
             ]
         }
+        "agent.handoff" => one(
+            "desktop:string state:string history:string original_verified:boolean desktop_bound:boolean continuation_verified:boolean next_action:string",
+        ),
         "agent.probe" => one(
             "desktop:string mode:string observation:string address_matched?:boolean verified_identity:boolean current_input:boolean authorized:boolean delivery:string missing_proof:array guidance:string",
         ),
-        "agent.capabilities" => {
-            one("platform:string runtime:string desktops:array runners:array handoff:string")
-        }
+        "agent.capabilities" => one(
+            "platform:string runtime:string desktops:array runners:array handoff:string quiet:object",
+        ),
         "agent.list" | "agent.find" | "agent.inbox" => one(PAGE),
         "agent.invite" => one(invitation),
         "agent.register" | "agent.unregister" => one(

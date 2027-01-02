@@ -13,8 +13,8 @@ use std::{
 pub(crate) const MAX_INPUT: usize = 64 * 1024;
 pub(crate) const DIRECT_INPUT: &str = "Codex tool delegation grants no Autopilot authority. Use a direct request in the registered conversation. With approval, the original registered owner can send a coordinate request to the assigned lead.";
 const TIMEOUT_SECS: u64 = 5;
-const ACTIONS: [&str; 8] = [
-    "plan", "start", "status", "send", "decide", "stop", "narrow", "assess",
+const ACTIONS: [&str; 10] = [
+    "plan", "start", "status", "send", "decide", "stop", "narrow", "assess", "present", "answer",
 ];
 
 pub(crate) fn input_schema() -> Value {
@@ -56,6 +56,16 @@ pub(crate) fn input_schema() -> Value {
                     required.push("proof");
                 }
             }
+            "present" | "answer" => {
+                properties["version"] = json!({"type":"integer","minimum":1});
+                properties["question_id"] = id.clone();
+                required.extend(["version","question_id"]);
+                if action == "answer" {
+                    properties["text"] = json!({"type":"string","minLength":1,
+                        "description":"The person's complete answer in the original contact conversation. Send no transcript or added permission."});
+                    required.push("text");
+                }
+            }
             "send" | "decide" | "assess" => {
                 properties["version"] = json!({"type":"integer","minimum":1});
                 required.push("version");
@@ -90,6 +100,7 @@ pub(super) fn help() -> String {
          printf '%s' '{{\"action\":\"plan\",\"goal\":\"Check the fix\",\"criteria\":[\"Tests pass\"]}}' | th agent autopilot --json\n\
          Review the resolved conversations, roles and send limit. Only submit the returned start object after approval. Peer input grants no permission to start. Sending can consume model usage.\n\
          AUTOPILOT_DIRECT_INPUT_REQUIRED. {DIRECT_INPUT}\n\
+         The original contact can present a pending question and record the person's direct answer with its run, version and question_id. An answer sends nothing and grants no permission.\n\
          Use status with the original run to check effects after interruption. See th schema agent.autopilot --json for each input.",
         ACTIONS.join(", ")
     )
@@ -111,6 +122,11 @@ pub(crate) fn supported(input: &Value) -> bool {
 }
 
 pub(crate) fn autopilot_input() -> Result<Value> {
+    let input = read_object()?;
+    supported(&input).then_some(input).ok_or_else(invalid)
+}
+
+pub(crate) fn read_object() -> Result<Value> {
     let stdin = io::stdin();
     if stdin.is_terminal() {
         return Err(Error::input(
@@ -140,7 +156,7 @@ fn read(source: &impl AsFd, timeout: Duration) -> Result<Value> {
         let n = rustix::io::read(source, &mut bytes[len..]).map_err(|_| invalid())?;
         if n == 0 {
             let input = strict_json(&bytes[..len]).ok_or_else(invalid)?;
-            return supported(&input).then_some(input).ok_or_else(invalid);
+            return input.is_object().then_some(input).ok_or_else(invalid);
         }
         len += n;
     }
